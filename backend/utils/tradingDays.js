@@ -104,3 +104,9 @@ export function isFinishedSession(bar, now = new Date()) {
   return session < today
     || (session === today && exchangeTimezone === NEW_YORK && newYorkTime.format(now) >= '16:20');
 }
+
+/** Daily bars without the newest one while its session is still open. */
+export function finishedSessions(bars, now = new Date()) {
+  const latest = bars.at(-1);
+  return latest && !isFinishedSession(latest, now) ? bars.slice(0, -1) : bars;
+}

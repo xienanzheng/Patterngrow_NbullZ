@@ -5,7 +5,7 @@
 
 import { hasClose } from './backtesting.js';
 import { calculateMACD, calculateRSI } from './indicators.js';
-import { isFinishedSession } from './tradingDays.js';
+import { finishedSessions } from './tradingDays.js';
 
 export const FEATURE_NAMES = ['ret1', 'ret5', 'rsi', 'macdDiv', 'vol10', 'volRatio'];
 
@@ -98,8 +98,7 @@ export function predictProba(model, row) {
 
 export function directionalForecast(rows, { horizon = 5, testFraction = 0.25, now = new Date() } = {}) {
   // The model learns from whole days, so a session still trading, with part of its volume, is left out.
-  const latestBar = rows.at(-1);
-  const history = latestBar && !isFinishedSession(latestBar, now) ? rows.slice(0, -1) : rows;
+  const history = finishedSessions(rows, now);
   const { X, y } = buildDataset(history, horizon);
   if (X.length < 60) return null;
   const testStart = Math.floor(X.length * (1 - testFraction));

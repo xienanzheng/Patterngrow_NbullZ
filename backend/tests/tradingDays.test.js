@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTradingDays, isFinishedSession, tradingCalendar, usMarketHolidays } from '../utils/tradingDays.js';
+import { addTradingDays, finishedSessions, isFinishedSession, tradingCalendar, usMarketHolidays } from '../utils/tradingDays.js';
 
 describe('US trading calendar', () => {
   it.each([
@@ -72,5 +72,16 @@ describe('isFinishedSession', () => {
     ['an unknown exchange', { ...newYork, exchangeTimezone: null }, '2027-01-05T00:00:00Z', false],
   ])('%s', (_label, bar, now, finished) => {
     expect(isFinishedSession(bar, new Date(now))).toBe(finished);
+  });
+});
+
+describe('finishedSessions', () => {
+  it('leaves out the newest bar while its session is open', () => {
+    const bars = ['2026-01-09', '2026-01-12'].map((day) => ({
+      date: `${day}T14:30:00.000Z`, datePrecision: 'timestamp', exchangeTimezone: 'America/New_York',
+    }));
+    expect(finishedSessions(bars, new Date('2026-01-12T18:00:00Z'))).toEqual([bars[0]]);
+    expect(finishedSessions(bars, new Date('2026-01-12T22:00:00Z'))).toEqual(bars);
+    expect(finishedSessions([])).toEqual([]);
   });
 });
