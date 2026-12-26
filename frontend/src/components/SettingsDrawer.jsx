@@ -59,6 +59,7 @@ function Weights({ applied, onApply }) {
   const [draft, setDraft] = useState(applied);
   const changed = Object.keys(applied).some((key) => draft[key] !== applied[key]);
   const total = Object.values(draft).reduce((sum, weight) => sum + weight, 0);
+  const nothingToApply = !changed || total === 0;
   return (
     <>
       <div className="space-y-2">
@@ -80,7 +81,7 @@ function Weights({ applied, onApply }) {
       </div>
       {total === 0 ? <p role="alert" className="mt-2 text-xs text-amber-200">Give at least one indicator a weight.</p> : null}
       <div className="mt-3 flex gap-2">
-        <button type="button" disabled={!changed || total === 0} onClick={() => onApply(draft)} className={BUTTON}>Apply weights</button>
+        <button type="button" aria-disabled={nothingToApply} onClick={() => { if (!nothingToApply) onApply(draft); }} className={BUTTON}>Apply weights</button>
         <button type="button" onClick={() => { setDraft(DEFAULT_WEIGHTS); onApply(DEFAULT_WEIGHTS); }} className={BUTTON}>Reset</button>
       </div>
     </>

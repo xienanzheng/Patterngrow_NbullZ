@@ -70,15 +70,15 @@ function ToggleButton({ pressed, tick = true, children, ...props }) {
   );
 }
 
-/** Symbol, company, price and its change since the previous close. */
-function PriceHeading({ symbol, name, quote, currency, loading, className = '' }) {
+/** Symbol, company, price and its change since the previous close. `headingRef` can take the focus. */
+function PriceHeading({ symbol, name, quote, currency, loading, headingRef, className = '' }) {
   const price = quote?.regularMarketPrice ?? null;
   const previous = quote?.regularMarketPreviousClose ?? null;
   const change = price != null && previous != null ? price - previous : null;
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-      <h1 className="min-w-0 text-xl font-semibold text-zinc-50">
-        {symbol}{name ? <span className="ml-2 text-base font-normal text-zinc-300">{name}</span> : null}
+      <h1 ref={headingRef} tabIndex={-1} className={`min-w-0 text-xl font-semibold text-zinc-50 ${FOCUS}`}>
+        {symbol}{name ? <span className="ml-1 text-base font-normal text-zinc-300"> {name}</span> : null}
       </h1>
       <p className={`flex flex-wrap items-baseline gap-x-2 ${className}`}>
         <span className="text-2xl font-semibold text-zinc-50">{formatPrice(price, currency)}</span>
@@ -134,9 +134,15 @@ export default function Dashboard({ user, session, onSignOut }) {
     return ticker;
   }, [goTo]);
 
+  // The company name the reader just chose. The prices often arrive without one.
+  const [picked, setPicked] = useState(null); // { symbol, name }
+
   // The search and the watchlist can be used far down the page, where a new stock would not show.
-  const showSymbol = (raw, next = { tab: 'overview' }) => {
-    if (selectSymbol(raw, next)) window.scrollTo({ top: 0 });
+  const showSymbol = (raw, name = null, next = { tab: 'overview' }) => {
+    const ticker = selectSymbol(raw, next);
+    if (!ticker) return;
+    if (name) setPicked({ symbol: ticker, name });
+    window.scrollTo({ top: 0 });
   };
 
   // Completes or corrects the address without adding a step to the browser history.
@@ -248,6 +254,13 @@ export default function Dashboard({ user, session, onSignOut }) {
   const dimClass = dimmed ? 'opacity-50 transition-opacity' : 'transition-opacity';
 
   const notFound = !payload && insightsError?.code === 'SYMBOL_NOT_FOUND';
+  // A suggestion disappears when it is chosen, and the focus with it: it goes on to the new heading.
+  const headingRef = useRef(null);
+  const wasNotFound = useRef(false);
+  useEffect(() => {
+    if (wasNotFound.current && !notFound && document.activeElement === document.body) headingRef.current?.focus({ preventScroll: true });
+    wasNotFound.current = notFound;
+  }, [notFound]);
 
   const loadedSymbol = lastLoadedSymbol(insightsResult);
   useEffect(() => {
@@ -256,7 +269,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   }, [prefsLoaded, ready, loadedSymbol, range, selectedIndicators, forecastModel, initialCapital, savePreferences]);
 
   const [recents, setRecents] = useState(loadRecents);
-  const loadedName = companyName(insightsResult?.payload);
+  const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
   useEffect(() => {
     if (!loadedSymbol) return;
     setRecents((list) => {
@@ -345,17 +358,25 @@ export default function Dashboard({ user, session, onSignOut }) {
     setCompareCount((count) => count + 1);
   };
 
+  const removeCompare = (event) => {
+    setCompareSymbol(null);
+    setCompareInput('');
+    // From the keyboard (no click count): this button goes away, so the focus moves to the field.
+    if (event.detail === 0) event.currentTarget.form.elements['chart-compare'].focus();
+  };
+
   const watchlist = (
     <WatchlistTable
       user={session?.user ?? user}
       accessToken={accessToken}
       activeSymbol={symbol}
       // Keeps the tab: a ticker can finish being added after another tab was opened.
-      onSelectSymbol={(ticker) => showSymbol(ticker, {})}
+      onSelectSymbol={(ticker) => showSymbol(ticker, null, {})}
     />
   );
   const past = trackRecord(shownRecord.answer, payload?.forecastModel);
-  const trackNote = shownRecord.status === 'loading' ? null : past.graded ? `${past.graded} checked` : 'None checked yet';
+  const trackNote = shownRecord.status === 'loading' ? null
+    : past.unavailable ? 'Not available' : past.graded ? `${past.graded} checked` : 'None checked yet';
   const refresh = () => setRefreshCount((count) => count + 1);
   const chartNotes = [
     drawings.lines.length >= MAX_DRAWINGS ? `This chart has ${MAX_DRAWINGS} lines, the most it can hold. Delete one to draw another.`
@@ -406,12 +427,12 @@ export default function Dashboard({ user, session, onSignOut }) {
               className={`min-h-10 w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-base text-zinc-100 placeholder:text-zinc-400 sm:min-h-8 sm:text-xs ${FOCUS}`}
             />
             <ToggleButton pressed={false} type="submit" disabled={!normalizeTicker(compareInput)}>Compare</ToggleButton>
-            {compareSymbol ? <ToggleButton pressed={false} onClick={() => { setCompareSymbol(null); setCompareInput(''); }}>Remove {compareSymbol}</ToggleButton> : null}
+            {compareSymbol ? <ToggleButton pressed={false} onClick={removeCompare}>Remove {compareSymbol}</ToggleButton> : null}
           </form>
         </div>
         <div className="flex gap-2 sm:ml-auto">
           <button type="button" aria-expanded={toolsOpen} aria-controls="chart-tools" onClick={() => setToolsOpen((v) => !v)} className={`sm:hidden ${BUTTON}`}>Chart tools</button>
-          <button type="button" disabled={insightsLoading} onClick={refresh} className={BUTTON}>Refresh</button>
+          <button type="button" aria-disabled={insightsLoading} onClick={() => { if (!insightsLoading) refresh(); }} className={BUTTON}>Refresh</button>
           <button type="button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)} className={BUTTON}>Settings</button>
         </div>
       </div>
@@ -456,7 +477,8 @@ export default function Dashboard({ user, session, onSignOut }) {
     <div className="space-y-4">
       <PriceHeading
         symbol={symbol}
-        name={companyName(payload) ?? recents.find((item) => item.symbol === symbol)?.name}
+        headingRef={headingRef}
+        name={companyName(payload) ?? (picked?.symbol === symbol ? picked.name : recents.find((item) => item.symbol === symbol)?.name)}
         quote={payload?.quote}
         currency={payload?.quote?.currency ?? currency}
         loading={waiting}
@@ -465,7 +487,7 @@ export default function Dashboard({ user, session, onSignOut }) {
       {insightsError ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-100">
           <p>{payload ? 'The figures could not be refreshed.' : `Prices for ${symbol} could not be loaded.`} {loadProblem(insightsError)}{payload ? ' The dimmed ones are from the last time it worked.' : ''}</p>
-          <button type="button" onClick={refresh} className={BUTTON}>Try again</button>
+          <button type="button" onClick={() => { headingRef.current.focus({ preventScroll: true }); refresh(); }} className={BUTTON}>Try again</button>
         </div>
       ) : null}
 
@@ -497,7 +519,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         </div>
 
         <div className="min-w-0 space-y-4 lg:col-start-1">
-          <FundamentalsCard symbol={symbol} />
+          <FundamentalsCard symbol={symbol} refresh={refreshCount} />
           {payload ? (
             <div aria-busy={insightsLoading} className={`space-y-4 ${dimClass}`}>
               <MarketResearchPanel research={research} interval={shownInterval} compactView />

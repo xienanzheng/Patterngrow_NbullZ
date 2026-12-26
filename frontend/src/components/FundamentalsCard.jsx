@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Card, Figure } from './Card';
+import { Card, Figure, RetryButton } from './Card';
 import { getCompanyDetails, getFundamentals } from '../services/api';
 import { companyView } from '../utils/companyFigures';
 import { formatDay, formatLargeMoney, formatNumber, formatPrice } from '../utils/format';
@@ -55,11 +55,13 @@ function About({ company }) {
   );
 }
 
-export default function FundamentalsCard({ symbol }) {
-  const [answer, setAnswer] = useState(null); // { symbol, data } or { symbol, error }
+/** `refresh` is a number: when it changes, the figures are asked for again. */
+export default function FundamentalsCard({ symbol, refresh = 0 }) {
+  const [answer, setAnswer] = useState(null); // { symbol, request } with data or error
   const [company, setCompany] = useState(null); // { symbol, details }
   const [tries, setTries] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const request = `${symbol} ${refresh} ${tries}`;
 
   useEffect(() => {
     if (!symbol) return undefined;
@@ -73,20 +75,21 @@ export default function FundamentalsCard({ symbol }) {
   useEffect(() => {
     if (!symbol) return undefined;
     let cancelled = false;
-    setAnswer(null);
     getFundamentals(symbol)
-      .then((res) => { if (!cancelled) setAnswer({ symbol, data: res?.fundamentals ?? null }); })
-      .catch(() => { if (!cancelled) setAnswer({ symbol, error: true }); });
+      .then((res) => { if (!cancelled) setAnswer({ symbol, request, data: res?.fundamentals ?? null }); })
+      .catch(() => { if (!cancelled) setAnswer({ symbol, request, error: true }); });
     return () => { cancelled = true; };
-  }, [symbol, tries]);
+  }, [symbol, request]);
 
   if (!symbol) return null;
-  if (answer?.symbol !== symbol) return <Card title="Company figures"><p className="min-h-20 text-sm text-zinc-400">Loading…</p></Card>;
+  // Figures of this stock stay, dimmed, while they are loaded again. An error does not.
+  const busy = answer?.request !== request;
+  if (busy && !(answer?.symbol === symbol && answer.data)) return <Card title="Company figures"><p className="min-h-20 text-sm text-zinc-400">Loading…</p></Card>;
   if (answer.error) {
     return (
       <Card title="Company figures">
         <p role="alert" className="text-sm text-zinc-300">Company figures could not be loaded.</p>
-        <button type="button" onClick={() => setTries((count) => count + 1)} className={`mt-2 ${BUTTON}`}>Try again</button>
+        <RetryButton onRetry={() => setTries((count) => count + 1)} />
       </Card>
     );
   }
@@ -98,9 +101,9 @@ export default function FundamentalsCard({ symbol }) {
   const hasMore = view.more.length > 0 || Boolean(about) || quarters.length > 0;
 
   return (
-    <Card title="Company figures">
+    <Card title="Company figures" aria-busy={busy} className={`transition-opacity ${busy ? 'opacity-50' : ''}`}>
       {view.empty ? <p className="text-sm text-zinc-300">No company figures were found for {symbol}.</p> : null}
-      {view.reason ? <p className="mb-3 text-sm text-zinc-300">{view.reason}</p> : null}
+      {view.reason ? <p className="mb-3 text-sm text-zinc-300">Market cap, P/E, earnings and revenue are not available. {view.reason}</p> : null}
       {view.figures.length ? (
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
           {view.figures.map(({ key, ...item }) => <Figure key={key} {...item} />)}

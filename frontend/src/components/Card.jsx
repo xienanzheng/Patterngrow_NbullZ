@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { FOCUS, PANEL } from '../utils/ui';
+import { BUTTON, FOCUS, PANEL } from '../utils/ui';
 
 /** A panel with a heading. `aside` sits on the right of the heading. */
 export function Card({ title, aside, className = '', children, ...props }) {
@@ -7,12 +7,21 @@ export function Card({ title, aside, className = '', children, ...props }) {
   return (
     <section aria-labelledby={id} className={`${PANEL} ${className}`} {...props}>
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 id={id} className="text-sm font-semibold text-zinc-100">{title}</h2>
+        <h2 id={id} tabIndex={-1} className={`text-sm font-semibold text-zinc-100 ${FOCUS}`}>{title}</h2>
         {aside}
       </div>
       {children}
     </section>
   );
+}
+
+/** Loads a card again after a failure. The button goes away with the error, so the focus moves to the card's heading. */
+export function RetryButton({ onRetry }) {
+  const retry = (event) => {
+    event.currentTarget.closest('section').querySelector('h2').focus({ preventScroll: true });
+    onRetry();
+  };
+  return <button type="button" onClick={retry} className={`mt-2 ${BUTTON}`}>Try again</button>;
 }
 
 /** A panel that starts closed. Its content is only built once it has been opened. */
@@ -30,7 +39,7 @@ export function FoldedCard({ title, note, children, ...props }) {
         </svg>
         <span className="min-w-0">
           <span className="text-sm font-semibold text-zinc-100">{title}</span>
-          {note ? <span className="ml-3 text-xs text-zinc-400">{note}</span> : null}
+          {note ? <span className="ml-2 text-xs text-zinc-400"> {note}</span> : null}
         </span>
       </summary>
       {opened ? <div className="border-t border-zinc-800 p-4">{children}</div> : null}

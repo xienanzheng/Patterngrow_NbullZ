@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Card } from './Card';
+import { Card, RetryButton } from './Card';
 import { formatMoment } from '../utils/format';
 import { BUTTON, FOCUS } from '../utils/ui';
 
@@ -16,7 +16,7 @@ export default function NewsPanel({ symbol, state, onRetry, ...props }) {
         {status === 'empty' ? <p className="text-sm text-zinc-300">No recent headlines for {symbol}.</p> : null}
         {status === 'unavailable' ? <p className="text-sm text-zinc-300">Headlines could not be loaded.</p> : null}
       </div>
-      {status === 'unavailable' ? <button type="button" onClick={onRetry} className={`mt-2 ${BUTTON}`}>Try again</button> : null}
+      {status === 'unavailable' ? <RetryButton onRetry={onRetry} /> : null}
       {items.length ? (
         <ul className="-my-2 divide-y divide-zinc-800">
           {(all ? items : items.slice(0, FIRST)).map((item) => {

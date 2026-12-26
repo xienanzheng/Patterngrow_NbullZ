@@ -5,12 +5,14 @@ import { FOCUS } from '../utils/ui';
 /** Shown in place of the figures when a ticker does not exist, with the closest matches to choose from. */
 export default function NotFound({ symbol, message, onSelect }) {
   const [matches, setMatches] = useState(null); // null while they load
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     setMatches(null);
+    setFailed(false);
     searchSymbols(symbol, { signal: controller.signal })
       .then((answer) => setMatches(answer?.results ?? []))
-      .catch(() => { if (!controller.signal.aborted) setMatches([]); });
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [symbol]);
 
@@ -25,7 +27,7 @@ export default function NotFound({ symbol, message, onSelect }) {
               <li key={item.symbol}>
                 <button
                   type="button"
-                  onClick={() => onSelect(item.symbol)}
+                  onClick={() => onSelect(item.symbol, item.name)}
                   className={`flex min-h-11 w-full items-center gap-3 px-3 text-left text-sm hover:bg-zinc-800 ${FOCUS}`}
                 >
                   <span className="w-20 shrink-0 font-semibold text-zinc-100">{item.symbol}</span>
@@ -36,7 +38,9 @@ export default function NotFound({ symbol, message, onSelect }) {
             ))}
           </ul>
         </>
-      ) : matches ? <p className="mt-3 text-sm text-zinc-300">No similar ticker was found. Search by company name at the top of the page.</p> : null}
+      ) : null}
+      {matches?.length === 0 ? <p className="mt-3 text-sm text-zinc-300">No similar ticker was found. Search by company name at the top of the page.</p> : null}
+      {failed ? <p className="mt-3 text-sm text-zinc-300">Similar tickers could not be looked up, because search is not working right now.</p> : null}
     </section>
   );
 }

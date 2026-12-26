@@ -6,25 +6,39 @@ export function sameSymbol(a, b) {
   return symbol != null && symbol === normalizeTicker(b);
 }
 
-// Up to five letters, or something no company name contains: BRK.B, ^GSPC, 7203.T.
-const looksLikeTicker = (text) => /^[A-Z]{1,5}$/i.test(text) || /[\d.^=-]/.test(text);
+// Up to five letters, an index, or a code with a share class, exchange or currency:
+// AAPL, ^GSPC, BRK.B, 7203.T, BTC-USD, ES=F. Not 3M or Coca-Cola.
+const TICKER = /^([A-Z]{1,5}|\^[A-Z\d]+|[A-Z\d]+(([.-][A-Z]{1,3})+|=[A-Z]))$/i;
+
+const words = (text) => ` ${(text ?? '').toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim()} `;
 
 /**
- * What Enter does: open `symbol`, `wait` for the results of a name, or nothing.
- * `results` is null until they have arrived. A ticker opens at once, and is never
- * replaced by another stock that only happens to be listed first.
+ * What Enter does: open `symbol` (with its company `name`, when known), `wait` for the
+ * results, or nothing. `results` is null until they have arrived.
+ *
+ * "apple" and "ford" can be a name or a ticker, so only a ticker in capitals or one from
+ * `recents` opens at once. A ticker is never replaced by another stock that only happens
+ * to be listed first.
  */
-export function enterChoice({ text, results, active = -1 }) {
+export function enterChoice({ text, results, active = -1, recents = [] }) {
   const typed = text.trim();
   if (!typed) return {};
-  if (results?.[active]) return { symbol: results[active].symbol };
-  const ticker = normalizeTicker(typed);
-  if (ticker && results?.some((item) => sameSymbol(item.symbol, ticker))) return { symbol: ticker };
-  const named = results?.find((item) => item.name?.toLowerCase().split(/[^\p{L}\d]+/u).includes(typed.toLowerCase()));
-  if (named) return { symbol: named.symbol };
-  if (ticker && looksLikeTicker(typed)) return { symbol: ticker };
-  if (!results) return { wait: true };
-  return results.length ? { symbol: results[0].symbol } : {};
+  const pick = ({ symbol, name = null }) => ({ symbol, name });
+  if (results?.[active]) return pick(results[active]);
+
+  const isTyped = (item) => sameSymbol(item.symbol, typed);
+  const isTicker = TICKER.test(typed) && normalizeTicker(typed) != null;
+  const inCapitals = typed === typed.toUpperCase();
+  const ticker = { symbol: normalizeTicker(typed) };
+  if (!results) {
+    const recent = recents.find(isTyped);
+    if (recent) return pick(recent);
+    return isTicker && inCapitals ? pick(ticker) : { wait: true };
+  }
+  const found = (inCapitals && results.find(isTyped))
+    || results.find((item) => isTyped(item) || words(item.name).includes(words(typed)))
+    || (isTicker ? ticker : results[0]);
+  return found ? pick(found) : {};
 }
 
 const RECENT_KEY = 'pg:recent:v1';

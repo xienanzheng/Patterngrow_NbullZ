@@ -7,7 +7,7 @@ const SEARCH_DELAY_MS = 200;
 const NONE = [];
 
 /**
- * Finds a stock by ticker or company name and hands its symbol to `onSelect`.
+ * Finds a stock by ticker or company name and hands its symbol, and its name if known, to `onSelect`.
  * `recents` is offered while the field is empty. With `shortcut`, "/" jumps to the field.
  */
 export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search by ticker or company name', shortcut = false }) {
@@ -17,14 +17,14 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [answer, setAnswer] = useState(null); // { query, results }, where results is null when the search failed
-  const enterPressed = useRef(false); // on a name, before its results had arrived
+  const enterPressed = useRef(false); // before the results had arrived
 
   const query = text.trim();
   const answered = answer?.query === query;
   // The previous matches stay on screen until the next ones arrive.
   const options = query ? answer?.results ?? NONE : recents;
 
-  const choose = (symbol) => {
+  const choose = ({ symbol, name }) => {
     setText('');
     setAnswer(null);
     setOpen(false);
@@ -32,7 +32,7 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
     enterPressed.current = false;
     // Closes the on-screen keyboard, which would cover the chart.
     if (window.matchMedia('(pointer: coarse)').matches) inputRef.current?.blur();
-    onSelect(symbol);
+    onSelect(symbol, name);
   };
   const chooseRef = useRef(choose);
   useEffect(() => {
@@ -51,9 +51,10 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
       }
       if (controller.signal.aborted) return;
       setAnswer({ query, results });
-      const { symbol } = enterPressed.current && results ? enterChoice({ text: query, results }) : {};
+      // Without results, Enter still opens what was typed if it can be a ticker.
+      const choice = enterPressed.current ? enterChoice({ text: query, results: results ?? NONE }) : {};
       enterPressed.current = false;
-      if (symbol) chooseRef.current(symbol);
+      if (choice.symbol) chooseRef.current(choice);
     }, SEARCH_DELAY_MS);
     return () => {
       clearTimeout(timer);
@@ -84,12 +85,12 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
     } else if (key === 'Enter') {
       event.preventDefault();
       if (open && options[active]) {
-        choose(options[active].symbol);
+        choose(options[active]);
         return;
       }
-      const { symbol, wait } = enterChoice({ text, results: answered ? answer.results : null });
-      if (symbol) choose(symbol);
-      else enterPressed.current = Boolean(wait);
+      const choice = enterChoice({ text, results: answered ? answer.results ?? NONE : null, recents });
+      if (choice.symbol) choose(choice);
+      else enterPressed.current = Boolean(choice.wait);
     } else if (key === 'Escape') {
       if (open) setOpen(false);
       else setText('');
@@ -143,7 +144,7 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
               aria-selected={index === active}
               // Keeps the field focused, so the list does not close before the click arrives.
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(item.symbol)}
+              onClick={() => choose(item)}
               className={`flex min-h-10 cursor-pointer items-center gap-3 px-3 text-sm hover:bg-zinc-800 ${index === active ? 'bg-zinc-800 outline outline-1 -outline-offset-1 outline-amber-400' : ''}`}
             >
               <span className="w-20 shrink-0 truncate font-semibold text-zinc-100">{item.symbol}</span>
