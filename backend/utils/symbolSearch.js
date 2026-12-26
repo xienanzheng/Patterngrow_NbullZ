@@ -15,7 +15,11 @@ export function searchSymbols(q) {
   const query = normalizeSymbol(q);
   return cached(query, async () => {
     // Ask for more than we show: futures, options and funds are dropped below.
-    const data = await fetchJson(`${yahooBase}/v1/finance/search`, { q: query, quotesCount: 20, newsCount: 0 });
+    const data = await fetchJson(`${yahooBase}/v1/finance/search`, { q: query, quotesCount: 20, newsCount: 0 })
+      .catch((error) => {
+        if (error.upstreamStatus === 400) return { quotes: [] }; // text Yahoo does not accept as a search
+        throw error;
+      });
     if (!Array.isArray(data?.quotes)) throw new Error('Symbol search returned an unexpected answer.');
     return data.quotes
       .filter((item) => Object.hasOwn(TYPES, item?.quoteType ?? '') && LOADABLE_SYMBOL.test(item.symbol ?? ''))

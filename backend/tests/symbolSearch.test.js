@@ -69,6 +69,13 @@ describe('GET /api/analytics/search', () => {
     expect(body.results.map((row) => row.symbol)).toEqual(['T0', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']);
   });
 
+  it('has no results for text Yahoo rejects as a search', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ finance: { error: { code: 'Bad Request' } } }), { status: 400 }));
+    const response = await search('<b>');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ query: '<b>', results: [] });
+  });
+
   it('searches a share class the way Yahoo writes it', async () => {
     fetchMock.mockResolvedValueOnce(answer([quote('BRK-B', 'EQUITY')]));
     const { body } = await search('brk.b');
