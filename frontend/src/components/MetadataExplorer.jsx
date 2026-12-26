@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getMetadata, upsertMetadataRow, uploadMetadataCsv } from '../services/api';
 import { matchesMarketCapBucket } from '../utils/dashboardState';
+import { sameSymbol } from '../utils/symbolSearch';
 
 const ITEMS_PER_PAGE = 10;
 
@@ -96,7 +97,8 @@ export default function MetadataExplorer({ symbol, symbolMetadata, accessToken, 
 
   const currentMetadata = useMemo(() => {
     if (symbolMetadata) return symbolMetadata;
-    return metadataRows.find((row) => row.symbol === symbol) ?? null;
+    // The table stores BRK.B; the rest of the app writes BRK-B.
+    return metadataRows.find((row) => sameSymbol(row.symbol, symbol)) ?? null;
   }, [symbolMetadata, metadataRows, symbol]);
 
   const currentIndustryLabel = currentMetadata
@@ -468,7 +470,7 @@ export default function MetadataExplorer({ symbol, symbolMetadata, accessToken, 
                 </tr>
               ) : (
                 visibleMetadata.map((row) => {
-                  const isActive = row.symbol === symbol || row.symbol === metadataSymbolFilter;
+                  const isActive = sameSymbol(row.symbol, symbol) || row.symbol === metadataSymbolFilter;
                   return (
                     <tr
                       key={row.symbol}
