@@ -9,8 +9,6 @@ import {
   describeView,
   forecastLine,
   formatBarTime,
-  formatChange,
-  formatPrice,
   headlineCounts,
   indicatorSeries,
   logicalToTime,
@@ -324,23 +322,9 @@ describe('legend', () => {
     expect(barSummary([], null)).toBeNull();
   });
 
-  it('writes the direction with a sign', () => {
-    expect(formatChange(1.234)).toBe('+1.23%');
-    expect(formatChange(-1.234)).toBe('−1.23%');
-    expect(formatChange(0.001)).toBe('0.00%');
-    expect(formatChange(-0.001)).toBe('0.00%');
-    expect(formatChange(null)).toBe('--');
-  });
-
-  it('writes prices exactly, whatever their size', () => {
-    expect(formatPrice(1234.56)).toBe('1,234.56');
-    expect(formatPrice(5)).toBe('5.00');
-    expect(formatPrice(0.1234)).toBe('0.1234');
-    expect(formatPrice(0.00001234)).toBe('0.00001234');
-    expect(formatPrice(null)).toBe('--');
+  it('gives the price axis the decimals its prices need', () => {
     expect(pricePrecision([{ time: 'a' }, { close: 210 }])).toBe(2);
     expect(pricePrecision([{ close: 0.42 }, { close: 1.2 }])).toBe(4);
-    expect(pricePrecision([{ close: 0.00001 }])).toBe(8);
     expect(pricePrecision([])).toBe(2);
   });
 

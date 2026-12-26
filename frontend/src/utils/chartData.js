@@ -6,6 +6,7 @@ import {
   calculateStochasticOscillator,
   calculateVWAP,
 } from '../lib/indicators.js';
+import { formatChange, formatPrice, priceDecimals } from './format.js';
 import { researchSessionDate } from './researchWorkspace.js';
 
 // Chart times are the two kinds Lightweight Charts accepts: 'YYYY-MM-DD' for daily
@@ -228,24 +229,10 @@ export function buildMarkers({ signals, news, bars, timeZone }) {
 // Words and numbers
 // ---------------------------------------------------------------------------
 
-const decimalsFor = (value) => (value >= 1 ? 2 : value >= 0.01 ? 4 : 8);
-
-/** Decimals the price axis needs. */
+/** Decimals the price axis needs for the closes it shows. */
 export function pricePrecision(bars) {
   const closes = bars.filter(hasPrice).map((bar) => bar.close);
-  return closes.length ? decimalsFor(Math.min(...closes)) : 2;
-}
-
-export function formatPrice(value) {
-  if (value == null || !Number.isFinite(value)) return '--';
-  const decimals = value === 0 ? 2 : decimalsFor(Math.abs(value));
-  return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
-}
-
-export function formatChange(percent) {
-  if (percent == null || !Number.isFinite(percent)) return '--';
-  const size = Math.abs(percent).toFixed(2);
-  return `${size === '0.00' ? '' : percent > 0 ? '+' : '−'}${size}%`;
+  return closes.length ? priceDecimals(Math.min(...closes)) : 2;
 }
 
 const intradayFormat = (timeZone, options) => {

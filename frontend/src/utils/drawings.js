@@ -1,4 +1,5 @@
-import { formatBarTime, formatPrice } from './chartData.js';
+import { formatBarTime } from './chartData.js';
+import { formatPrice } from './format.js';
 
 // A drawing is `{ id, type, points: [{ time, price }] }`: one point for a
 // horizontal line, two for the others. Times are chart times (see chartData.js).

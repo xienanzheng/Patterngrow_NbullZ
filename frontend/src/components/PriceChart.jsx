@@ -23,9 +23,7 @@ import {
   describeView,
   forecastLine,
   formatBarTime,
-  formatChange,
   formatIntradayTick,
-  formatPrice,
   headlineCounts,
   indicatorSeries,
   isIntraday,
@@ -37,6 +35,7 @@ import {
 } from '../utils/chartData';
 import { BandPrimitive, DrawingsPrimitive, setScaleModes } from '../utils/chartPrimitives';
 import { addPoint, describeDrawing, isComplete, MAX_DRAWINGS, moveHandle } from '../utils/drawings';
+import { formatChange, formatCompact, formatPrice } from '../utils/format';
 
 const NONE = [];
 const FONT = 'ui-sans-serif, system-ui, sans-serif';
@@ -67,8 +66,6 @@ const CHART_OPTIONS = {
   handleScale: SCALE,
 };
 
-const volumeFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-const formatPlain = (value) => value.toFixed(2).replace('-', '−');
 
 /** Everything the chart draws, worked out from the props. */
 function buildModel({ history, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol }) {
@@ -284,7 +281,7 @@ function Legend({ model, time, view }) {
         <LegendItem label="Change">
           <span className={!change ? '' : change > 0 ? 'text-emerald-400' : 'text-red-400'}>{formatChange(change)}</span>
         </LegendItem>
-        <LegendItem label="Volume">{bar?.volume == null ? '--' : volumeFormat.format(bar.volume)}</LegendItem>
+        <LegendItem label="Volume">{formatCompact(bar?.volume)}</LegendItem>
         {model.headlines.size ? <LegendItem label="Headlines">{headlines ?? '--'}</LegendItem> : null}
       </p>
       <p className="flex flex-wrap gap-x-3 gap-y-1">
@@ -297,7 +294,7 @@ function Legend({ model, time, view }) {
           const value = pointAt(line.points, at)?.value;
           return (
             <LegendItem key={line.id} label={line.label} color={line.color} dash={line.dash}>
-              {value == null ? '--' : line.pane === 'price' ? formatPrice(value) : formatPlain(value)}
+              {formatPrice(value)}
             </LegendItem>
           );
         })}
