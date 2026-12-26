@@ -290,25 +290,22 @@ router.get('/accountability', async (req, res) => {
       return res.status(400).json({ error: 'Query parameter "symbol" is required.' });
     }
     const normalized = normalizeSymbol(symbol);
-    let snapshots = [];
+    const nothingGraded = { symbol: normalized, rows: [], models: {} };
+    let snapshots;
     try {
       snapshots = await fetchSnapshots(normalized);
-    } catch (err) {
-      console.warn('forecast_log unavailable:', err.message);
-      return res.json({ symbol: normalized, rows: [], summary: { graded: 0, bandHitRate: null, directionHitRate: null }, note: 'forecast_log table not available yet.' });
+    } catch {
+      console.warn('forecast_log read unavailable.');
+      return res.json({ ...nothingGraded, note: 'The saved forecasts could not be read.' });
     }
-    if (!snapshots.length) {
-      return res.json({ symbol: normalized, rows: [], summary: { graded: 0, bandHitRate: null, directionHitRate: null } });
+    if (!snapshots.length) return res.json(nothingGraded);
+
+    // Long enough to hold every split since the oldest forecast that is graded.
+    const history = await fetchYahooHistory(normalized, '2y', '1d');
+    if (!history.splits) {
+      return res.json({ ...nothingGraded, note: 'Stock splits are not known right now, so saved forecasts cannot be checked.' });
     }
-    const history = await fetchYahooHistory(normalized, '1y', '1d');
-    const closesByDate = {};
-    history.forEach((row) => {
-      if (row.date && Number.isFinite(Number(row.close))) {
-        closesByDate[row.date.slice(0, 10)] = Number(row.close);
-      }
-    });
-    const graded = gradeSnapshots(snapshots, closesByDate);
-    res.json({ symbol: normalized, ...graded });
+    res.json({ symbol: normalized, ...gradeSnapshots(snapshots, history) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

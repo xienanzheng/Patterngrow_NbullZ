@@ -1,8 +1,16 @@
 // Forecast accountability: snapshot what the models said, then grade those
 // snapshots against what actually happened once the horizon has passed.
 
+import { hasClose, sessionDate } from './backtesting.js';
 import { supabaseAdmin } from './supabaseClient.js';
-import { addTradingDays } from './tradingDays.js';
+import { addTradingDays, isFinishedSession } from './tradingDays.js';
+
+// One length only, so that a model's hit rates are about one thing. jobs/daily/run.py saves the same.
+export const RECORDED_HORIZON = 60;
+const DAILY_JOB_MODEL = 'timesfm-2.5';
+// Every model a forecast was ever saved for. Holt is retired.
+export const RECORDED_MODELS = ['drift', 'ar', 'montecarlo', DAILY_JOB_MODEL, 'holt'];
+const ROWS_PER_MODEL = 120;
 
 export function isForecastRecordingConfigured() {
   return Boolean(supabaseAdmin);
@@ -37,67 +45,96 @@ export async function logForecastSnapshot({
   }
 }
 
-// Pure: grade snapshots against a date->close map built from real history.
-// A snapshot is gradable once some close exists on/after its target date.
-export function gradeSnapshots(snapshots, closesByDate) {
-  const sortedDates = Object.keys(closesByDate).sort();
-  const firstDate = sortedDates[0];
+const share = (rows, hit) => (rows.length ? rows.filter(hit).length / rows.length : null);
+
+function summarise(rows) {
+  const directed = rows.filter((row) => row.directionHit != null);
+  return {
+    graded: rows.length,
+    bandHitRate: share(rows.filter((row) => row.inBand != null), (row) => row.inBand),
+    directionHitRate: share(directed, (row) => row.directionHit),
+    // How often the price rose anyway, which is what always saying "up" would have scored.
+    upShare: share(directed, (row) => row.actual > row.lastClose),
+  };
+}
+
+/**
+ * Compares saved forecasts, newest first, with what happened. `history` is daily and carries its `splits`.
+ * A forecast counts once its target session has closed, and each model once per price date.
+ */
+export function gradeSnapshots(snapshots, history, now = new Date()) {
+  const latest = history.at(-1);
+  const sessions = history.map(sessionDate);
+  const closes = new Map(history.filter((bar) => hasClose(bar) && isFinishedSession(bar, now))
+    .map((bar) => [sessionDate(bar), Number(bar.close)]));
+  const closedDays = [...closes.keys()];
+  const splits = history.splits.map(({ date, ratio }) => ({ day: sessionDate({ ...latest, date }), ratio }));
+  const counted = new Set();
   const rows = [];
 
   snapshots.forEach((snap) => {
-    const target = addTradingDays(snap.snapshot_date, Number(snap.horizon));
-    // A target before the fetched history window would otherwise "match" the
-    // window's first bar and grade the forecast against a far-later close.
-    if (firstDate && target < firstDate) return;
-    const actualDate = sortedDates.find((d) => d >= target);
-    if (!actualDate) return; // horizon not reached yet
-    const actual = closesByDate[actualDate];
-    if (!Number.isFinite(actual)) return;
+    const model = snap.forecast_model;
+    // Older rows carry the day they were saved, so weekend and holiday copies belong to the session before.
+    // A forecast from before the first price is left out: later splits are not all known.
+    const priceDate = sessions.findLast((day) => day <= snap.snapshot_date);
+    if (!priceDate || counted.has(`${model} ${priceDate}`)) return;
+    counted.add(`${model} ${priceDate}`);
 
-    const inBand = snap.lower != null && snap.upper != null
-      ? actual >= Number(snap.lower) && actual <= Number(snap.upper)
-      : null;
-    const predictedDir = Math.sign(Number(snap.base) - Number(snap.last_close));
-    const actualDir = Math.sign(actual - Number(snap.last_close));
-    const directionHit = actualDir === 0 ? null : predictedDir === actualDir;
+    // The same calendar that dated the forecast. The daily job uses the US one for every stock.
+    const targetDate = model === DAILY_JOB_MODEL
+      ? addTradingDays(priceDate, snap.horizon)
+      : addTradingDays(priceDate, snap.horizon, latest.exchangeTimezone);
+    const actualDate = closedDays.find((day) => day >= targetDate);
+    if (!actualDate) return;
+
+    // Yahoo restates every earlier price after a split; what was saved is still in the shares of its day.
+    const ratio = splits.filter(({ day }) => day > priceDate).reduce((product, split) => product * split.ratio, 1);
+    const restated = (value) => (value == null ? null : Number(value) / ratio);
+    const [lastClose, base, lower, upper] = [snap.last_close, snap.base, snap.lower, snap.upper].map(restated);
+    const actual = closes.get(actualDate);
+    const actualDirection = Math.sign(actual - lastClose);
 
     rows.push({
-      snapshotDate: snap.snapshot_date,
-      targetDate: target,
+      snapshotDate: priceDate,
+      targetDate,
       actualDate,
-      model: snap.forecast_model,
+      model,
       horizon: snap.horizon,
-      lastClose: Number(snap.last_close),
-      base: Number(snap.base),
-      lower: snap.lower != null ? Number(snap.lower) : null,
-      upper: snap.upper != null ? Number(snap.upper) : null,
+      lastClose,
+      base,
+      lower,
+      upper,
       actual,
-      inBand,
-      directionHit,
+      inBand: lower != null && upper != null ? actual >= lower && actual <= upper : null,
+      directionHit: actualDirection === 0 ? null : Math.sign(base - lastClose) === actualDirection,
       convictionLabel: snap.conviction_label ?? null,
       probUp: snap.prob_up != null ? Number(snap.prob_up) : null,
     });
   });
 
-  const graded = rows.filter((r) => r.inBand != null);
-  const dirGraded = rows.filter((r) => r.directionHit != null);
-  return {
-    rows,
-    summary: {
-      graded: rows.length,
-      bandHitRate: graded.length ? graded.filter((r) => r.inBand).length / graded.length : null,
-      directionHitRate: dirGraded.length ? dirGraded.filter((r) => r.directionHit).length / dirGraded.length : null,
-    },
-  };
+  rows.sort((a, b) => b.snapshotDate.localeCompare(a.snapshotDate));
+  const models = Object.fromEntries([...new Set(rows.map((row) => row.model))]
+    .map((model) => [model, summarise(rows.filter((row) => row.model === model))]));
+  return { rows, models };
 }
 
-export async function fetchSnapshots(symbol, limit = 120) {
-  const { data, error } = await supabaseAdmin
-    .from('forecast_log')
-    .select('*')
-    .eq('symbol', symbol)
-    .order('snapshot_date', { ascending: false })
-    .limit(limit);
-  if (error) throw error;
-  return data ?? [];
+/** Saved forecasts old enough to have reached their date, newest first and as many of every model. */
+export async function fetchSnapshots(symbol, now = new Date()) {
+  // Sixty sessions are at least twelve weeks.
+  const newest = new Date(now.getTime() - (RECORDED_HORIZON / 5) * 7 * 86_400_000).toISOString().slice(0, 10);
+  const byModel = await Promise.all(RECORDED_MODELS.map(async (model) => {
+    const { data, error } = await supabaseAdmin
+      .from('forecast_log')
+      .select('*')
+      .eq('symbol', symbol)
+      .eq('forecast_model', model)
+      .eq('horizon', RECORDED_HORIZON)
+      .lte('snapshot_date', newest)
+      .order('snapshot_date', { ascending: false })
+      .limit(ROWS_PER_MODEL)
+      .abortSignal(AbortSignal.timeout(5_000));
+    if (error) throw error;
+    return data ?? [];
+  }));
+  return byModel.flat();
 }
