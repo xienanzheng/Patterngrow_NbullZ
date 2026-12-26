@@ -16,14 +16,14 @@ describe('gradeSnapshots', () => {
   const closes = {
     '2026-01-01': 100,
     '2026-01-12': 108,
-    '2026-01-19': 92,
+    '2026-01-20': 92,
   };
 
   it('grades in-band and direction hits once the horizon is reached', () => {
     const { rows, summary } = gradeSnapshots([
       // Five trading days after Jan 5 is Jan 12: in band and direction hit.
       { snapshot_date: '2026-01-05', horizon: 5, last_close: 101, base: 110, lower: 100, upper: 120, forecast_model: 'drift' },
-      // Five trading days after Jan 12 is Jan 19: out of band and direction miss.
+      // Five trading days after Jan 12 is Jan 20, because the 19th is a US holiday: out of band and direction miss.
       { snapshot_date: '2026-01-12', horizon: 5, last_close: 100, base: 105, lower: 100, upper: 110, forecast_model: 'holt' },
     ], closes);
 
@@ -31,7 +31,7 @@ describe('gradeSnapshots', () => {
     // Holt is retired, but the forecasts it already made still count.
     expect(rows.map((row) => row.model)).toEqual(['drift', 'holt']);
     expect(rows[0].targetDate).toBe('2026-01-12');
-    expect(rows[1].targetDate).toBe('2026-01-19');
+    expect(rows[1].targetDate).toBe('2026-01-20');
     expect(rows[0].inBand).toBe(true);
     expect(rows[0].directionHit).toBe(true);
     expect(rows[1].inBand).toBe(false);
@@ -52,7 +52,7 @@ describe('gradeSnapshots', () => {
 
   it('skips snapshots whose horizon has not been reached', () => {
     const { rows } = gradeSnapshots([
-      { snapshot_date: '2026-01-19', horizon: 30, last_close: 100, base: 110, lower: 90, upper: 120, forecast_model: 'drift' },
+      { snapshot_date: '2026-01-20', horizon: 30, last_close: 100, base: 110, lower: 90, upper: 120, forecast_model: 'drift' },
     ], closes);
     expect(rows).toHaveLength(0);
   });

@@ -108,8 +108,6 @@ class TradingCalendar(unittest.TestCase):
         self.assertEqual(self.site_days([start], 55), [[str(day) for day in run.next_trading_days(start, 55)]])
 
     def test_agrees_with_the_site_across_holidays(self):
-        if self.site_days([date(2026, 12, 24)], 1) == [['2026-12-25']]:
-            self.skipTest('backend/utils/tradingDays.js counts weekdays only, so it treats Christmas Day as a session')
         starts = [date(2026, 1, 2) + timedelta(days=9 * step) for step in range(100)]
         ours = [[str(day) for day in run.next_trading_days(start, run.HORIZON)] for start in starts]
         self.assertEqual(self.site_days(starts, run.HORIZON), ours)

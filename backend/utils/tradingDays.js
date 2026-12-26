@@ -12,10 +12,56 @@ function formatUtcDate(date) {
   return date.toISOString().slice(0, 10);
 }
 
-// Advance by market weekdays. This deliberately does not pretend to model a
-// specific exchange's holiday calendar, but it keeps daily-bar horizons from
-// counting Saturdays and Sundays as forecast sessions.
-export function addTradingDays(dateInput, days) {
+const NEW_YORK = 'America/New_York';
+
+// US market holidays: a port of us_market_holidays in jobs/daily/run.py, whose tests compare the two.
+
+// Weekdays as in getUTCDay: 0 is Sunday.
+function nthWeekday(year, month, weekday, nth) {
+  const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  return Date.UTC(year, month - 1, 1 + ((weekday - first + 7) % 7) + 7 * (nth - 1));
+}
+
+function goodFriday(year) {
+  // Easter Sunday by the Meeus/Jones/Butcher method, less two days.
+  const div = (a, b) => Math.floor(a / b);
+  const [a, b, c] = [year % 19, div(year, 100), year % 100];
+  const h = (19 * a + b - div(b, 4) - div(b - div(b + 8, 25) + 1, 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * div(c, 4) - h - (c % 4)) % 7;
+  const m = div(a + 11 * h + 22 * l, 451);
+  const days = h + l - 7 * m + 114;
+  return Date.UTC(year, div(days, 31) - 1, (days % 31) + 1 - 2);
+}
+
+// A holiday on a Saturday is kept on the Friday before, one on a Sunday on the Monday after.
+function observed(year, month, day) {
+  const shift = { 6: -1, 0: 1 }[new Date(Date.UTC(year, month - 1, day)).getUTCDay()] ?? 0;
+  return Date.UTC(year, month - 1, day + shift);
+}
+
+const holidays = new Map();
+
+/** Scheduled full-day NYSE closures as YYYY-MM-DD. One-off closures cannot be known in advance. */
+export function usMarketHolidays(year) {
+  if (!holidays.has(year)) {
+    const mayEnds = new Date(Date.UTC(year, 4, 31)).getUTCDay();
+    const days = [
+      nthWeekday(year, 1, 1, 3), nthWeekday(year, 2, 1, 3), goodFriday(year),
+      Date.UTC(year, 4, 31 - ((mayEnds + 6) % 7)), observed(year, 6, 19), observed(year, 7, 4),
+      nthWeekday(year, 9, 1, 1), nthWeekday(year, 11, 4, 4), observed(year, 12, 25),
+    ];
+    // A Saturday New Year's Day is not made up.
+    if (new Date(Date.UTC(year, 0, 1)).getUTCDay() !== 6) days.push(observed(year, 1, 1));
+    holidays.set(year, new Set(days.map((day) => formatUtcDate(new Date(day)))));
+  }
+  return holidays.get(year);
+}
+
+/**
+ * The date `days` sessions after a date. US market holidays are left out; other exchanges' holidays
+ * are not known here, so for them this counts weekdays and can be a few sessions early.
+ */
+export function addTradingDays(dateInput, days, exchangeTimezone = NEW_YORK) {
   const steps = Number(days);
   if (!Number.isInteger(steps) || steps < 0) {
     throw new TypeError('Trading-day steps must be a non-negative integer.');
@@ -26,12 +72,13 @@ export function addTradingDays(dateInput, days) {
   while (remaining > 0) {
     date.setUTCDate(date.getUTCDate() + 1);
     const weekday = date.getUTCDay();
-    if (weekday !== 0 && weekday !== 6) remaining -= 1;
+    const closed = weekday === 0 || weekday === 6
+      || (exchangeTimezone === NEW_YORK && usMarketHolidays(date.getUTCFullYear()).has(formatUtcDate(date)));
+    if (!closed) remaining -= 1;
   }
   return formatUtcDate(date);
 }
 
-const NEW_YORK = 'America/New_York';
 const newYorkTime = new Intl.DateTimeFormat('sv-SE', { timeZone: NEW_YORK, timeStyle: 'short' });
 
 // Whether a daily bar is final. US trading ends at 16:00 in New York and prices can reach us
