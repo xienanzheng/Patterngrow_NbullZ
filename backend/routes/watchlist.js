@@ -4,6 +4,7 @@ import { directionalForecast } from '../utils/classifier.js';
 import { computeConvictionScore, loadModelHistory } from '../utils/computeSignals.js';
 import { mapWithLimit } from '../utils/mapWithLimit.js';
 import { normalizeSymbol, SymbolNotFoundError } from '../utils/marketData.js';
+import { predictFuturePrices } from '../utils/predictions.js';
 import { quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { getWatchlistQuote } from '../utils/watchlistQuotes.js';
@@ -44,6 +45,16 @@ router.get('/quotes', quotesLimiter, async (req, res) => {
   }
 });
 
+/** Where the 80% range ends, also in percent from the last price. Null when there is not enough history. */
+function forecastRange(history) {
+  const forecast = predictFuturePrices(history);
+  if (!forecast.length) return null;
+  const { value, lower, upper } = forecast.at(-1);
+  return {
+    days: forecast.length, lower, upper, lowerPercent: (lower / value - 1) * 100, upperPercent: (upper / value - 1) * 100,
+  };
+}
+
 router.get('/scan', scanLimiter, async (req, res) => {
   try {
     const { symbols, omitted } = await watchlistSymbols(req.user.id);
@@ -67,6 +78,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
           probUp: directional?.probUp ?? null,
           accuracy: directional?.accuracy ?? null,
           baselineUpShare: directional?.baselineUpShare ?? null,
+          forecastRange: forecastRange(history),
         };
       } catch (err) {
         if (err.code === 'SYMBOL_NOT_FOUND') notFound.push(symbol);

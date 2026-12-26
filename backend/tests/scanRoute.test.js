@@ -63,6 +63,14 @@ describe('GET /api/watchlist/scan', () => {
     // Accuracy means little without the share of days the price rose anyway.
     const { probUp, accuracy, baselineUpShare } = dashboard.directional;
     expect(res.body.rows[1]).toMatchObject({ probUp, accuracy, baselineUpShare });
+    // The range is the dashboard's, and its ends are also given in percent from the last price.
+    const { value, lower, upper } = dashboard.forecast.at(-1);
+    const { forecastRange } = res.body.rows[1];
+    expect(forecastRange).toEqual({ days: 60, lower, upper, lowerPercent: expect.any(Number), upperPercent: expect.any(Number) });
+    expect(forecastRange.lowerPercent).toBeCloseTo((100 * lower) / value - 100, 9);
+    expect(forecastRange.upperPercent).toBeCloseTo((100 * upper) / value - 100, 9);
+    expect(forecastRange.lowerPercent).toBeLessThan(0);
+    expect(forecastRange.upperPercent).toBeGreaterThan(0);
   });
 
   // Scans are limited per user, so each test signs in as someone else.
@@ -114,6 +122,8 @@ describe('GET /api/watchlist/scan', () => {
     fetchYahooHistory.mockImplementation(async (symbol) => bars(symbol === 'NEWCO' ? 20 : 120));
     const { rows } = await scan('user-4', ['NEWCO', 'AAPL']);
     expect(rows.map((row) => [row.symbol, row.conviction.insufficientData])).toEqual([['AAPL', false], ['NEWCO', true]]);
+    // A score needs 34 days and a forecast 126, so with 120 there is a score and no range.
+    expect(rows.map((row) => row.forecastRange)).toEqual([null, null]);
   });
 
   it('answers the full shape for an empty watchlist', async () => {
