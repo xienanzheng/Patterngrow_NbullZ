@@ -14,6 +14,7 @@ import {
   fetchFundamentals, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
 } from '../utils/marketData.js';
 import { getTickerMetadata, listFacetOptions, listMetadata, upsertMetadataRows } from '../utils/metadata.js';
+import { getNewsSentiment, getSecondOpinion } from '../utils/modelOutputs.js';
 import { getNews } from '../utils/news.js';
 import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
 
@@ -217,6 +218,17 @@ router.get('/news', async (req, res) => {
     sendMarketDataError(res, error, 'News is unavailable. Please try again shortly.');
   }
 });
+
+// What the daily job saved for a symbol. Always 200 for a possible ticker; `status` says what there is.
+const savedOutput = (read) => async (req, res) => {
+  try {
+    res.json(await read(validateResearchQuery({ symbol: req.query.symbol }).symbol));
+  } catch (error) {
+    sendMarketDataError(res, error, 'This is unavailable. Please try again shortly.');
+  }
+};
+router.get('/second-opinion', savedOutput(getSecondOpinion));
+router.get('/news-sentiment', savedOutput(getNewsSentiment));
 
 router.get('/insights', async (req, res) => {
   try {
