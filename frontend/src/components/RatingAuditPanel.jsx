@@ -1,152 +1,166 @@
 import { useEffect, useRef, useState } from 'react';
+import { FoldedCard } from './Card';
 import { createLatestRequestGate, getRecordedHistory } from '../services/api';
-
-const INDICATORS = [['sma', 'SMA'], ['rsi', 'RSI'], ['macd', 'MACD'], ['bollinger', 'Bollinger'], ['stochastic', 'Stochastic'], ['adx', 'ADX']];
-const number = (value, digits = 4) => Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits }) : 'Unavailable';
-const signed = (value, digits = 12) => Number.isFinite(value) ? `${value > 0 ? '+' : ''}${number(value, digits)}` : 'Unavailable';
-const timestamp = (value) => {
-  const date = value ? new Date(value) : null;
-  return date && Number.isFinite(date.getTime()) ? `${date.toLocaleString(undefined, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} UTC` : 'Unavailable';
-};
-
-function measurementText(indicator, measurements) {
-  const m = measurements ?? {};
-  const values = {
-    sma: `Close ${number(m.close)} · SMA20 ${number(m.sma20)}`,
-    rsi: `Smoothed RSI ${number(m.rsiSmoothed3)} · raw RSI14 ${number(m.rsi14)}`,
-    macd: `MACD − signal ${number(m.macdDivergence)}`,
-    bollinger: `Close ${number(m.close)} · lower ${number(m.bollingerLower)} · upper ${number(m.bollingerUpper)}`,
-    stochastic: `%K ${number(m.stochasticK14)}`,
-    adx: `ADX ${number(m.adx14)} · +DI ${number(m.plusDI)} · −DI ${number(m.minusDI)}`,
-  };
-  return values[indicator];
-}
+import { recordingText, SCORE_PARTS, scoreView } from '../utils/analysisText';
+import { FORECAST_MODELS } from '../utils/dashboardState';
+import { formatDay, formatNumber, formatPrice, formatSigned, NO_VALUE } from '../utils/format';
+import { BUTTON, directionColor, FOCUS } from '../utils/ui';
 
 const RULES = {
-  sma: 'Close above SMA20 contributes +1; otherwise −1 when both observations are valid.',
-  rsi: 'EMA3 of RSI14: below 30 contributes +1, above 70 contributes −1, otherwise 0.',
-  macd: 'Positive MACD-minus-signal contributes +1; negative contributes −1; zero contributes 0.',
-  bollinger: 'Close below the lower band contributes +1; above the upper band contributes −1; otherwise 0.',
-  stochastic: '%K below 20 contributes +1; above 80 contributes −1; otherwise 0.',
-  adx: 'ADX below 25 contributes 0. At 25 or above, +DI greater than −DI contributes +1; otherwise −1.',
+  sma: 'Up when the price is above its 20-day average, down when it is below.',
+  rsi: 'Up under 30, down over 70. RSI is over 14 days and smoothed over 3.',
+  macd: 'Up when MACD is above its signal line, down when it is below.',
+  bollinger: 'Up when the price is below the lower band, down when it is above the upper band.',
+  stochastic: 'Up under 20, down over 80.',
+  adx: 'Counts only from ADX 25. Up when upward movement is stronger, down when downward movement is.',
 };
 
-function RecordingStatus({ recording }) {
-  const forecast = {
-    saved: 'Forecast row saved. A later request for the same symbol, date and model can replace it.',
-    failed: 'The forecast save could not be confirmed; reload recorded history to check.',
-    not_eligible: 'This request is not eligible for forecast recording.',
-    not_configured: 'Forecast recording is not configured.',
-  }[recording?.forecast?.status] ?? 'Forecast recording status is unavailable for this response.';
-  return <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] leading-relaxed text-zinc-400">
-    <p>{forecast}</p>
-    <p>{recording?.rating?.status === 'not_recorded_by_this_request' ? 'This page request did not write a daily rating record. Daily-summary records are separate.' : 'Daily rating recording status is unavailable for this response.'}</p>
-  </div>;
+const SCALE = [
+  ['Strong Buy', '+0.60 or more'], ['Medium Buy', '+0.35 to +0.60'], ['Buy', '+0.15 to +0.35'], ['Neutral', '−0.15 to +0.15'],
+  ['Sell', '−0.35 to −0.15'], ['Medium Sell', '−0.60 to −0.35'], ['Strong Sell', '−0.60 or less'],
+];
+
+const HEAD = 'border-b border-zinc-800 text-left text-xs text-zinc-400';
+const modelName = (id) => FORECAST_MODELS.find((model) => model.value === id)?.label ?? id ?? NO_VALUE;
+
+function measured(key, m = {}) {
+  return {
+    sma: `Price ${formatPrice(m.close)}, average ${formatPrice(m.sma20)}`,
+    rsi: `RSI ${formatNumber(m.rsiSmoothed3, 1)}`,
+    macd: `MACD ${formatPrice(m.macd)}, signal ${formatPrice(m.macdSignal)}`,
+    bollinger: `Price ${formatPrice(m.close)}, bands ${formatPrice(m.bollingerLower)} to ${formatPrice(m.bollingerUpper)}`,
+    stochastic: `%K ${formatNumber(m.stochasticK14, 1)}`,
+    adx: `ADX ${formatNumber(m.adx14, 1)}, upward ${formatNumber(m.plusDI, 1)}, downward ${formatNumber(m.minusDI, 1)}`,
+  }[key];
 }
 
-function ArchiveTable({ section, kind }) {
-  const daily = kind === 'daily';
-  const rows = Array.isArray(section?.rows) ? section.rows.slice(0, 10) : [];
-  const title = daily ? 'Recorded daily ratings' : 'Recorded forecast snapshots';
-  const empty = section?.status === 'available' ? 'No stored observations were returned for this symbol.'
-    : section?.status === 'not_configured' ? 'This archive is not configured.' : 'This archive could not be read. No missing history is inferred.';
-  return <div>
-    <h4 className="text-xs font-medium text-zinc-200">{title}</h4>
-    <p className="mt-1 text-[10px] leading-relaxed text-zinc-500">{daily ? 'Daily-summary observations only. The first record for a symbol and UTC date is retained.' : 'The same symbol, UTC date and forecast model share one replaceable row; this is not a history of every request.'}</p>
-    {section?.status !== 'available' || rows.length === 0 ? <p className="mt-3 text-xs text-zinc-400">{empty}</p> : <div className="mt-3 overflow-x-auto rounded-lg border border-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300" role="region" aria-label={title} tabIndex={0}>
-      <table className="w-full min-w-[650px] text-left text-[11px]">
-        <caption className="sr-only">{title}; showing at most 10 returned observations. Legacy labels are historical records.</caption>
-        <thead className="bg-zinc-950 text-zinc-500"><tr><th scope="col" className="px-3 py-2">Record date</th><th scope="col" className="px-3 py-2">Created at (UTC)</th><th scope="col" className="px-3 py-2">Recorded legacy label</th><th scope="col" className="px-3 py-2">Score</th><th scope="col" className="px-3 py-2">{daily ? 'Recorded votes' : 'Model / horizon'}</th></tr></thead>
-        <tbody className="divide-y divide-zinc-800">{rows.map((row, index) => <tr key={`${row.decisionDate ?? row.snapshotDate}-${row.model ?? ''}-${index}`}>
-          <td className="whitespace-nowrap px-3 py-2 text-zinc-300">{row.decisionDate ?? row.snapshotDate ?? 'Unavailable'}</td>
-          <td className="px-3 py-2 text-zinc-500">{timestamp(row.createdAt)}</td>
-          <td className="px-3 py-2 text-zinc-300">{row.label ?? 'Unavailable'}</td>
-          <td className="px-3 py-2 font-mono text-zinc-300">{signed(row.score)}</td>
-          <td className="max-w-xs px-3 py-2 text-zinc-500">{daily ? INDICATORS.filter(([key]) => Number.isFinite(row.votes?.[key])).map(([key, label]) => `${label} ${signed(row.votes[key], 0)}`).join(' · ') || 'Votes unavailable' : `${row.model ?? 'Unknown model'} / ${Number.isFinite(row.horizon) ? `${row.horizon} bars` : 'unknown horizon'}`}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>}
-  </div>;
+function SavedTable({ title, section, columns }) {
+  const rows = (section?.rows ?? []).slice(0, 10);
+  return (
+    <div>
+      <h4 className="text-xs font-medium text-zinc-200">{title}</h4>
+      {section?.status !== 'available' ? <p className="mt-1 text-sm text-zinc-300">These records could not be read.</p>
+        : !rows.length ? <p className="mt-1 text-sm text-zinc-300">Nothing has been saved for this stock yet.</p> : (
+          <div role="region" aria-label={title} tabIndex={0} className={`mt-1 overflow-x-auto ${FOCUS}`}>
+            <table className="w-full min-w-[24rem] text-sm">
+              <thead className={HEAD}><tr>{columns.map(([name]) => <th key={name} scope="col" className="py-2 pr-4 font-medium">{name}</th>)}</tr></thead>
+              <tbody className="divide-y divide-zinc-800 text-zinc-200">
+                {rows.map((row, index) => <tr key={index}>{columns.map(([name, value]) => <td key={name} className="py-1.5 pr-4">{value(row)}</td>)}</tr>)}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </div>
+  );
 }
 
-export default function RatingAuditPanel({ snapshot, token }) {
-  const symbol = snapshot?.symbol;
-  const [archive, setArchive] = useState(null);
+const score = (row) => `${formatSigned(row.score)}${row.label ? ` ${row.label}` : ''}`;
+
+function SavedScores({ symbol, token }) {
+  const [saved, setSaved] = useState(null); // { symbol, answer } or { symbol, error }
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const requests = useRef(null);
   if (requests.current == null) requests.current = createLatestRequestGate();
-
   useEffect(() => {
-    requests.current.cancel();
-    setArchive(null);
-    setError('');
-    setLoading(false);
-    return () => requests.current.cancel();
-  }, [symbol, token]);
+    const current = requests.current;
+    return () => current.cancel();
+  }, []);
 
-  async function loadHistory() {
-    if (!token || !symbol) return;
-    const current = requests.current.start();
+  const load = async () => {
+    const request = requests.current.start();
     setLoading(true);
-    setError('');
+    let result;
     try {
-      const result = await getRecordedHistory(symbol, { token, signal: current.signal });
-      if (!current.isCurrent()) return;
-      if (result?.symbol !== symbol) throw new Error('The recorded history does not match this symbol. Please retry.');
-      setArchive(result);
+      const answer = await getRecordedHistory(symbol, { token, signal: request.signal });
+      result = answer?.symbol === symbol ? { answer } : { error: true };
     } catch {
-      if (current.isCurrent()) { setArchive(null); setError('Recorded history could not be loaded. Please retry.'); }
-    } finally {
-      if (current.isCurrent()) setLoading(false);
+      result = { error: true };
     }
-  }
+    if (!request.isCurrent()) return;
+    setSaved(result);
+    setLoading(false);
+  };
 
-  if (!snapshot) return null;
-  const conviction = snapshot.conviction ?? {};
-  const quality = snapshot.research?.quality ?? {};
-  const weights = conviction.normalizedWeights ?? conviction.weights ?? {};
-  const visibleArchive = archive?.symbol === symbol ? archive : null;
-  const dateOnly = quality.asOfPrecision === 'date' || quality.asOfPrecision === 'session-date';
-
-  return <details className="rounded-2xl border border-zinc-800 bg-zinc-900/60 px-5 py-4">
-    <summary className="cursor-pointer rounded text-sm font-medium text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300">Explain this state <span className="ml-2 text-[11px] font-normal text-zinc-500">Inputs, recording status & historical observations</span></summary>
-    <div className="mt-4 space-y-5">
-      <p className="text-xs leading-relaxed text-zinc-400">This is a historical rule calculation. Comparing the same symbol requires the same period, bar interval, weights, calculation version and data provenance. A changed label alone does not establish what changed in the underlying observations.</p>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[11px] sm:grid-cols-4">
-        {[
-          ['Symbol / period', `${symbol} / ${snapshot.range ?? 'unknown'}`],
-          ['Bar interval', snapshot.interval ?? 'Unknown'],
-          [dateOnly ? 'Latest session label' : 'Latest bar timestamp', dateOnly ? quality.asOf?.slice(0, 10) ?? 'Unavailable' : timestamp(quality.asOf)],
-          ['Calculated at', timestamp(snapshot.generatedAt)],
-          ['Calculation version', conviction.calculationVersion ?? 'Unavailable'],
-          ['Weighted score', signed(conviction.score)],
-          ['Historical input', `${conviction.inputs?.validCloseCount ?? 'Unknown'} valid closes / ${conviction.inputs?.barCount ?? 'unknown'} bars`],
-          ['Source', quality.source ?? snapshot.dataSource ?? 'Unknown'],
-        ].map(([label, value]) => <div key={label}><dt className="text-zinc-500">{label}</dt><dd className="mt-1 break-words text-zinc-300">{value}</dd></div>)}
-      </dl>
-      {conviction.insufficientData && <p className="text-xs text-amber-200">Indicator warm-up is incomplete. The returned votes are withheld; the neutral state is not evidence of balanced observations.</p>}
-      <div className="overflow-x-auto rounded-lg border border-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300" role="region" aria-label="Current indicator vote contributions" tabIndex={0}>
-        <table className="w-full min-w-[620px] text-left text-[11px]">
-          <caption className="sr-only">Current measured indicator inputs, signed votes and normalized weighted contributions.</caption>
-          <thead className="bg-zinc-950 text-zinc-500"><tr><th scope="col" className="px-3 py-2">Indicator / observed basis</th><th scope="col" className="px-3 py-2">Vote</th><th scope="col" className="px-3 py-2">Weight</th><th scope="col" className="px-3 py-2">Contribution</th></tr></thead>
-          <tbody className="divide-y divide-zinc-800">{INDICATORS.map(([key, label]) => {
-            const vote = conviction.votes?.[key];
-            const weight = weights[key];
-            const contribution = conviction.contributions?.[key] ?? (Number.isFinite(vote) && Number.isFinite(weight) ? vote * weight : null);
-            return <tr key={key}><th scope="row" className="px-3 py-2 font-normal"><p className="font-medium text-zinc-300">{label}</p><p className="mt-1 text-[10px] text-zinc-500">{measurementText(key, conviction.measurements)}</p></th><td className="px-3 py-2 font-mono text-zinc-300">{signed(vote, 0)}</td><td className="px-3 py-2 text-zinc-300">{Number.isFinite(weight) ? `${number(weight * 100, 4)}%` : 'Unavailable'}</td><td className="px-3 py-2 font-mono text-zinc-300">{signed(contribution)}</td></tr>;
-          })}</tbody>
-        </table>
-      </div>
-      <details className="text-[11px] leading-relaxed text-zinc-500"><summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300">How these signed contributions are calculated</summary><ul className="mt-2 list-disc space-y-1 pl-4">{INDICATORS.map(([key, label]) => <li key={key}><span className="text-zinc-400">{label}:</span> {RULES[key]}</li>)}</ul><p className="mt-2">Weights are normalized before multiplication; the score is their signed sum. RSI uses the smoothed value shown here. Displayed measurements may be rounded. Some indicators retain earlier values across missing source observations, so a displayed value does not guarantee a fresh observation.</p>{conviction.previousDecisionsUsed === false && <p className="mt-2">This calculation does not use earlier recorded ratings as an input.</p>}</details>
-      <RecordingStatus recording={snapshot.recording} />
-      <div className="border-t border-zinc-800 pt-4" aria-busy={loading}>
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-xs font-medium text-zinc-200">Existing recorded observations</h3><p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-zinc-500">These are shared symbol archives, not a record of every page view. Archived legacy labels are shown as historical evidence. Missing historical measurements, weights and versions prevent exact attribution of a past label change.</p></div><button type="button" disabled={!token || loading} onClick={loadHistory} className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:border-amber-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300 disabled:opacity-40">{loading ? 'Loading records…' : visibleArchive ? 'Reload recorded history' : 'Load recorded history'}</button></div>
-        {!token && <p className="mt-2 text-xs text-zinc-500">Sign in to read existing recorded history.</p>}
-        {loading && <p role="status" className="mt-3 text-xs text-zinc-400">Reading stored observations…</p>}
-        {error && <p role="alert" className="mt-3 text-xs text-amber-200">{error}</p>}
-        {visibleArchive && <div className="mt-4 space-y-5"><ArchiveTable section={visibleArchive.decisionLog} kind="daily" /><ArchiveTable section={visibleArchive.forecastLog} kind="forecast" />{visibleArchive.notes?.length > 0 && <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-zinc-500">{visibleArchive.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}</div>}
-      </div>
+  return (
+    <div>
+      <h3 className="text-sm font-medium text-zinc-100">Earlier scores</h3>
+      <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+        A score is saved once a day for stocks in the daily summary, and with every saved forecast. Days without a record are left out. Older rules may have been in use then.
+      </p>
+      {token ? (
+        <button type="button" disabled={loading} onClick={load} className={`mt-2 ${BUTTON}`}>{loading ? 'Loading…' : saved ? 'Load again' : 'Show earlier scores'}</button>
+      ) : <p className="mt-2 text-sm text-zinc-300">Sign in to see them.</p>}
+      {saved?.error ? <p role="alert" className="mt-2 text-sm text-amber-200">Earlier scores could not be loaded. Try again.</p> : null}
+      {saved?.answer ? (
+        <div className="mt-3 grid gap-4 md:grid-cols-2">
+          <SavedTable
+            title="From the daily summary"
+            section={saved.answer.decisionLog}
+            columns={[['Day', (row) => formatDay(row.decisionDate)], ['Score', score]]}
+          />
+          <SavedTable
+            title="With a forecast"
+            section={saved.answer.forecastLog}
+            columns={[['Day', (row) => formatDay(row.snapshotDate)], ['Model', (row) => modelName(row.model)], ['Score', score]]}
+          />
+        </div>
+      ) : null}
     </div>
-  </details>;
+  );
+}
+
+/** How the signal score came about: every indicator with its rule, reading, weight and effect. */
+export default function RatingAuditPanel({ snapshot, token }) {
+  if (!snapshot) return null;
+  const { symbol, conviction, recording } = snapshot;
+  const { missing } = scoreView(conviction);
+  const { votes = {}, normalizedWeights: weights = {}, contributions = {}, measurements } = conviction ?? {};
+  const effect = (vote) => (vote > 0 ? 'Up' : vote < 0 ? 'Down' : 'None');
+
+  return (
+    <FoldedCard title="How the signal score is worked out">
+      <div className="space-y-5">
+        {missing ? <p className="text-sm text-zinc-300">{missing}</p> : (
+          <>
+            <p className="max-w-prose text-sm leading-relaxed text-zinc-300">
+              Each of six indicators says up (+1), down (−1) or nothing (0). Each answer is multiplied by its weight, and the results are added up.
+            </p>
+            <div role="region" aria-label="The six parts of the score" tabIndex={0} className={`overflow-x-auto ${FOCUS}`}>
+              <table className="w-full min-w-[36rem] text-sm">
+                <thead className={HEAD}>
+                  <tr>
+                    <th scope="col" className="py-2 pr-4 font-medium">Indicator and rule</th>
+                    <th scope="col" className="py-2 pr-4 font-medium">Now</th>
+                    <th scope="col" className="py-2 pr-4 font-medium">Says</th>
+                    <th scope="col" className="py-2 pr-4 text-right font-medium">Weight</th>
+                    <th scope="col" className="py-2 text-right font-medium">Effect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800 text-zinc-200">
+                  {Object.entries(SCORE_PARTS).map(([key, name]) => (
+                    <tr key={key} className="align-top">
+                      <th scope="row" className="max-w-64 py-2 pr-4 text-left font-medium">{name}<span className="block text-xs font-normal leading-relaxed text-zinc-400">{RULES[key]}</span></th>
+                      <td className="py-2 pr-4">{measured(key, measurements)}</td>
+                      <td className="py-2 pr-4">{effect(votes[key])}</td>
+                      <td className="py-2 pr-4 text-right">{weights[key] == null ? NO_VALUE : `${formatNumber(weights[key] * 100, 1)}%`}</td>
+                      <td className={`py-2 text-right font-medium ${directionColor(contributions[key])}`}>{formatSigned(contributions[key])}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot><tr className="border-t border-zinc-700"><th scope="row" colSpan={4} className="py-2 pr-4 text-left font-medium text-zinc-100">Signal score</th><td className="py-2 text-right font-semibold text-zinc-100">{formatSigned(conviction.score)}</td></tr></tfoot>
+              </table>
+            </div>
+          </>
+        )}
+        <div>
+          <h3 className="text-sm font-medium text-zinc-100">Names for the score</h3>
+          <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
+            {SCALE.map(([name, range]) => <div key={name}><dt className="inline text-zinc-200">{name}</dt> <dd className="text-xs text-zinc-400">{range}</dd></div>)}
+          </dl>
+        </div>
+        <p className="text-sm text-zinc-300">{recordingText(recording)}</p>
+        <SavedScores key={symbol} symbol={symbol} token={token} />
+      </div>
+    </FoldedCard>
+  );
 }

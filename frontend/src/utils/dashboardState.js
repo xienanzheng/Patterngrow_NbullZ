@@ -25,21 +25,33 @@ export const CHART_PERIODS = [
 ];
 
 export const INDICATORS = [
-  { label: 'Simple Moving Average', value: 'sma' },
-  { label: 'Relative Strength Index', value: 'rsi' },
+  { label: '20-bar moving average', value: 'sma' },
+  { label: 'RSI', value: 'rsi' },
   { label: 'MACD', value: 'macd' },
-  { label: 'Bollinger Bands', value: 'bollinger' },
-  { label: 'Stochastic Oscillator', value: 'stochastic' },
+  { label: 'Bollinger bands', value: 'bollinger' },
+  { label: 'Stochastic', value: 'stochastic' },
   { label: 'VWAP', value: 'vwap' },
-  { label: 'Weighted vote (all six)', value: 'ensemble' },
 ];
 export const MAX_INDICATORS = 4;
 
-export const FORECAST_MODELS = [
-  { label: 'Drift (mean return)', value: 'drift', description: 'Assumes returns continue at their historical average. Fast, interpretable.' },
-  { label: 'Autoregressive (AR)', value: 'ar', description: 'Uses recent return patterns to project forward. Good for momentum-driven stocks.' },
-  { label: 'Monte Carlo (GBM)', value: 'montecarlo', description: 'Simulates 300 random price paths. Shows a range of possible outcomes, not a single line.' },
+// What the simulated trading can follow. `bars` is the fewest it can give a signal on.
+export const STRATEGIES = [
+  { value: 'sma', label: '20-bar moving average', bars: 21, rule: 'Buys when the price crosses above its average, sells when it crosses below.' },
+  { value: 'rsi', label: 'RSI', bars: 15, rule: 'Buys while RSI is under 30, sells while it is over 70.' },
+  { value: 'macd', label: 'MACD', bars: 35, rule: 'Buys when MACD crosses above its signal line, sells when it crosses below.' },
+  { value: 'bollinger', label: 'Bollinger bands', bars: 20, rule: 'Buys below the lower band, sells above the upper band.' },
+  { value: 'stochastic', label: 'Stochastic', bars: 17, rule: 'Buys when %K crosses above %D under 20, sells when it crosses below %D over 80.' },
+  { value: 'ensemble', label: 'Weighted vote of all six', bars: 34, rule: 'Buys when the signal score reaches +0.30, sells when it falls to −0.30.' },
 ];
+
+export const FORECAST_MODELS = [
+  { label: 'Drift', value: 'drift', description: 'Continues the average daily return of the past year.' },
+  { label: 'Autoregressive (AR)', value: 'ar', description: 'Continues the pattern of recent daily returns.' },
+  { label: 'Monte Carlo', value: 'montecarlo', description: 'Takes the middle of 300 simulated price paths.' },
+];
+
+// How much each indicator counts in the score. The server scales them to add up to 1.
+export const DEFAULT_WEIGHTS = { sma: 20, rsi: 20, macd: 20, bollinger: 15, stochastic: 15, adx: 10 };
 
 export const DASHBOARD_DEFAULTS = {
   tab: 'overview',
@@ -85,6 +97,12 @@ export function changeDashboardUrl(search, change) {
   return buildDashboardUrl({ ...parseDashboardUrl(search), ...change });
 }
 
+// Where sign-in returns to: the dashboard address that asked for it, and nothing else from the link.
+export function returnUrl(search) {
+  const wanted = parseDashboardUrl(search ?? '');
+  return Object.values(wanted).some(Boolean) ? buildDashboardUrl(wanted) : DASHBOARD_PATH;
+}
+
 // The link beats saved preferences, and saved preferences beat defaults.
 // `preferences` is the row the API returns, so its values are checked before use.
 export function mergeInitialState({ url, preferences, defaults }) {
@@ -109,9 +127,40 @@ export function shouldSavePreferences({ loaded, applied }) {
   return Boolean(loaded && applied);
 }
 
+// A ticker that was not found must not become the one the page opens with.
+export function lastLoadedSymbol(result) {
+  return normalizeTicker(result?.payload?.symbol) ?? undefined;
+}
+
+// Kept in this browser: the account's saved settings have no field for it.
+const STRATEGY_KEY = 'pg:strategy:v1';
+
+export function loadStrategy() {
+  try {
+    const saved = localStorage.getItem(STRATEGY_KEY);
+    return STRATEGIES.some((strategy) => strategy.value === saved) ? saved : STRATEGIES[0].value;
+  } catch {
+    return STRATEGIES[0].value;
+  }
+}
+
+export function saveStrategy(strategy) {
+  try {
+    localStorage.setItem(STRATEGY_KEY, strategy);
+  } catch {
+    // Storage is full or blocked: the choice still holds until the page is closed.
+  }
+}
+
 export function parseCapital(value) {
   const amount = Number(value);
   return amount > 0 && amount <= MAX_CAPITAL ? amount : null;
+}
+
+// Why the figures could not be loaded, for the reader. A request that never got an answer has no status.
+export function loadProblem({ message, code, status }) {
+  if (code === 'PROVIDER_UNAVAILABLE') return 'The price provider is not answering right now.';
+  return status == null ? 'The server could not be reached. Check your connection.' : message;
 }
 
 // Decides what the page may show. `result` is the last answer and `failure` the
@@ -119,7 +168,7 @@ export function parseCapital(value) {
 export function selectInsightsView({ result, failure, requestKey, symbol }) {
   const payload = result && normalizeTicker(result.payload?.symbol) === symbol ? result.payload : null;
   const answered = result?.key === requestKey;
-  const error = failure?.key === requestKey ? failure.message : null;
+  const error = failure?.key === requestKey ? failure : null;
   return { payload, loading: !answered && !error, dimmed: Boolean(payload) && !answered, error };
 }
 

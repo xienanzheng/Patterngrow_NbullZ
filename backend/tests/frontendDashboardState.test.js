@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DASHBOARD_DEFAULTS,
   buildDashboardUrl,
@@ -11,6 +11,11 @@ import {
   parseCapital,
   parseDashboardUrl,
   selectCompareView,
+  lastLoadedSymbol,
+  loadProblem,
+  loadStrategy,
+  returnUrl,
+  saveStrategy,
   selectInsightsView,
   shouldSavePreferences,
 } from '../../frontend/src/utils/dashboardState.js';
@@ -175,13 +180,73 @@ describe('what stays on screen while a request runs', () => {
   });
 
   it('reports a failure without passing the old result off as the new one', () => {
-    expect(selectInsightsView({ result, failure: { key: 'AAPL/5y', message: 'Down' }, requestKey: 'AAPL/5y', symbol: 'AAPL' }))
-      .toEqual({ payload: aapl, loading: false, dimmed: true, error: 'Down' });
+    const failure = { key: 'AAPL/5y', message: 'Down', code: 'PROVIDER_UNAVAILABLE' };
+    expect(selectInsightsView({ result, failure, requestKey: 'AAPL/5y', symbol: 'AAPL' }))
+      .toEqual({ payload: aapl, loading: false, dimmed: true, error: failure });
   });
 
   it('drops an old failure as soon as another request starts', () => {
     expect(selectInsightsView({ result: null, failure: { key: 'ZZZZQ/1y', message: 'Down' }, requestKey: 'AAPL/1y', symbol: 'AAPL' }))
       .toEqual({ payload: null, loading: true, dimmed: false, error: null });
+  });
+});
+
+describe('why the figures could not be loaded', () => {
+  it('tells the provider, the connection and a refusal of the server apart', () => {
+    expect(loadProblem({ message: 'Market data is unavailable.', code: 'PROVIDER_UNAVAILABLE', status: 503 })).toBe('The price provider is not answering right now.');
+    expect(loadProblem({ message: 'Failed to fetch' })).toBe('The server could not be reached. Check your connection.');
+    expect(loadProblem({ message: 'Too many requests. Wait a minute.', status: 429, code: null })).toBe('Too many requests. Wait a minute.');
+  });
+});
+
+describe('the symbol the page opens with next time', () => {
+  it('is the last one that loaded, never a ticker that was not found', () => {
+    expect(lastLoadedSymbol({ key: 'k', payload: { symbol: 'BRK.B' } })).toBe('BRK-B');
+    expect(lastLoadedSymbol(null)).toBeUndefined(); // left out of the request, so the saved one stays
+    expect(JSON.stringify({ lastSymbol: lastLoadedSymbol(null), lastRange: '1y' })).toBe('{"lastRange":"1y"}');
+  });
+});
+
+describe('returning from sign-in', () => {
+  it('opens the dashboard address that asked for it', () => {
+    expect(returnUrl('?symbol=nvda&range=5y')).toBe('/dashboard?symbol=NVDA&range=5y');
+    expect(returnUrl('?tab=alerts')).toBe('/dashboard?tab=alerts');
+  });
+
+  it('takes nothing else along', () => {
+    expect(returnUrl('?symbol=NVDA&code=abc&next=https://example.com')).toBe('/dashboard?symbol=NVDA');
+    for (const search of ['', null, '?symbol=not a ticker', '?next=//example.com']) expect(returnUrl(search)).toBe('/dashboard');
+  });
+});
+
+describe('strategy to simulate', () => {
+  const store = (saved) => {
+    const stored = new Map(saved ? [['pg:strategy:v1', saved]] : []);
+    vi.stubGlobal('localStorage', { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) });
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is remembered on its own, apart from the indicators on the chart', () => {
+    store();
+    expect(loadStrategy()).toBe('sma');
+    saveStrategy('ensemble');
+    expect(loadStrategy()).toBe('ensemble');
+    expect(open('', { selected_indicators: ['rsi'] })).not.toHaveProperty('strategy');
+  });
+
+  it('never is one that has no trading rule', () => {
+    store('vwap');
+    expect(loadStrategy()).toBe('sma');
+  });
+
+  it('works without storage', () => {
+    vi.stubGlobal('localStorage', undefined);
+    expect(loadStrategy()).toBe('sma');
+    expect(() => saveStrategy('rsi')).not.toThrow();
+  });
+
+  it('is no longer offered as a line on the chart, which never drew one for the vote', () => {
+    expect(open('', { selected_indicators: ['ensemble', 'rsi'] }).selectedIndicators).toEqual(['rsi']);
   });
 });
 

@@ -1,0 +1,64 @@
+import { Card } from './Card';
+import { scoreView } from '../utils/analysisText';
+import { directionColor } from '../utils/ui';
+import { formatDay, formatMoment, formatSigned } from '../utils/format';
+
+/** The score's place between −1 and +1. The number next to it says the same in text. */
+function ScoreAxis({ score }) {
+  return (
+    <div aria-hidden="true" className="mt-3">
+      <div className="relative h-1.5 rounded-full bg-zinc-800">
+        <span className="absolute left-1/2 top-1/2 h-3 w-px -translate-y-1/2 bg-zinc-500" />
+        <span
+          className={`absolute inset-y-0 ${score < 0 ? 'bg-red-400' : 'bg-emerald-400'}`}
+          style={score < 0 ? { right: '50%', width: `${-score * 50}%` } : { left: '50%', width: `${score * 50}%` }}
+        />
+      </div>
+      <div className="mt-1 flex justify-between text-xs text-zinc-400"><span>−1</span><span>0</span><span>+1</span></div>
+    </div>
+  );
+}
+
+function Parts({ title, parts }) {
+  if (!parts.length) return null;
+  return (
+    <div>
+      <h3 className="text-xs text-zinc-400">{title}</h3>
+      <ul className="mt-1 space-y-1">
+        {parts.map(({ key, text, amount }) => (
+          <li key={key} className="flex items-baseline justify-between gap-3 text-sm">
+            <span className="text-zinc-200">{text}</span>
+            {amount ? <span className={`shrink-0 font-medium ${directionColor(amount)}`}>{formatSigned(amount)}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export default function ScoreCard({ conviction, calculatedAt, pricesTo, loading, ...props }) {
+  const view = scoreView(conviction);
+  return (
+    <Card title="Signal score" aside={<span className="text-xs text-zinc-400">−1 to +1</span>} {...props}>
+      {loading && !conviction ? <p className="min-h-40 text-sm text-zinc-400">Loading…</p> : view.missing ? (
+        <p className="text-sm text-zinc-300">{view.missing}</p>
+      ) : (
+        <>
+          <p className="flex items-baseline gap-2">
+            <span className={`text-3xl font-semibold ${directionColor(conviction.label === 'Neutral' ? 0 : conviction.score)}`}>{formatSigned(conviction.score)}</span>
+            <span className="text-base font-medium text-zinc-100">{conviction.label}</span>
+          </p>
+          <ScoreAxis score={conviction.score} />
+          <div className="mt-3 space-y-3">
+            <Parts title="Pushed it up" parts={view.up} />
+            <Parts title="Pushed it down" parts={view.down} />
+            <Parts title="No effect" parts={view.neutral} />
+          </div>
+          <p className="mt-3 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-400">
+            Calculated {formatMoment(calculatedAt)} from one year of daily prices up to {formatDay(pricesTo)}. It describes past prices and is not a probability.
+          </p>
+        </>
+      )}
+    </Card>
+  );
+}
