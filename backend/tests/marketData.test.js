@@ -181,6 +181,13 @@ describe('market data fallbacks', () => {
     expect((await fetchYahooHistory('AAPL')).splits).toEqual([]);
   });
 
+  it('leaves out a split without a usable ratio', async () => {
+    const payload = structuredClone(chartPayload);
+    payload.chart.result[0].events = { splits: { 1: { date: 1_700_055_000, numerator: 0, denominator: 0 }, 2: { date: 1_700_055_000 } } };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(payload)));
+    expect((await fetchYahooHistory('AAPL')).splits).toEqual([]);
+  });
+
   it('does not claim to know the splits of a Twelve Data history', async () => {
     vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
     vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
@@ -291,8 +298,10 @@ describe('market data fallbacks', () => {
 
   it.each([
     ['1mo', '1d', '1day', 32, '2026-02-28'],
-    ['1d', '5m', '5min', 289, '2026-03-30T12:34:56'],
-    ['5d', '15m', '15min', 481, '2026-03-26T12:34:56'],
+    // Ten calendar days: 10 x 288 bars of 5 minutes or 10 x 96 of 15, plus one.
+    ['1d', '5m', '5min', 2881, '2026-03-21T12:34:56'],
+    ['5d', '15m', '15min', 961, '2026-03-21T12:34:56'],
+    ['5d', '1d', '1day', 11, '2026-03-21'],
     ['5y', '1wk', '1week', 262, '2021-03-31'],
     ['1y', '1mo', '1month', 15, '2025-03-31'],
     ['1y', '5m', '5min', 5000, '2025-03-31T12:34:56'],
@@ -313,6 +322,175 @@ describe('market data fallbacks', () => {
     expect(params.get('start_date')).toBe(startDate);
     expect(params.get('timezone')).toBe('UTC');
     expect(params.get('order')).toBe('asc');
+  });
+
+  describe('one bar for each session, week and month (MR-4)', () => {
+    const load = async (interval, zone, rows) => {
+      const column = (index) => rows.map((row) => row[index]);
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ chart: { result: [{
+        timestamp: rows.map(([time]) => Date.parse(time) / 1000),
+        meta: { currency: 'USD', exchangeTimezoneName: zone },
+        indicators: { quote: [{ open: column(1), high: column(2), low: column(3), close: column(4), volume: column(5) }] },
+      }] } })));
+      return (await fetchYahooHistory('TEST', '5y', interval))
+        .map(({ date, open, high, low, close, volume }) => [date.slice(0, 10), open, high, low, close, volume]);
+    };
+    const NY = 'America/New_York';
+
+    it('adds a session still in progress to its week', async () => {
+      // The week so far ran from 100 to 105 within 95 to 110. Today opened at 106 and is at 111 within 104 to 112.
+      // Together: open 100, high 112, low 95, last 111, volume 1000 + 200.
+      expect(await load('1wk', NY, [
+        ['2026-12-14T05:00:00Z', 98, 101, 97, 99, 5000],
+        ['2026-12-21T05:00:00Z', 100, 110, 95, 105, 1000],
+        ['2026-12-24T16:00:00Z', 106, 112, 104, 111, 200],
+      ])).toEqual([
+        ['2026-12-14', 98, 101, 97, 99, 5000],
+        ['2026-12-21', 100, 112, 95, 111, 1200],
+      ]);
+    });
+
+    it('does not count a finished session twice', async () => {
+      // After the close Yahoo's week already holds Thursday: same last price, wider range. Its 200 shares are in the 1000.
+      expect(await load('1wk', NY, [
+        ['2026-12-21T05:00:00Z', 100, 112, 95, 111, 1000],
+        ['2026-12-24T18:00:00Z', 106, 112, 104, 111, 200],
+      ])).toEqual([['2026-12-21', 100, 112, 95, 111, 1000]]);
+    });
+
+    it('uses the calendar of the exchange, also across a new year', async () => {
+      // Monday 28 December in Tokyo starts at 15:00 UTC on Sunday. Friday 1 January is still that week, but a new month.
+      const rows = [
+        ['2026-12-27T15:00:00Z', 100, 110, 95, 105, 1000],
+        ['2027-01-01T01:00:00Z', 106, 107, 90, 91, 50],
+      ];
+      // Low 90 is the lower of 95 and 90; the high stays 110.
+      expect(await load('1wk', 'Asia/Tokyo', rows)).toEqual([['2026-12-27', 100, 110, 90, 91, 1050]]);
+      expect(await load('1mo', 'Asia/Tokyo', rows)).toHaveLength(2);
+    });
+
+    it('merges a month', async () => {
+      expect(await load('1mo', NY, [
+        ['2026-11-01T04:00:00Z', 90, 99, 89, 98, 9000],
+        ['2026-12-01T05:00:00Z', 100, 110, 95, 105, 4000],
+        ['2026-12-24T16:00:00Z', 106, 109, 94, 96, 300],
+      ])).toEqual([
+        ['2026-11-01', 90, 99, 89, 98, 9000],
+        ['2026-12-01', 100, 110, 94, 96, 4300],
+      ]);
+    });
+
+    it('leaves unknown what one of the two rows does not say', async () => {
+      expect(await load('1wk', NY, [
+        ['2026-12-21T05:00:00Z', 100, 110, 95, 105, 1000],
+        ['2026-12-24T16:00:00Z', 106, null, 104, 111, null],
+      ])).toEqual([['2026-12-21', 100, null, 95, 111, null]]);
+    });
+
+    it('ignores an extra row without a price', async () => {
+      expect(await load('1wk', NY, [
+        ['2026-12-21T05:00:00Z', 100, 110, 95, 105, 1000],
+        ['2026-12-24T16:00:00Z', null, null, null, null, 0],
+      ])).toEqual([['2026-12-21', 100, 110, 95, 105, 1000]]);
+    });
+
+    it('keeps the later of two rows for one day, and the earlier one when the later has no price', async () => {
+      const day = [
+        ['2026-12-23T14:30:00Z', 98, 101, 97, 100, 900],
+        ['2026-12-24T14:30:00Z', 100, 110, 95, 105, 1000],
+      ];
+      const later = (close) => ['2026-12-24T18:00:00Z', 100, 111, 95, close, 1010];
+      expect(await load('1d', NY, [...day, later(106)])).toEqual([
+        ['2026-12-23', 98, 101, 97, 100, 900],
+        ['2026-12-24', 100, 111, 95, 106, 1010],
+      ]);
+      expect((await load('1d', NY, [...day, later(null)])).at(-1)).toEqual(['2026-12-24', 100, 110, 95, 105, 1000]);
+    });
+
+    it('keeps every intraday bar', async () => {
+      expect(await load('5m', NY, [
+        ['2026-12-24T17:55:00Z', 100, 110, 95, 105, 1000],
+        ['2026-12-24T18:00:00Z', 105, 105, 105, 105, 0],
+      ])).toHaveLength(2);
+    });
+  });
+
+  it.each(['1d', '1wk', '1mo'])('asks Yahoo for years, not max, to get %s bars', async (interval) => {
+    // With range=max Yahoo picks the bar size itself: quarters for an old company, weeks for a new one.
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(chartPayload)));
+    await fetchYahooHistory('AAPL', 'max', interval);
+    const params = fetchMock.mock.calls[0][0].searchParams;
+    expect([params.get('range'), params.get('interval')]).toEqual(['100y', interval]);
+  });
+
+  describe('a price of 0 (MR-12)', () => {
+    it('is missing in a Yahoo history', async () => {
+      const payload = structuredClone(chartPayload);
+      payload.chart.result[0].indicators.quote[0] = { open: [0, 101], high: [103, 0], low: [97, 0], close: [100, 0], volume: [0, 2_000] };
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(payload)));
+      expect(await fetchYahooHistory('AAPL')).toMatchObject([
+        { open: null, high: 103, low: 97, close: 100, volume: 0 }, // nothing traded is a real volume
+        { open: 101, high: null, low: null, close: null, volume: 2_000 },
+      ]);
+    });
+
+    it('is missing in a Twelve Data history', async () => {
+      vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+      vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(twelveResponse({
+        values: [{ datetime: '2026-03-30', open: '0', high: '103', low: '0.00', close: '102', volume: '0' }],
+      }));
+      expect(await fetchYahooHistory('AAPL')).toMatchObject([{ open: null, high: 103, low: null, close: 102, volume: 0 }]);
+    });
+
+    it('is never quoted', async () => {
+      // Yahoo's quote says 0, so the last two daily closes are used: 100, then 102.
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ quoteResponse: { result: [{ regularMarketPrice: 0 }] } })))
+        .mockResolvedValueOnce(new Response(JSON.stringify(chartPayload)));
+      await expect(fetchQuote('AAPL')).resolves.toMatchObject({ regularMarketPrice: 102, partial: true });
+
+      vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+      vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ close: '0.00' })))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ quoteResponse: { result: [{ regularMarketPrice: 101 }] } })));
+      await expect(fetchQuote('AAPL')).resolves.toMatchObject({ regularMarketPrice: 101, source: 'yahoo' });
+    });
+  });
+
+  describe('Twelve Data sessions (MR-11)', () => {
+    beforeEach(() => {
+      vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+      vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+    });
+    const sessions = async (range, interval, values, zone = 'America/New_York') => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(twelveResponse({
+        meta: { currency: 'USD', exchange_timezone: zone },
+        values: values.map((datetime) => ({ datetime, close: '102' })),
+      }));
+      return (await fetchYahooHistory('AAPL', range, interval)).map((row) => row.date.slice(0, 16));
+    };
+    // Sessions either side of a weekend and a holiday, two bars each.
+    const DAYS = ['2026-12-18', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-28'];
+    const bars = DAYS.flatMap((day) => [`${day} 14:30:00`, `${day} 14:45:00`]);
+
+    it('returns the last session for 1d and the last five for 5d', async () => {
+      expect(await sessions('1d', '5m', bars)).toEqual(['2026-12-28T14:30', '2026-12-28T14:45']);
+      const five = await sessions('5d', '15m', bars);
+      expect(five).toHaveLength(10);
+      expect(five[0]).toBe('2026-12-21T14:30');
+    });
+
+    it('counts sessions by the exchange, not by the UTC date', async () => {
+      // One Sydney session, 24 December from 10:00 to 16:00 there, crosses midnight UTC.
+      expect(await sessions('1d', '5m', ['2026-12-22 23:00:00', '2026-12-23 23:00:00', '2026-12-24 01:00:00'], 'Australia/Sydney'))
+        .toEqual(['2026-12-23T23:00', '2026-12-24T01:00']);
+    });
+
+    it('returns five daily bars for 5d', async () => {
+      expect(await sessions('5d', '1d', DAYS)).toEqual(DAYS.slice(1).map((day) => `${day}T00:00`));
+    });
   });
 
   it('does not silently turn an unsupported intraday interval into daily history', async () => {

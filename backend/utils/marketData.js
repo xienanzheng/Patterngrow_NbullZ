@@ -1,3 +1,4 @@
+import { sessionDate } from './backtesting.js';
 import { getSecFundamentals } from './secFundamentals.js';
 
 export const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
@@ -24,6 +25,12 @@ const finiteNumber = (value) => {
   if ((typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+};
+
+// Nothing trades at 0, so a provider's 0 is a price it does not have.
+const priceOrNull = (value) => {
+  const price = finiteNumber(value);
+  return price > 0 ? price : null;
 };
 
 const safeDate = (timestamp) => {
@@ -91,9 +98,49 @@ export async function fetchYahooHistory(rawSymbol, range = '1y', interval = '1d'
   throw notFound ?? firstError;
 }
 
+// The month, week (its Monday) or session a bar belongs to, by the exchange's own calendar.
+function barPeriod(row, interval) {
+  const day = sessionDate(row);
+  if (interval === '1mo') return day.slice(0, 7);
+  if (interval !== '1wk') return day;
+  const monday = new Date(`${day}T00:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  return monday.toISOString().slice(0, 10);
+}
+
+function joinBars(first, second) {
+  if (second.close == null) return first;
+  if (first.close == null) return { ...second, date: first.date };
+  // Once a session is over, the week or month already contains it and this row repeats it.
+  if (first.close === second.close && first.high >= second.high && first.low <= second.low) return first;
+  const both = (field, join) => (first[field] == null || second[field] == null ? null : join(first[field], second[field]));
+  return {
+    ...first,
+    high: both('high', Math.max),
+    low: both('low', Math.min),
+    close: second.close,
+    volume: both('volume', (a, b) => a + b),
+  };
+}
+
+/** Yahoo sends the latest session as a row of its own, after the day, week or month it belongs to. */
+function onePerPeriod(rows, interval) {
+  if (!['1d', '1wk', '1mo'].includes(interval)) return rows;
+  const bars = new Map();
+  for (const row of rows) {
+    const period = barPeriod(row, interval);
+    const earlier = bars.get(period);
+    if (!earlier) bars.set(period, row);
+    else if (interval !== '1d') bars.set(period, joinBars(earlier, row));
+    else if (row.close != null) bars.set(period, row); // both rows are the whole day so far
+  }
+  return [...bars.values()];
+}
+
 async function fetchYahooChartHistory(symbol, range, interval) {
   const data = await fetchJson(`${yahooBase}/v8/finance/chart/${encodeURIComponent(symbol)}`, {
-    range,
+    // For `max` Yahoo picks its own bar size, often quarters. It keeps the size asked for with any number of years.
+    range: range === 'max' ? '100y' : range,
     interval,
     events: 'div,split',
   }).catch((error) => {
@@ -104,13 +151,13 @@ async function fetchYahooChartHistory(symbol, range, interval) {
     throw new Error('Yahoo Finance history unavailable.');
   }
   const quote = result.indicators.quote[0];
-  const history = result.timestamp
+  const history = onePerPeriod(result.timestamp
     .map((time, index) => ({
       date: safeDate(time),
-      open: finiteNumber(quote.open?.[index]),
-      high: finiteNumber(quote.high?.[index]),
-      low: finiteNumber(quote.low?.[index]),
-      close: finiteNumber(quote.close?.[index]),
+      open: priceOrNull(quote.open?.[index]),
+      high: priceOrNull(quote.high?.[index]),
+      low: priceOrNull(quote.low?.[index]),
+      close: priceOrNull(quote.close?.[index]),
       volume: finiteNumber(quote.volume?.[index]),
       source: 'yahoo',
       currency: result.meta?.currency ?? null,
@@ -118,12 +165,12 @@ async function fetchYahooChartHistory(symbol, range, interval) {
       datePrecision: 'timestamp',
     }))
     .filter((row) => row.date != null)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => a.date.localeCompare(b.date)), interval);
   // Yahoo leaves `events` out when the range has none. Twelve Data histories have no `splits`: not known.
   // Not enumerable, so the history still compares and serialises as a plain list of bars.
   const splits = Object.values(result.events?.splits ?? {})
     .map(({ date, numerator, denominator }) => ({ date: safeDate(date), ratio: numerator / denominator }))
-    .filter((split) => split.date != null);
+    .filter((split) => split.date != null && split.ratio > 0 && Number.isFinite(split.ratio));
   return Object.defineProperty(history, 'splits', { value: splits });
 }
 
@@ -183,7 +230,7 @@ export async function fetchQuote(rawSymbol) {
 async function fetchYahooQuote(symbol) {
   const data = await fetchJson(`${yahooBase}/v7/finance/quote`, { symbols: symbol });
   const quote = data?.quoteResponse?.result?.[0];
-  if (!quote || finiteNumber(quote.regularMarketPrice) == null) return null;
+  if (priceOrNull(quote?.regularMarketPrice) == null) return null;
   return {
     ...quote,
     regularMarketPrice: finiteNumber(quote.regularMarketPrice),
@@ -204,7 +251,7 @@ async function fetchTwelveQuote(symbol) {
     interval: '1day',
     volume_time_period: 10,
   });
-  if (data?.status === 'error' || finiteNumber(data?.close) == null) return null;
+  if (data?.status === 'error' || priceOrNull(data?.close) == null) return null;
   return {
     symbol: data.symbol ?? symbol,
     shortName: data.name ?? null,
@@ -213,7 +260,7 @@ async function fetchTwelveQuote(symbol) {
     regularMarketOpen: finiteNumber(data.open),
     regularMarketDayHigh: finiteNumber(data.high),
     regularMarketDayLow: finiteNumber(data.low),
-    regularMarketPreviousClose: finiteNumber(data.previous_close),
+    regularMarketPreviousClose: priceOrNull(data.previous_close),
     regularMarketChange: finiteNumber(data.change),
     regularMarketChangePercent: finiteNumber(data.percent_change),
     regularMarketVolume: finiteNumber(data.volume),
@@ -432,6 +479,11 @@ const TWELVE_INTERVALS = {
   '1mo': ['1month', 2_419_200],
 };
 
+// These ranges mean trading sessions, not calendar days.
+const SESSION_RANGES = { '1d': 1, '5d': 5 };
+// Enough calendar days for five sessions around a weekend and a long holiday.
+const SESSION_LOOKBACK_DAYS = 10;
+
 function twelveDateWindow(range, intervalSeconds) {
   const end = new Date();
   const start = new Date(end);
@@ -447,7 +499,7 @@ function twelveDateWindow(range, intervalSeconds) {
       throw new Error('Unsupported market data range.');
     }
     if (match[2] === 'd') {
-      start.setUTCDate(start.getUTCDate() - amount);
+      start.setUTCDate(start.getUTCDate() - (SESSION_RANGES[range] ? SESSION_LOOKBACK_DAYS : amount));
     } else {
       // Clamp month ends (e.g. March 31 minus one month is February 28).
       const day = start.getUTCDate();
@@ -499,12 +551,12 @@ async function fetchTwelveData(symbol, range, interval) {
     timezone: 'UTC',
   });
   if (data?.status === 'error' || !Array.isArray(data?.values)) return [];
-  return data.values.map((bar) => ({
+  const history = onePerPeriod(data.values.map((bar) => ({
     date: twelveBarDate(bar?.datetime, intervalSeconds < 86_400),
-    open: finiteNumber(bar?.open),
-    high: finiteNumber(bar?.high),
-    low: finiteNumber(bar?.low),
-    close: finiteNumber(bar?.close),
+    open: priceOrNull(bar?.open),
+    high: priceOrNull(bar?.high),
+    low: priceOrNull(bar?.low),
+    close: priceOrNull(bar?.close),
     volume: finiteNumber(bar?.volume),
     source: 'twelvedata',
     currency: data.meta?.currency ?? null,
@@ -514,7 +566,10 @@ async function fetchTwelveData(symbol, range, interval) {
     historyMayBeTruncated: data.values.length >= 5000,
   }))
     .filter((row) => row.date != null)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => a.date.localeCompare(b.date)), interval);
+  if (!SESSION_RANGES[range]) return history;
+  const sessions = [...new Set(history.map(sessionDate))].slice(-SESSION_RANGES[range]);
+  return history.filter((row) => sessions.includes(sessionDate(row)));
 }
 
 export function generateMockHistory(symbol, periods = 200) {
