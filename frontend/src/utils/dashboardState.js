@@ -123,6 +123,19 @@ export function selectInsightsView({ result, failure, requestKey, symbol }) {
   return { payload, loading: !answered && !error, dimmed: Boolean(payload) && !answered, error };
 }
 
+// The prices to compare with, and what the page says about them. `answer` is the last
+// one received, filed under its request and the symbol and bars it is for. Its line stays
+// while the same prices are asked for again, but never beside bars of another period.
+export function selectCompareView({ answer, request, compareSymbol, symbol, payload }) {
+  if (!compareSymbol) return { history: null, message: '' };
+  if (compareSymbol === symbol) return { history: null, message: `${symbol} is already on the chart.` };
+  const fits = answer?.symbol === compareSymbol && answer.range === payload?.range && answer.interval === payload?.interval;
+  return {
+    history: (fits && answer.history) || null,
+    message: answer?.request === request ? answer.error ?? '' : `Loading ${compareSymbol}…`,
+  };
+}
+
 // The forecast has one point per trading day, whatever bars the chart shows.
 const TRADING_DAYS_PER_BAR = { '1d': 1, '1wk': 5, '1mo': 21 };
 

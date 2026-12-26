@@ -1,6 +1,15 @@
 import { timeToLogical } from './chartData.js';
 import { drawingShape, hitDrawing } from './drawings.js';
 
+/**
+ * Sets the mode of every pane's price scale: `price` for the first pane, `others` below it.
+ * The chart also gives the mode set last, on any pane, to the panes added at the next
+ * redraw. So no pane is left out, and `others` comes last.
+ */
+export function setScaleModes(panes, { price, others }) {
+  panes.forEach((pane, index) => pane.priceScale('right').applyOptions({ mode: index === 0 ? price : others }));
+}
+
 // Series primitives for Lightweight Charts 5 (ISeriesPrimitive in its typings):
 // shapes drawn by us on the chart's own canvas and scales.
 
@@ -96,7 +105,7 @@ export class DrawingsPrimitive {
 
   /** The line at a point in the price pane: `{ id, handle }`, or null. */
   find(pointer) {
-    return hitDrawing(this.state.lines, this.project, this.size(), pointer);
+    return hitDrawing(this.state.lines, this.project, this.size(), pointer, this.state.selectedId);
   }
 
   // The chart calls this on every pointer move, for the cursor.

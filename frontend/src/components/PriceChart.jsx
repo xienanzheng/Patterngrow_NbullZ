@@ -35,7 +35,7 @@ import {
   toBars,
   viewChange,
 } from '../utils/chartData';
-import { BandPrimitive, DrawingsPrimitive } from '../utils/chartPrimitives';
+import { BandPrimitive, DrawingsPrimitive, setScaleModes } from '../utils/chartPrimitives';
 import { addPoint, describeDrawing, isComplete, MAX_DRAWINGS, moveHandle } from '../utils/drawings';
 
 const NONE = [];
@@ -201,7 +201,10 @@ function drawModel(handle, model) {
       lines: [{ text: PANE_LABELS[id], color: '#a1a1aa', fontSize: 11, fontFamily: FONT }],
     });
   });
-  chart.priceScale('right', 0).applyOptions({ mode: model.compare ? PriceScaleMode.Percentage : PriceScaleMode.Normal });
+  setScaleModes(chart.panes(), {
+    price: model.compare ? PriceScaleMode.Percentage : PriceScaleMode.Normal,
+    others: PriceScaleMode.Normal,
+  });
   chart.applyOptions({
     localization: { timeFormatter: (time) => formatBarTime(time, { interval, timeZone }) },
     timeScale: {

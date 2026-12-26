@@ -145,11 +145,29 @@ describe('line shapes on screen', () => {
   it('finds the line under the pointer, its ends first, and the top one of two', () => {
     const lines = [{ ...horizontal, id: 'under' }, { ...line('trend-line'), id: 'trend' }, { ...horizontal, id: 'top' }];
     expect(hitDrawing(lines, project, size, { x: 75, y: 90 })).toEqual({ id: 'trend', handle: null });
-    expect(hitDrawing(lines, project, size, { x: 98, y: 78 })).toEqual({ id: 'trend', handle: 1 });
-    expect(hitDrawing(lines, project, size, { x: 300, y: 107 })).toEqual({ id: 'top', handle: 0 }); // moves as a whole
+    expect(hitDrawing(lines, project, size, { x: 98, y: 78 })).toEqual({ id: 'trend', handle: null });
+    expect(hitDrawing(lines, project, size, { x: 300, y: 107 })).toEqual({ id: 'top', handle: null });
     expect(hitDrawing(lines, project, size, { x: 300, y: 20 })).toBeNull();
     // Beyond the end of a trend line there is nothing to click.
     expect(hitDrawing([line('trend-line')], project, size, { x: 200, y: 25 })).toBeNull();
+  });
+
+  it('lets a drag move only the selected line, so panning or scrolling cannot change a saved one', () => {
+    const lines = [horizontal, line('trend-line')];
+    const at = (pointer, selectedId) => hitDrawing(lines, project, size, pointer, selectedId);
+    const onLevel = { x: 300, y: 107 };
+    const onEnd = { x: 98, y: 78 };
+    for (const selectedId of [null, 'x', 'gone']) expect(at(onLevel, selectedId)).toEqual({ id: 'b', handle: null });
+    for (const selectedId of [null, 'b', 'gone']) expect(at(onEnd, selectedId)).toEqual({ id: 'x', handle: null });
+    expect(at(onLevel, 'b')).toEqual({ id: 'b', handle: 0 }); // moves as a whole
+    expect(at(onEnd, 'x')).toEqual({ id: 'x', handle: 1 });
+    expect(at({ x: 75, y: 90 }, 'x')).toEqual({ id: 'x', handle: null }); // between the ends
+  });
+
+  it('gives the selected line the pointer where another line covers it', () => {
+    const lines = [{ ...line('trend-line'), id: 'under' }, { ...line('trend-line'), id: 'top' }];
+    expect(hitDrawing(lines, project, size, { x: 98, y: 78 }, 'under')).toEqual({ id: 'under', handle: 1 });
+    expect(hitDrawing(lines, project, size, { x: 98, y: 78 }, null)).toEqual({ id: 'top', handle: null });
   });
 });
 

@@ -20,7 +20,7 @@ import {
   toBars,
   viewChange,
 } from '../../frontend/src/utils/chartData.js';
-import { BandPrimitive } from '../../frontend/src/utils/chartPrimitives.js';
+import { BandPrimitive, setScaleModes } from '../../frontend/src/utils/chartPrimitives.js';
 
 const NEW_YORK = 'America/New_York';
 const row = (date, close, extra = {}) => ({
@@ -411,5 +411,40 @@ describe('keyboard zoom and pan', () => {
     expect(moveView(view, 'a')).toBeNull();
     expect(moveView(null, '+')).toBeNull();
     expect(moveView({ from: 0, to: 4 }, '+')).toBeNull();
+  });
+});
+
+describe('price scale of each pane', () => {
+  // As in Lightweight Charts 5.4: options set on one pane's scale also become the
+  // starting options of panes added later.
+  const fakeChart = () => {
+    const defaults = { mode: 'plain' };
+    const pane = () => {
+      const own = { ...defaults };
+      return { mode: () => own.mode, priceScale: () => ({ applyOptions: (options) => { Object.assign(own, options); Object.assign(defaults, options); } }) };
+    };
+    const panes = [pane()];
+    return {
+      // A redraw keeps the price pane and builds the others again.
+      redraw(count, price) {
+        panes.splice(1, panes.length, ...Array.from({ length: count - 1 }, pane));
+        setScaleModes(panes, { price, others: 'plain' });
+        return panes.map((item) => item.mode());
+      },
+    };
+  };
+
+  it('is in percent for the price alone, however often the chart is redrawn', () => {
+    const chart = fakeChart();
+    expect(chart.redraw(4, 'percent')).toEqual(['percent', 'plain', 'plain', 'plain']);
+    expect(chart.redraw(4, 'percent')).toEqual(['percent', 'plain', 'plain', 'plain']);
+    expect(chart.redraw(5, 'percent')).toEqual(['percent', 'plain', 'plain', 'plain', 'plain']);
+  });
+
+  it('is back to plain numbers everywhere once the comparison is removed', () => {
+    const chart = fakeChart();
+    chart.redraw(2, 'percent');
+    expect(chart.redraw(2, 'plain')).toEqual(['plain', 'plain']);
+    expect(chart.redraw(3, 'plain')).toEqual(['plain', 'plain', 'plain']);
   });
 });

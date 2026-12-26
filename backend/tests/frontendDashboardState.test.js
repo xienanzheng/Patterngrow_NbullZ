@@ -10,6 +10,7 @@ import {
   normalizeTicker,
   parseCapital,
   parseDashboardUrl,
+  selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
 } from '../../frontend/src/utils/dashboardState.js';
@@ -181,6 +182,37 @@ describe('what stays on screen while a request runs', () => {
   it('drops an old failure as soon as another request starts', () => {
     expect(selectInsightsView({ result: null, failure: { key: 'ZZZZQ/1y', message: 'Down' }, requestKey: 'AAPL/1y', symbol: 'AAPL' }))
       .toEqual({ payload: null, loading: true, dimmed: false, error: null });
+  });
+});
+
+describe('comparing with a second symbol', () => {
+  const history = [{ date: '2026-12-24', close: 600 }];
+  const answer = { request: 'first', symbol: 'SPY', range: '1y', interval: '1d', history };
+  const failed = { request: 'first', symbol: 'SPY', range: '1y', interval: '1d', error: 'Please try again shortly.' };
+  const view = (change) => selectCompareView({
+    answer, request: 'first', compareSymbol: 'SPY', symbol: 'AAPL', payload: { range: '1y', interval: '1d' }, ...change,
+  });
+
+  it('says it is loading, then shows the prices or the error', () => {
+    expect(view({ answer: null })).toEqual({ history: null, message: 'Loading SPY…' });
+    expect(view()).toEqual({ history, message: '' });
+    expect(view({ answer: failed })).toEqual({ history: null, message: 'Please try again shortly.' });
+  });
+
+  it('keeps the old line and drops the old error while the same prices are asked for again', () => {
+    expect(view({ request: 'second' })).toEqual({ history, message: 'Loading SPY…' });
+    expect(view({ request: 'second', answer: failed })).toEqual({ history: null, message: 'Loading SPY…' });
+  });
+
+  it('never draws prices of another period or another symbol', () => {
+    expect(view({ payload: { range: '5y', interval: '1wk' } }).history).toBeNull();
+    expect(view({ payload: null }).history).toBeNull();
+    expect(view({ request: 'second', compareSymbol: 'QQQ' })).toEqual({ history: null, message: 'Loading QQQ…' });
+  });
+
+  it('has nothing to load without a second symbol', () => {
+    expect(view({ compareSymbol: null })).toEqual({ history: null, message: '' });
+    expect(view({ compareSymbol: 'AAPL' })).toEqual({ history: null, message: 'AAPL is already on the chart.' });
   });
 });
 

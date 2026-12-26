@@ -89,17 +89,24 @@ function distanceToSegment(point, from, to) {
 
 /**
  * The line under the pointer: `{ id, handle }`, or null. `handle` is the point a
- * drag would move, or null. A horizontal line moves wherever it is held.
+ * drag would move, or null. Only the selected line can be dragged, so a pan or a
+ * swipe that starts on another line cannot change it. A horizontal line moves
+ * wherever it is held.
  */
-export function hitDrawing(lines, project, size, pointer) {
+export function hitDrawing(lines, project, size, pointer, selectedId) {
   const shapes = lines.map((line) => ({ line, shape: drawingShape(line, project, size) }))
     .filter(({ shape }) => shape).reverse(); // the line drawn last is on top
-  for (const { line, shape } of shapes) {
-    const handle = shape.handles.findIndex((point) => distance(point, pointer) <= HANDLE_REACH);
-    if (handle >= 0) return { id: line.id, handle };
+  const endAt = ({ shape }) => shape.handles.findIndex((point) => distance(point, pointer) <= HANDLE_REACH);
+  const isOn = ({ shape }) => distanceToSegment(pointer, shape.from, shape.to) <= LINE_REACH;
+
+  const selected = shapes.find(({ line }) => line.id === selectedId);
+  if (selected) {
+    const handle = endAt(selected);
+    if (handle >= 0) return { id: selectedId, handle };
+    if (isOn(selected)) return { id: selectedId, handle: selected.line.type === 'horizontal' ? 0 : null };
   }
-  const hit = shapes.find(({ shape }) => distanceToSegment(pointer, shape.from, shape.to) <= LINE_REACH);
-  return hit ? { id: hit.line.id, handle: hit.line.type === 'horizontal' ? 0 : null } : null;
+  const hit = shapes.find((item) => endAt(item) >= 0) ?? shapes.find(isOn);
+  return hit ? { id: hit.line.id, handle: null } : null;
 }
 
 export function describeDrawing(line, timeZone) {

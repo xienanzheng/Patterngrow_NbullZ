@@ -33,6 +33,7 @@ import {
   normalizeTicker,
   parseCapital,
   parseDashboardUrl,
+  selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
 } from '../utils/dashboardState';
@@ -208,7 +209,8 @@ export default function Dashboard({ user, session, onSignOut }) {
   };
   const [compareInput, setCompareInput] = useState('');
   const [compareSymbol, setCompareSymbol] = useState(null);
-  const [compareAnswer, setCompareAnswer] = useState(null); // { key, history } or { key, error }
+  const [compareCount, setCompareCount] = useState(0); // presses of Compare
+  const [compareAnswer, setCompareAnswer] = useState(null); // see selectCompareView
   const [draftWeights, setDraftWeights] = useState(DEFAULT_WEIGHTS);
   const [appliedWeights, setAppliedWeights] = useState(DEFAULT_WEIGHTS);
   const [newsItems, setNewsItems] = useState([]);
@@ -379,35 +381,36 @@ export default function Dashboard({ user, session, onSignOut }) {
     [payload],
   );
 
-  // The compared prices are filed under the symbol and period they belong to, so
-  // the chart never lines them up with bars of another period.
-  const compareKey = (period, interval) => `${compareSymbol} ${period} ${interval}`;
-  const compareWanted = compareSymbol && compareSymbol !== symbol ? compareKey(range, chartInterval) : null;
+  // Pressing Compare or Analyze again asks for the same prices again.
+  const compareWanted = Boolean(compareSymbol) && compareSymbol !== symbol;
+  const compareRequest = JSON.stringify([compareSymbol, range, chartInterval, compareCount, refreshCount]);
   useEffect(() => {
     if (!ready || !compareWanted) return undefined;
     let cancelled = false;
+    const file = (answer) => {
+      if (!cancelled) setCompareAnswer({ request: compareRequest, symbol: compareSymbol, range, interval: chartInterval, ...answer });
+    };
     getHistory(compareSymbol, { range, interval: chartInterval })
-      .then((answer) => { if (!cancelled) setCompareAnswer({ key: compareWanted, history: answer?.history ?? [] }); })
-      .catch((error) => { if (!cancelled) setCompareAnswer({ key: compareWanted, error: error.message }); });
+      .then((answer) => file({ history: answer?.history ?? [] }))
+      .catch((error) => file({ error: error.message }));
     return () => {
       cancelled = true;
     };
-  }, [ready, compareWanted, compareSymbol, range, chartInterval]);
-  const compareReady = compareWanted && payload && compareAnswer?.history
-    && compareAnswer.key === compareKey(payload.range, payload.interval);
+  }, [ready, compareWanted, compareRequest, compareSymbol, range, chartInterval]);
+  const { history: compareHistory, message: compareMessage } = selectCompareView({
+    answer: compareAnswer, request: compareRequest, compareSymbol, symbol, payload,
+  });
   const compare = useMemo(
-    () => (compareReady ? { symbol: compareSymbol, history: compareAnswer.history } : null),
-    [compareReady, compareSymbol, compareAnswer],
+    () => (compareHistory ? { symbol: compareSymbol, history: compareHistory } : null),
+    [compareHistory, compareSymbol],
   );
-  const compareMessage = !compareSymbol ? ''
-    : compareSymbol === symbol ? `${symbol} is already on the chart.`
-      : compareAnswer?.key !== compareWanted ? `Loading ${compareSymbol}…`
-        : compareAnswer.error ?? '';
 
   const submitCompare = (event) => {
     event.preventDefault();
     const ticker = normalizeTicker(compareInput);
-    if (ticker) setCompareSymbol(ticker);
+    if (!ticker) return;
+    setCompareSymbol(ticker);
+    setCompareCount((count) => count + 1);
   };
 
   const simulationChart = useMemo(
