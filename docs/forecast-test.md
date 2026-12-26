@@ -1,0 +1,98 @@
+# How the forecast was tested
+
+The site's forecast is the last price with a range around it. This page says how that method was chosen, what it scored
+and what the test does not show. The code is in `backend/utils/predictions.js`.
+
+## Rules
+
+They were written down on 26 December 2026, before any result was seen.
+
+- 224 US stocks were divided at random into two groups of 112. Stocks from earlier tests were left out beforehand.
+- Methods were developed on the first group only, with prices from 2006 to the end of 2021.
+- The second group was scored once, after the methods were final: one forecast per stock on every 20th trading day from
+  3 January 2022 to 17 September 2026. That is 60 dates and 6,720 forecasts.
+- A method may read the stock's own daily prices, and those of the S&P 500 fund SPY, up to the day of the forecast: at most
+  1,260 days. None of the methods below ended up using SPY.
+- Miss: the distance between forecast and price, in percent of the last price, after 5, 20 and 60 trading days.
+- Range: the price should end inside the 80% range about 80% of the time. The range score is the width of the range plus
+  ten times the distance by which the price missed it, in percent of the last price. Lower is better.
+- Chance: all stocks on one date move together, so they count as one result. Dates are joined into 20 blocks of 60 trading
+  days, and every interval below is a 95% interval over those blocks.
+- The new method replaces the old one only if its miss is smaller by more than chance and it is no worse than assuming that
+  the price stays put. The range is judged by itself in the same way.
+- Of two final candidates the simpler is used, unless the other one's range is better by more than chance.
+
+## Results
+
+| Method | Miss after 5 / 20 / 60 days | Inside the 80% range | Range score |
+|---|---|---|---|
+| One-year trend continued (the site before) | 4.25% / 8.81% / 16.42% | 83 / 83 / 82% | 20.6 / 39.8 / 73.7 |
+| Half of the four-year trend | 4.20% / 8.54% / 15.06% | 83 / 83 / 81% | 20.4 / 39.0 / 68.5 |
+| Last price kept, range from the volatility of one year | 4.19% / 8.50% / 14.90% | 83 / 83 / 82% | 20.4 / 38.9 / 68.1 |
+| Last price kept, a more complex new range | 4.19% / 8.50% / 14.90% | 79 / 79 / 79% | 19.9 / 38.3 / 67.1 |
+| **Last price kept, new range (used now)** | 4.19% / 8.50% / 14.90% | 79 / 79 / 79% | 20.2 / 38.6 / 66.8 |
+
+- Against the old method, the miss is smaller by 5% (3.6 to 6.5%) and the range score better by 4.7% (2.4 to 7.1%), on
+  average over the three distances. Both are more than chance.
+- Nothing beat assuming that the price stays put. That is why the forecast names no direction.
+- Most of the gain comes from dropping the trend. Against a range from one year of volatility around the same last price, the
+  new range is better by 1.1%, which chance can explain (0.4% worse to 2.7% better).
+- The more complex range was better than the one used by 0.6%, which chance can explain too, so the simpler one is used.
+
+## The method
+
+For each of the next 60 trading days, h = 1 to 60, the 80% range runs from `last × exp(−w(h))` to `last × exp(w(h))`:
+
+```
+x_j  = ln(highest / lowest) − 0.5 × ln(close / previous close)      j = 1 is the newest day
+       highest and lowest are taken from the day's high, low and close and the previous close
+       without a high or a low:  x_j = 1.75 × |ln(close / previous close)| − 0.5 × ln(close / previous close)
+g_j  = 1 / (j + h)²
+w(h) = 0.87 × √h × Σ(g_j × x_j) / Σ(g_j), at least 0.001 and never less than w(h − 1)
+```
+
+A near day leans on the latest moves and a far one on many. A fall widens the range more than a rise of the same size. The 68
+and 95% ranges are the same with w × 0.994 / 1.282 and w × 1.960 / 1.282; they were not tested.
+
+The server drops days without a price first and needs 126 finished days. A session still trading sets the last price, but it
+is not one of the days j. `backend/tests/predictions.test.js` compares the server with the Python version that was scored,
+to nine digits.
+
+## Limits
+
+- The stocks are ones still listed today. Those that went bankrupt or were taken over are missing, so misses in real use are
+  probably larger than these.
+- The range held 79% of prices after 60 days overall, but not every year:
+
+  | Forecasts made in | 2022 | 2023 | 2024 | 2025 | 2026 |
+  |---|---|---|---|---|---|
+  | Inside the 80% range after 60 days | 83% | 77% | 75% | 77% | 83% |
+
+  Stocks also miss together. Of the forecasts made on 14 January 2025, half ended outside.
+- No method that reads only prices sees a crash coming.
+- The site gives the method one year of prices and the test gave it up to five. On the first group of stocks this makes
+  almost no difference: 78.9% instead of 79.3% inside the range after 60 days, and range scores within 0.2%. This was
+  checked after the test and changed nothing in the method.
+- Only US stocks were tested, always from finished days. Funds, coins, foreign listings and forecasts made during a session
+  were not.
+- Prices are adjusted for splits and leave out dividends.
+
+## Stocks
+
+Developed on:
+
+AAP, AEO, AFL, AGCO, ALK, ALLY, AMCR, ANF, AOS, APA, ARE, ARW, AZO, BBY, BIO, BKR, BWA, CAG, CAR, CARG, CE, CF,
+CHRW, CI, CLX, CNC, CNP, COF, CPRT, CTAS, CVNA, DAL, DAN, DG, DINO, DKS, DOV, DVN, DXCM, EIX, EMN, ENTG, EOG, EPAM,
+EQT, ETSY, EXPE, F, FAST, FDX, FIVE, FMC, FTNT, GAP, GNRC, GOGO, GPN, GT, HAS, HBAN, HRL, HSY, HUM, ILMN, IP, IRM,
+JBHT, JBLU, KMX, LVS, LYFT, M, MGM, MKC, MOS, MRNA, MTCH, NCLH, NUE, NVAX, ON, OXY, PENN, PLUG, POOL, PPG, PTON,
+RIG, RL, RUN, SEDG, SJM, STLD, STX, SWKS, SYF, TRIP, UAA, UAL, ULTA, VFC, VRTX, WDC, WHR, WSM, WU, WYNN, YELP, YETI,
+Z, ZM, ZS
+
+Scored on:
+
+AAL, ABNB, ACHC, ADM, AIG, AKAM, ALB, ALGN, AMC, APD, ATI, AXON, BAX, BBWI, BEN, BIIB, BLDR, BYD, CAH, CCL, CDW,
+CHD, CINF, CMG, COLM, COO, CPB, CROX, CSX, CTVA, CZR, DECK, DHI, DLTR, DOCU, DPZ, DRI, EBAY, ECL, EL, ENPH, FCX,
+FFIV, FLR, FSLR, GEO, GIS, GPC, GRMN, HAL, HELE, HIG, HOG, HP, HPQ, ICE, INCY, ISRG, JACK, KBH, KEY, KHC, KIM, KR,
+KSS, LAD, LEN, LKQ, LUV, LYV, MAR, MAT, MHK, MTN, MU, NEM, NTAP, OKE, OLN, OMC, ORLY, PAYC, PHM, PII, PINS, RCL,
+REGN, RH, RIOT, ROST, SAM, SBAC, SIRI, SNAP, SPG, SWK, SYY, TDOC, TGT, TPR, TSN, TTWO, TWLO, U, UPST, URBN, URI,
+VLO, W, WEN, XRAY, ZION
