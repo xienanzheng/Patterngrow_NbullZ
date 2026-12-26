@@ -6,21 +6,16 @@ import {
   MIN_MODEL_BARS,
   NO_MEASUREMENTS,
   normalizeEnsembleWeights,
+  POSITION_SIZING,
   roundEnsembleScore,
   runTradingSimulationDetailed,
+  sessionDate,
+  side,
+  STRATEGIES,
   CONVICTION_THRESHOLDS,
   ENSEMBLE_SCORE_PRECISION,
 } from './backtesting.js';
-import {
-  calculateADX,
-  calculateBollingerBands,
-  calculateMACD,
-  calculateRSI,
-  calculateSMA,
-  calculateStochasticOscillator,
-  calculateVWAP,
-  ema,
-} from './indicators.js';
+import { calculateStochasticOscillator, calculateVWAP } from './indicators.js';
 import { directionalForecast } from './classifier.js';
 import { predictFuturePrices, resolveForecastModel } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
@@ -96,130 +91,107 @@ function summariseSignals(signals) {
   );
 }
 
+// The change of the latest bar from the one before; unknown when either has no price.
 function calculateMomentumSnapshot(history) {
-  if (!history.length) return null;
-  const closes = history.map((row) => Number(row.close) || 0);
-  if (closes.length < 2) return null;
-  const latest = closes.at(-1);
-  const previous = closes.at(-2);
-  if (!Number.isFinite(latest) || !Number.isFinite(previous)) return null;
+  const [previous, latest] = history.slice(-2);
+  if (!hasClose(previous) || !hasClose(latest)) return null;
+  const change = latest.close - previous.close;
+  return { change, changePercent: (change / previous.close) * 100 };
+}
+
+const trendConfirmed = (measurements) => confirmedState(measurements.map((bar) => bar.adx14), (v) => v >= 25);
+
+/** The latest reading of every indicator. `rows` have a price; `measurements` are the score's readings on them. */
+function buildIndicatorSnapshots(rows, measurements, interval) {
+  const latest = measurements.at(-1);
+  const isIntraday = /^\d+[mh]$/.test(interval);
   return {
-    change: latest - previous,
-    changePercent: previous ? ((latest - previous) / previous) * 100 : null,
+    sma: latest.sma20,
+    rsi: latest.rsi14,
+    macd: { macd: latest.macd, signal: latest.macdSignal, divergence: latest.macdDivergence },
+    bollinger: { upper: latest.bollingerUpper, lower: latest.bollingerLower, middle: latest.sma20 },
+    stochastic: {
+      percentK: latest.stochasticK14,
+      percentD: calculateStochasticOscillator(rows).percentD.at(-1),
+    },
+    // Starts again with each exchange day on intraday bars; otherwise a 14-bar rolling average.
+    vwap: calculateVWAP(rows, isIntraday ? rows.map(sessionDate) : null).at(-1),
+    adx: {
+      adx: latest.adx14, plusDI: latest.plusDI, minusDI: latest.minusDI, confirmed: trendConfirmed(measurements),
+    },
   };
 }
 
-function buildIndicatorSnapshots(history) {
-  return {
-    sma: calculateSMA(history).at(-1) ?? null,
-    rsi: calculateRSI(history).at(-1) ?? null,
-    macd: (() => {
-      const { macd, signal } = calculateMACD(history);
-      return {
-        macd: macd.at(-1) ?? null,
-        signal: signal.at(-1) ?? null,
-        divergence:
-          macd.at(-1) != null && signal.at(-1) != null
-            ? (macd.at(-1) ?? 0) - (signal.at(-1) ?? 0)
-            : null,
-      };
-    })(),
-    bollinger: (() => {
-      const bands = calculateBollingerBands(history);
-      return {
-        upper: bands.upper.at(-1) ?? null,
-        lower: bands.lower.at(-1) ?? null,
-        middle: bands.middle.at(-1) ?? null,
-      };
-    })(),
-    stochastic: (() => {
-      const { percentK, percentD } = calculateStochasticOscillator(history);
-      return {
-        percentK: percentK.at(-1) ?? null,
-        percentD: percentD.at(-1) ?? null,
-      };
-    })(),
-    vwap: calculateVWAP(history).at(-1) ?? null,
-    adx: (() => {
-      const { adx, plusDI, minusDI } = calculateADX(history);
-      return {
-        adx: adx.at(-1) ?? null,
-        plusDI: plusDI.at(-1) ?? null,
-        minusDI: minusDI.at(-1) ?? null,
-      };
-    })(),
-  };
-}
+// Two decimals, and three significant digits below 1, so that a small value is not printed as 0.00.
+const formatNumber = (value) => value.toFixed(value ? Math.max(2, 2 - Math.floor(Math.log10(Math.abs(value)))) : 2);
 
-function formatNumber(value, digits = 2) {
-  if (value == null || Number.isNaN(value)) return null;
-  return Number(value).toFixed(digits);
-}
+const formatScore = (score) => {
+  const rounded = Number(score.toFixed(2));
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)}`;
+};
 
-function buildTechnicalSummary({ history, indicatorSnapshots, momentum, signalSummary, priceTargets, conviction }) {
+const BAR_NAMES = { '1d': 'session', '1wk': 'weekly bar', '1mo': 'monthly bar' };
+const barName = (interval) => BAR_NAMES[interval] ?? `${interval.replace('m', '-minute').replace('h', '-hour')} bar`;
+
+/**
+ * Says what was measured, in the order of the cards. `measurements` are the score's readings on each bar of the
+ * chart; `signalSummary` is null when the chosen indicator has no strategy. Anything missing has no sentence.
+ */
+export function buildTechnicalSummary({
+  measurements, interval, momentum, signalSummary, priceTargets, forecastDays, conviction,
+}) {
   const parts = [];
+  const bar = barName(interval);
+  const { close, rsi14, rsiSmoothed3, macd, macdSignal, macdDivergence, bollingerUpper, bollingerLower, adx14, plusDI, minusDI } = measurements.at(-1);
 
   if (momentum) {
-    if (momentum.changePercent != null) {
-      const direction = momentum.changePercent >= 0 ? 'up' : 'down';
-      parts.push(`Price momentum is ${direction} ${Math.abs(momentum.changePercent).toFixed(2)}% on the latest bar.`);
-    }
+    const size = Math.abs(momentum.changePercent).toFixed(2);
+    parts.push(size === '0.00'
+      ? `Price is level with the previous ${bar}.`
+      : `Price is ${momentum.changePercent > 0 ? 'up' : 'down'} ${size}% from the previous ${bar}.`);
   }
 
-  const rsi = indicatorSnapshots?.rsi;
-  if (rsi != null) {
-    const rsiSeries = ema(calculateRSI(history), 3);
-    if (confirmedState(rsiSeries, (v) => v >= 70)) {
-      parts.push(`RSI has held overbought for 2+ sessions (now ${formatNumber(rsi)}).`);
-    } else if (confirmedState(rsiSeries, (v) => v <= 30)) {
-      parts.push(`RSI has held oversold for 2+ sessions (now ${formatNumber(rsi)}).`);
-    } else {
-      parts.push(`RSI is neutral/unconfirmed at ${formatNumber(rsi)}.`);
-    }
+  if (rsi14 != null) {
+    const smoothed = measurements.map((row) => row.rsiSmoothed3);
+    const values = `(3-bar average ${formatNumber(rsiSmoothed3)}, latest ${formatNumber(rsi14)})`;
+    if (confirmedState(smoothed, (v) => v >= 70)) parts.push(`RSI has been at or above 70 for 2+ ${bar}s ${values}.`);
+    else if (confirmedState(smoothed, (v) => v <= 30)) parts.push(`RSI has been at or below 30 for 2+ ${bar}s ${values}.`);
+    else parts.push(`RSI has not stayed at or above 70, or at or below 30, for 2 ${bar}s ${values}.`);
   }
 
-  const macdDiv = indicatorSnapshots?.macd?.divergence;
-  if (macdDiv != null) {
-    const bias = macdDiv >= 0 ? 'bullish' : 'bearish';
-    parts.push(`MACD divergence is ${formatNumber(macdDiv)} (${bias}).`);
+  if (macdDivergence != null) {
+    const position = side(macd, macdSignal, close ?? 0);
+    parts.push(position === 0
+      ? 'MACD is level with its signal line.'
+      : `MACD is ${position > 0 ? 'above' : 'below'} its signal line (histogram ${formatNumber(macdDivergence)}).`);
   }
 
-  const adxBlock = indicatorSnapshots?.adx;
-  const adxValue = adxBlock?.adx ?? null;
-  if (adxValue != null) {
-    const adxSeries = calculateADX(history).adx;
-    if (confirmedState(adxSeries, (v) => v >= 25)) {
-      parts.push(`ADX ${formatNumber(adxValue)} confirms a trending market (2+ sessions).`);
-    } else {
-      parts.push(`ADX ${formatNumber(adxValue)} — trend not yet confirmed.`);
-    }
-    if (adxBlock.plusDI != null && adxBlock.minusDI != null) {
-      const dominance = adxBlock.plusDI > adxBlock.minusDI ? 'buyers' : 'sellers';
-      parts.push(`Directional movement favours ${dominance} (+DI ${formatNumber(adxBlock.plusDI)} vs −DI ${formatNumber(adxBlock.minusDI)}).`);
-    }
+  if (adx14 != null) {
+    parts.push(trendConfirmed(measurements)
+      ? `ADX has been at or above 25 for 2+ ${bar}s (now ${formatNumber(adx14)}), a confirmed trend.`
+      : `ADX is ${formatNumber(adx14)}; a trend is confirmed at 25 or more for 2 ${bar}s.`);
+    const stronger = side(plusDI, minusDI, 100);
+    parts.push(`${stronger === 0
+      ? 'Upward and downward movement are equal'
+      : `${stronger > 0 ? 'Upward' : 'Downward'} movement is the stronger`} (+DI ${formatNumber(plusDI)}, −DI ${formatNumber(minusDI)}).`);
   }
 
-  if (indicatorSnapshots?.bollinger?.upper && indicatorSnapshots?.bollinger?.lower) {
-    parts.push('Bollinger bands are in play — watch for pierces of the envelope for mean-reversion setups.');
+  if (close != null && bollingerUpper != null) {
+    if (close > bollingerUpper) parts.push(`Price is above its upper Bollinger band (${formatNumber(bollingerUpper)}).`);
+    else if (close < bollingerLower) parts.push(`Price is below its lower Bollinger band (${formatNumber(bollingerLower)}).`);
+    else parts.push(`Price is inside its Bollinger bands (${formatNumber(bollingerLower)} to ${formatNumber(bollingerUpper)}).`);
   }
 
-  const netBias =
-    (signalSummary?.buy ?? 0) === (signalSummary?.sell ?? 0)
-      ? 'balanced'
-      : (signalSummary?.buy ?? 0) > (signalSummary?.sell ?? 0)
-        ? 'bullish'
-        : 'bearish';
-  parts.push(`Backtest bias: ${netBias} (${signalSummary?.buy ?? 0} buy vs ${signalSummary?.sell ?? 0} sell signals).`);
+  if (signalSummary) parts.push(`Past signals on this chart: ${signalSummary.buy} buy, ${signalSummary.sell} sell.`);
 
-  if (priceTargets?.base != null) {
-    parts.push(
-      `Model targets (80% volatility band) → base ${priceTargets.base.toFixed(2)}, lower ${priceTargets.conservative?.toFixed(2)}, upper ${priceTargets.optimistic?.toFixed(2)}.`,
-    );
+  if (priceTargets) {
+    const { base, conservative, optimistic } = priceTargets;
+    parts.push(`Forecast in ${forecastDays} trading days: ${formatNumber(base)}, with an 80% range of ${formatNumber(conservative)} to ${formatNumber(optimistic)}.`);
   }
 
   parts.push(conviction.insufficientData
     ? 'Signal score: not enough history.'
-    : `Signal score: ${conviction.score >= 0 ? '+' : ''}${formatNumber(conviction.score)} (${conviction.label}).`);
+    : `Signal score: ${formatScore(conviction.score)} (${conviction.label}).`);
 
   return parts.join(' ');
 }
@@ -249,6 +221,24 @@ export async function loadModelHistory(symbol) {
   return modelBars(await loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval));
 }
 
+// Bars from before the chart, so that the averages have settled by the first one shown.
+const WARMUP_BARS = 60;
+const LONGER_RANGE = { '1d': '5d', '5d': '1mo', '1mo': '6mo', '3mo': '1y', '6mo': '1y', '1y': '2y', '2y': '5y', '5y': '10y' };
+
+async function loadWarmup(symbol, { range, interval, chart, basis }) {
+  try {
+    // A daily chart of less than a year has them in the year the score reads.
+    const inBasis = interval === MODEL_BASIS.interval && ['1d', '5d', '1mo', '3mo', '6mo'].includes(range);
+    const longer = LONGER_RANGE[range];
+    if (!longer) return []; // the chart starts at the first price there is
+    const { series } = await (inBasis ? basis : loadResearch(symbol, longer, interval));
+    const [first] = (await chart).series;
+    return modelBars({ series }).filter((bar) => bar.source === first.source && bar.date < first.date).slice(-WARMUP_BARS);
+  } catch {
+    return []; // the chart stands without them; its indicators start later
+  }
+}
+
 export async function computeSignals(symbol, options = {}) {
   const {
     range = '1y',
@@ -264,10 +254,12 @@ export async function computeSignals(symbol, options = {}) {
 
   const chartLoad = loadResearch(symbol, range, interval);
   const chartIsBasis = range === MODEL_BASIS.range && interval === MODEL_BASIS.interval;
-  const [research, modelHistory] = await Promise.all([
-    chartLoad, chartIsBasis ? chartLoad.then(modelBars) : loadModelHistory(symbol),
+  const basisLoad = chartIsBasis ? chartLoad : loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval);
+  const [research, basis, warmup] = await Promise.all([
+    chartLoad, basisLoad, loadWarmup(symbol, { range, interval, chart: chartLoad, basis: basisLoad }),
   ]);
   const history = research.series;
+  const modelHistory = modelBars(basis);
 
   let quote = null;
   try {
@@ -277,9 +269,11 @@ export async function computeSignals(symbol, options = {}) {
   }
 
   if (!quote) {
-    // Daily bars, so the change is against yesterday's close even on an intraday chart.
-    const latest = modelHistory.at(-1);
-    const previous = modelHistory.at(-2);
+    // Daily bars, so the change is against yesterday's close even on an intraday chart, and
+    // unknown when yesterday has none.
+    const latestIndex = basis.series.findLastIndex(hasClose);
+    const latest = basis.series[latestIndex];
+    const previous = basis.series[latestIndex - 1];
     quote = {
       symbol,
       source: latest?.source ?? 'unknown',
@@ -296,10 +290,13 @@ export async function computeSignals(symbol, options = {}) {
     };
   }
 
-  const { signals } = backtestStrategy(history, indicator, { weights });
-  const { portfolio: simulation, trades, costsPaid } = runTradingSimulationDetailed(
-    history, signals, initialCapital, {},
-  );
+  const allBars = [...warmup, ...history];
+  const allSignals = backtestStrategy(allBars, indicator, { weights }).signals;
+  const signals = allSignals.slice(warmup.length);
+  const hasStrategy = STRATEGIES.includes(indicator);
+  const { portfolio: simulation, trades, costsPaid } = hasStrategy
+    ? runTradingSimulationDetailed(history, signals, initialCapital, { priorSignal: allSignals[warmup.length - 1] })
+    : { portfolio: [], trades: null, costsPaid: null };
   const prediction = modelHistory.length < MIN_MODEL_BARS
     ? [] : predictFuturePrices(modelHistory, indicator, forecastModel, forecastHorizon);
   const forecastCloud = prediction.forecastCloud ?? null;
@@ -312,12 +309,9 @@ export async function computeSignals(symbol, options = {}) {
       ? ((finalValue - initialCapital) / initialCapital) * 100
       : null;
 
-  const indicatorSnapshotsRaw = buildIndicatorSnapshots(history);
-  const adxBlock = indicatorSnapshotsRaw?.adx ?? { adx: null, plusDI: null, minusDI: null };
-  const indicatorSnapshots = {
-    ...indicatorSnapshotsRaw,
-    adx: adxBlock,
-  };
+  const pricedBars = allBars.filter(hasClose);
+  const measurements = ensembleMeasurements(pricedBars);
+  const indicatorSnapshots = buildIndicatorSnapshots(pricedBars, measurements, interval);
   const momentum = calculateMomentumSnapshot(history);
   const latestClose = history.at(-1)?.close ?? null;
   const priceTargets = prediction.length
@@ -330,11 +324,12 @@ export async function computeSignals(symbol, options = {}) {
   const conviction = computeConvictionScore(modelHistory, weights);
   const directional = directionalForecast(modelHistory, { horizon: 5 });
   const technicalSummary = buildTechnicalSummary({
-    history,
-    indicatorSnapshots,
+    measurements,
+    interval,
     momentum,
-    signalSummary: summary,
+    signalSummary: hasStrategy ? summary : null,
     priceTargets,
+    forecastDays: prediction.length,
     conviction,
   });
 
@@ -348,6 +343,7 @@ export async function computeSignals(symbol, options = {}) {
     quote,
     latestClose,
     history,
+    warmup,
     indicator,
     indicatorSnapshots,
     momentum,
@@ -358,8 +354,9 @@ export async function computeSignals(symbol, options = {}) {
       initialCapital,
       finalValue,
       totalReturn,
-      trades: trades.length,
+      trades: trades?.length ?? null,
       costsPaid,
+      sizing: hasStrategy ? POSITION_SIZING : null,
     },
     modelBasis: { ...MODEL_BASIS, bars: modelHistory.length, asOf: modelHistory.at(-1).date },
     forecastModel,

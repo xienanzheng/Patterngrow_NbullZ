@@ -169,6 +169,9 @@ export function computeEnsembleScoreSeries(points, weights) {
   });
 }
 
+/** What backtestStrategy can follow. VWAP is only drawn. */
+export const STRATEGIES = ['sma', 'rsi', 'macd', 'bollinger', 'stochastic', 'ensemble'];
+
 // Signals come back one per input row. Rows without a close are left out of the
 // calculation and marked 'hold', so signals[i] always belongs to points[i].
 export function backtestStrategy(points, indicator, options = {}) {

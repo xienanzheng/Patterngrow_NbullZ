@@ -6,6 +6,7 @@ import {
   runBuyAndHoldSimulationDetailed,
   runTradingSimulationDetailed,
   sessionDate,
+  STRATEGIES,
 } from '../utils/backtesting.js';
 import { maxDrawdownPct } from '../utils/evaluation.js';
 import { fetchYahooHistory } from '../utils/marketData.js';
@@ -78,9 +79,8 @@ router.post('/run', evaluateLimiter, async (req, res) => {
       return res.status(400).json({ error: 'initialCapital must be a positive number' });
     }
 
-    const VALID_STRATEGIES = ['sma', 'rsi', 'macd', 'bollinger', 'stochastic', 'ensemble'];
-    if (!VALID_STRATEGIES.includes(strategy)) {
-      return res.status(400).json({ error: `strategy must be one of: ${VALID_STRATEGIES.join(', ')}` });
+    if (!STRATEGIES.includes(strategy)) {
+      return res.status(400).json({ error: `strategy must be one of: ${STRATEGIES.join(', ')}` });
     }
     if (!Object.hasOwn(RANGE_TO_LOAD, period)) {
       return res.status(400).json({ error: `period must be one of: ${Object.keys(RANGE_TO_LOAD).join(', ')}` });
