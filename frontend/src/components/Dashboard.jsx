@@ -511,7 +511,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const sections = {
     overview: () => overview,
     watchlist: () => <WatchlistTable watchlist={watchlist} activeSymbol={symbol} onSelect={showSymbol} />,
-    metadata: () => <MetadataExplorer symbol={symbol} symbolMetadata={payload?.metadata ?? null} accessToken={accessToken} onSelectSymbol={selectSymbol} />,
+    metadata: () => <MetadataExplorer symbol={symbol} symbolMetadata={payload?.metadata ?? null} accessToken={accessToken} onSelectSymbol={showSymbol} />,
     advanced: () => <AdvancedBacktest symbol={symbol} accessToken={accessToken} />,
     alerts: () => <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} />,
     portfolio: () => <PortfolioPanel accessToken={accessToken} />,
