@@ -43,6 +43,15 @@ describe('GET /api/analytics/comparison', () => {
     expect(mocks.snapshot).not.toHaveBeenCalled();
   });
 
+  it('names a ticker that does not exist instead of reporting an outage', async () => {
+    mocks.snapshot.mockImplementation(async ({ symbol }) => {
+      throw Object.assign(new Error(`No stock found for "${symbol}".`), { status: 404, code: 'SYMBOL_NOT_FOUND' });
+    });
+    const response = await request(app).get('/api/analytics/comparison?symbol=AAPL&benchmark=ZZZZQ');
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'No stock found for "AAPL".', code: 'SYMBOL_NOT_FOUND' });
+  });
+
   it('does not leak upstream secrets even when a provider error claims to be a validation failure', async () => {
     mocks.snapshot.mockRejectedValueOnce(Object.assign(new Error('private-upstream-key'), { status: 400, code: 'INVALID_COMPARISON_QUERY' }));
     const response = await request(app).get('/api/analytics/comparison?symbol=AAPL');

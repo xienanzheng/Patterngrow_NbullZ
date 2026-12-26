@@ -12,6 +12,7 @@ router.get('/', async (req, res) => {
     if (error.code === 'INVALID_COMPARISON_QUERY') {
       return res.status(400).json({ error: 'Provide one valid symbol and benchmark, a supported range, and daily interval only.' });
     }
+    if (error.code === 'SYMBOL_NOT_FOUND') return res.status(404).json({ error: error.message, code: error.code });
     return res.status(503).json({ error: 'Historical comparison data is unavailable. Please try again shortly.' });
   }
 });

@@ -46,7 +46,8 @@ export async function getComparisonSnapshot(query) {
         benchmarkQuality: benchmarkSnapshot.research?.quality,
       }),
     };
-  } catch {
+  } catch (cause) {
+    if (cause.code === 'SYMBOL_NOT_FOUND') throw cause;
     const error = new Error('Historical comparison data is unavailable. Please try again shortly.');
     error.status = 503;
     error.code = 'COMPARISON_DATA_UNAVAILABLE';
