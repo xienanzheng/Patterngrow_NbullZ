@@ -85,10 +85,10 @@ function SavedScores({ symbol, token }) {
     <div>
       <h3 className="text-sm font-medium text-zinc-100">Earlier scores</h3>
       <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-        A score is saved once a day for stocks in the daily summary, and with every saved forecast. Days without a record are left out. Older rules may have been in use then.
+        A score is saved once a day for stocks in the daily summary, and with a saved forecast unless you changed the weights. Days without a record are left out. Older rules may have been in use then.
       </p>
       {token ? (
-        <button type="button" disabled={loading} onClick={load} className={`mt-2 ${BUTTON}`}>{loading ? 'Loading…' : saved ? 'Load again' : 'Show earlier scores'}</button>
+        <button type="button" aria-disabled={loading} onClick={() => { if (!loading) load(); }} className={`mt-2 ${BUTTON}`}>{loading ? 'Loading…' : saved ? 'Load again' : 'Show earlier scores'}</button>
       ) : <p className="mt-2 text-sm text-zinc-300">Sign in to see them.</p>}
       {saved?.error ? <p role="alert" className="mt-2 text-sm text-amber-200">Earlier scores could not be loaded. Try again.</p> : null}
       {saved?.answer ? (
@@ -112,9 +112,10 @@ function SavedScores({ symbol, token }) {
 /** How the signal score came about: every indicator with its rule, reading, weight and effect. */
 export default function RatingAuditPanel({ snapshot, token }) {
   if (!snapshot) return null;
-  const { symbol, conviction, recording } = snapshot;
+  const { symbol, conviction } = snapshot;
   const { missing } = scoreView(conviction);
   const { votes = {}, normalizedWeights: weights = {}, contributions = {}, measurements } = conviction ?? {};
+  const saved = recordingText(snapshot);
   const effect = (vote) => (vote > 0 ? 'Up' : vote < 0 ? 'Down' : 'None');
 
   return (
@@ -158,7 +159,7 @@ export default function RatingAuditPanel({ snapshot, token }) {
             {SCALE.map(([name, range]) => <div key={name}><dt className="inline text-zinc-200">{name}</dt> <dd className="text-xs text-zinc-400">{range}</dd></div>)}
           </dl>
         </div>
-        <p className="text-sm text-zinc-300">{recordingText(recording)}</p>
+        {saved ? <p className="text-sm text-zinc-300">{saved}</p> : null}
         <SavedScores key={symbol} symbol={symbol} token={token} />
       </div>
     </FoldedCard>

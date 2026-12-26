@@ -89,9 +89,11 @@ export function directionView(directional) {
 // Fewer than this many graded forecasts say little about a model.
 const FEW_FORECASTS = 20;
 
-/** How earlier forecasts of one model turned out, from the rows of /accountability. */
+/** How earlier forecasts of one model turned out, from the rows of /accountability. `unavailable` when it could not be read. */
 export function trackRecord(answer, model) {
-  if (!answer || answer.note) return { rows: [], graded: 0, few: true, text: 'The record of earlier forecasts is not available right now.' };
+  if (!answer || answer.note) {
+    return { rows: [], graded: 0, few: true, unavailable: true, text: 'The record of earlier forecasts is not available right now.' };
+  }
   const rows = (answer.rows ?? []).filter((row) => row.model === model);
   if (!rows.length) return { rows, graded: 0, few: true, text: 'No earlier forecast from this model has reached its date yet.' };
 
@@ -119,6 +121,16 @@ export function trackRecord(answer, model) {
         directed.length === 1 ? '' : `; always guessing "${guess.word}" was right in ${Math.round(guess.share * directed.length)} of ${directed.length}`}.` : '',
     ].filter(Boolean).join(' '),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Volume and risk
+// ---------------------------------------------------------------------------
+
+/** Why a figure worked out from the bars on the chart is blank: too few of them, or else `gap`. Null when it is not blank. */
+export function whyBlank(value, { needs, has, unit, gap }) {
+  if (Number.isFinite(value)) return null;
+  return has < needs ? `Needs ${needs} ${unit}s.` : gap;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,16 +165,19 @@ export function simulationView(payload) {
 // ---------------------------------------------------------------------------
 
 const RECORDING = {
-  saved: 'This forecast and score are saved, so the forecast can be checked when its date comes.',
+  saved: 'This forecast is saved, so it can be checked when its date comes.',
   sign_in_required: 'Sign in to have forecasts saved and checked when their date comes.',
   auth_unavailable: 'Your sign-in could not be checked, so this forecast was not saved.',
-  not_eligible: 'This forecast was not saved. Only forecasts made from complete daily prices are.',
+  not_eligible: 'This forecast was not saved, because its year of daily prices is incomplete or came from the backup source.',
   not_configured: 'Forecasts are not saved on this server.',
   failed: 'This forecast could not be saved.',
 };
 
-/** Whether the server kept this forecast for later checking, and why not. */
-export const recordingText = (recording) => RECORDING[recording?.forecast?.status] ?? 'It is not known whether this forecast was saved.';
+/** Whether the server kept this forecast for later checking, and why not. Null when there is no forecast. */
+export function recordingText({ forecast, recording }) {
+  if (!forecast?.length) return null;
+  return RECORDING[recording?.forecast?.status] ?? 'It is not known whether this forecast was saved.';
+}
 
 const SOURCES = { yahoo: 'Yahoo Finance', twelvedata: 'Twelve Data', google: 'Google Finance' };
 
@@ -176,6 +191,7 @@ export function pricesFrom({ dataSource, history, interval } = {}) {
 
 /** The exchange day of the last daily price behind the score and the forecast. */
 export function modelDay({ modelBasis, history } = {}) {
+  if (modelBasis?.priceDate) return modelBasis.priceDate;
   const { exchangeTimezone, datePrecision } = history?.at(-1) ?? {};
   return researchSessionDate({ date: modelBasis?.asOf, exchangeTimezone, datePrecision }) ?? modelBasis?.asOf ?? null;
 }

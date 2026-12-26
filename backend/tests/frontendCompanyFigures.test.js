@@ -52,6 +52,21 @@ describe('company figures', () => {
     expect(view.empty).toBe(false);
   });
 
+  it('never leaves a figure blank without a reason, even when the server gives none', () => {
+    const none = { marketCap: null, trailingPE: null, trailingEps: null, totalRevenue: null, netIncome: null };
+    const chartOnly = companyView(filed({ ...none, filing: null, fiftyTwoWeekLow: null, fiftyTwoWeekHigh: null }));
+    expect(chartOnly.reason).toBe('The data source did not give these figures.');
+    expect(chartOnly.figures).toEqual([{ key: 'range', label: '52-week range', value: '--', note: 'Needs a year of daily prices.' }]);
+
+    const some = companyView(filed({ netIncome: undefined, trailingPE: null, reasons: { trailingPE: 'Earnings per share are not above zero.' } }));
+    expect(some.reason).toBeNull();
+    expect(some.figures.filter((item) => item.value === '--').map((item) => [item.label, item.note])).toEqual([
+      ['P/E, last 12 months', 'Earnings per share are not above zero.'],
+      ['Net income, last 12 months', 'The data source did not give this figure.'],
+    ]);
+    expect(some.figures.filter((item) => item.value !== '--' && item.note)).toEqual([]);
+  });
+
   it('lists what is missing in one line instead of a wall of dashes', () => {
     const view = companyView(filed({ beta: 1.09 }));
     expect(view.more.map((item) => item.label)).toEqual(['Volume, latest session', 'Average volume, 30 sessions', 'Beta']);

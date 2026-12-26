@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeConvictionScore } from '../utils/computeSignals.js';
 import {
-  companyName, directionView, modelDay, pricesFrom, recordingText, scoreView, simulationView, trackRecord,
+  companyName, directionView, modelDay, pricesFrom, recordingText, scoreView, simulationView, trackRecord, whyBlank,
 } from '../../frontend/src/utils/analysisText.js';
 
 const conviction = (change = {}) => ({
@@ -125,9 +125,22 @@ describe('track record of the forecast', () => {
   });
 
   it('tells no record yet from a record that could not be read', () => {
-    expect(trackRecord({ rows: [], summary: { graded: 0 } }, 'drift').text).toBe('No earlier forecast from this model has reached its date yet.');
-    expect(trackRecord({ rows: [], note: 'forecast_log table not available yet.' }, 'drift').text).toBe('The record of earlier forecasts is not available right now.');
-    expect(trackRecord(null, 'drift').text).toBe('The record of earlier forecasts is not available right now.');
+    const none = trackRecord({ rows: [], models: {} }, 'drift');
+    expect(none.text).toBe('No earlier forecast from this model has reached its date yet.');
+    expect(none.unavailable).toBeUndefined();
+    for (const answer of [{ rows: [], models: {}, note: 'The saved forecasts could not be read.' }, null]) {
+      expect(trackRecord(answer, 'drift')).toMatchObject({ unavailable: true, graded: 0, text: 'The record of earlier forecasts is not available right now.' });
+    }
+  });
+});
+
+describe('volume and risk', () => {
+  it('says how many bars a blank figure needs, or what else is wrong', () => {
+    const atr = { needs: 15, unit: 'session', gap: 'Some of the prices are missing.' };
+    expect(whyBlank(null, { ...atr, has: 12 })).toBe('Needs 15 sessions.');
+    expect(whyBlank(null, { ...atr, has: 15 })).toBe('Some of the prices are missing.');
+    expect(whyBlank(undefined, { ...atr, unit: 'week', has: 0 })).toBe('Needs 15 weeks.');
+    expect(whyBlank(0, { ...atr, has: 252 })).toBeNull();
   });
 });
 
@@ -179,12 +192,21 @@ describe('where the figures come from', () => {
     expect(modelDay({ modelBasis: { asOf: '2026-12-23T23:00:00.000Z' }, history })).toBe('2026-12-24');
     expect(modelDay({ modelBasis: { asOf: '2026-12-24T00:00:00.000Z' }, history: [{ exchangeTimezone: 'America/New_York', datePrecision: 'date' }] })).toBe('2026-12-24');
     expect(modelDay({})).toBeNull();
+    // The server names the day itself; the bars on the chart can be from another source, with other date rules.
+    expect(modelDay({ modelBasis: { priceDate: '2026-12-23', asOf: '2026-12-23T23:00:00.000Z' }, history })).toBe('2026-12-23');
   });
 
+  const recorded = (status) => recordingText({ forecast: [{ value: 1 }], recording: { forecast: { status } } });
+
   it('tells a signed-out visitor that saving needs sign-in', () => {
-    expect(recordingText({ forecast: { status: 'sign_in_required' } })).toMatch(/^Sign in to have forecasts saved/);
-    expect(recordingText({ forecast: { status: 'auth_unavailable' } })).toMatch(/could not be checked/);
-    expect(recordingText(undefined)).toBe('It is not known whether this forecast was saved.');
+    expect(recorded('sign_in_required')).toMatch(/^Sign in to have forecasts saved/);
+    expect(recorded('auth_unavailable')).toMatch(/could not be checked/);
+    expect(recordingText({ forecast: [{ value: 1 }] })).toBe('It is not known whether this forecast was saved.');
+  });
+
+  it('gives the real cause when a forecast is not saved, and says nothing when there is none', () => {
+    expect(recorded('not_eligible')).toBe('This forecast was not saved, because its year of daily prices is incomplete or came from the backup source.');
+    expect(recordingText({ forecast: [], recording: { forecast: { status: 'not_eligible' } } })).toBeNull();
   });
 
   it('shows a company name only when there is one', () => {

@@ -3,9 +3,11 @@ import { formatNumber } from '../utils/format';
 
 const tenths = (value) => formatNumber(value, 1, { fixed: true });
 
+const NO_ADX = 'Needs 28 bars with a moving price.';
+
 // The limits the signal score uses: a trend counts from ADX 25.
 function trendWord({ adx, plusDI, minusDI }) {
-  if (adx == null) return { word: '--', note: 'Not enough bars on this chart.' };
+  if (adx == null) return { word: '--', note: NO_ADX };
   if (adx < 20) return { word: 'No clear trend' };
   if (adx < 25) return { word: 'Weak trend' };
   if (plusDI == null || minusDI == null || plusDI === minusDI) return { word: 'Strong trend' };
@@ -31,7 +33,7 @@ export default function RegimePanel({ indicatorSnapshots, volatility, interval }
         <Figure
           label="Trend strength (ADX, 14 bars)"
           value={tenths(adx.adx)}
-          note={adx.adx == null ? null : `Upward ${tenths(adx.plusDI)}, downward ${tenths(adx.minusDI)}`}
+          note={adx.adx == null ? NO_ADX : `Upward ${tenths(adx.plusDI)}, downward ${tenths(adx.minusDI)}`}
         />
         <Figure
           label="Volatility (20 sessions, per year)"

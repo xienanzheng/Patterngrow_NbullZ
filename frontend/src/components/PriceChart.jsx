@@ -385,6 +385,7 @@ export default function PriceChart({
     [history, warmup, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol],
   );
   const selected = drawings.find((line) => line.id === selectedId) ?? null;
+  const noValues = model.bars.length ? model.lines.filter((line) => !line.points.length).map((line) => line.label) : NONE;
   const notDrawn = model.times.length ? drawings.filter((line) => hasOneBar(line, model.times)).length : 0;
 
   // The chart's own event handlers live as long as the chart and read the newest props here.
@@ -594,6 +595,9 @@ export default function PriceChart({
       </p>
       {model.linesHidden ? (
         <p className="mt-2 text-xs text-zinc-400">Price averages, bands and the forecast are hidden while you compare.</p>
+      ) : null}
+      {noValues.length ? (
+        <p className="mt-2 text-xs text-zinc-400">Not enough data for {new Intl.ListFormat('en-GB').format(noValues)} on this chart.</p>
       ) : null}
       {notDrawn ? (
         <p role="status" className="mt-2 text-xs text-zinc-400">

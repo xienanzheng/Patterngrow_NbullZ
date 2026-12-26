@@ -8,6 +8,10 @@ const SHORT_NAMES = {
   totalDebt: 'total debt', targetMeanPrice: 'analyst price target',
 };
 
+// The server gives a cause only for what it looked up in a company report.
+const NOT_GIVEN = 'The data source did not give this figure.';
+const NONE_GIVEN = 'The data source did not give these figures.';
+
 const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const list = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const are = (names) => (names.length === 1 ? 'is' : 'are');
@@ -33,8 +37,8 @@ function origin(data) {
 }
 
 /**
- * The company figures as text. `figures` always show, `more` only when they exist, `missing`
- * names the rest, and `reason` is the one cause that all of the accounts share.
+ * The company figures as text. `figures` always show, each blank one with its cause in `note`, `more`
+ * only when they exist, `missing` names the rest, and `reason` is the one cause that all accounts share.
  */
 export function companyView(data) {
   const found = data && [...Object.keys(SHORT_NAMES), 'fiftyTwoWeekHigh'].some((key) => data[key] != null);
@@ -44,12 +48,15 @@ export function companyView(data) {
   // A foreign company's receipt trades in dollars while its accounts are not: per-share figures could be either.
   const perShare = financialCurrency && financialCurrency !== currency ? null : currency;
   const range = [data.fiftyTwoWeekLow, data.fiftyTwoWeekHigh];
+  const hasRange = range.every((price) => price != null);
   const growth = (value) => formatChange(value == null ? null : value * 100);
   const percent = (value) => (value == null ? NO_VALUE : `${formatNumber(value * 100, 1)}%`);
 
-  const causes = new Set(ACCOUNTS.map((key) => (data[key] == null ? reasons[key] : null)));
-  const reason = causes.size === 1 ? [...causes][0] ?? null : null;
-  const figure = (key, label, value) => ({ key, label, value, note: data[key] == null ? reasons[key] ?? null : null });
+  const cause = (key) => (data[key] == null ? reasons[key] ?? NOT_GIVEN : null);
+  const causes = new Set(ACCOUNTS.map(cause));
+  const shared = causes.size === 1 ? [...causes][0] : null;
+  const reason = shared === NOT_GIVEN ? NONE_GIVEN : shared;
+  const figure = (key, label, value) => ({ key, label, value, note: cause(key) });
 
   const optional = [
     figure('volume', 'Volume, latest session', formatCompact(data.volume)),
@@ -74,8 +81,12 @@ export function companyView(data) {
         figure('totalRevenue', 'Revenue, last 12 months', formatLargeMoney(data.totalRevenue, financialCurrency)),
         figure('netIncome', 'Net income, last 12 months', formatLargeMoney(data.netIncome, financialCurrency)),
       ]),
-      figure('fiftyTwoWeekLow', '52-week range', range.includes(null) || range.includes(undefined)
-        ? NO_VALUE : range.map((price) => formatPrice(price, currency)).join(' to ')),
+      {
+        key: 'range',
+        label: '52-week range',
+        value: hasRange ? range.map((price) => formatPrice(price, currency)).join(' to ') : NO_VALUE,
+        note: hasRange ? null : 'Needs a year of daily prices.',
+      },
     ],
     more: optional.filter(({ key }) => data[key] != null),
     missing: optional.filter(({ key }) => data[key] == null).map(({ key }) => SHORT_NAMES[key]),
