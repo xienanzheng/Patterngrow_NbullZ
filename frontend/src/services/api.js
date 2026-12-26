@@ -74,6 +74,10 @@ export function getNews(symbol) {
   return request(`/api/analytics/news?symbol=${encodeURIComponent(symbol)}`);
 }
 
+export function getNewsSentiment(symbol, { signal } = {}) {
+  return request(`/api/analytics/news-sentiment?symbol=${encodeURIComponent(symbol)}`, { signal });
+}
+
 export function getInsights(symbol, { signal, token, ...options } = {}) {
   const params = new URLSearchParams({ symbol });
   Object.entries(options).forEach(([key, value]) => {

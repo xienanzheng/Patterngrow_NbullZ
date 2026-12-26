@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react';
 import { Card } from './Card';
+import { getNewsSentiment } from '../services/api';
 import { scoreView } from '../utils/analysisText';
+import { newsScoreView } from '../utils/newsAdjustment';
 import { directionColor } from '../utils/ui';
 import { formatDay, formatMoment, formatSigned } from '../utils/format';
 
@@ -36,7 +39,33 @@ function Parts({ title, parts }) {
   );
 }
 
-export default function ScoreCard({ conviction, calculatedAt, pricesTo, loading, ...props }) {
+/** The score with the news of the last week added, on a line of its own. */
+function NewsLine({ symbol, score }) {
+  const [saved, setSaved] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    setSaved(null);
+    setFailed(false);
+    getNewsSentiment(symbol, { signal: controller.signal })
+      .then(setSaved)
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [symbol]);
+  const view = newsScoreView(score, saved);
+  if (!view && !failed) return null;
+  return (
+    <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+      {failed ? 'The news score could not be loaded.' : view.missing ?? (
+        <>
+          <span className="font-medium text-zinc-200">With news: {formatSigned(view.score)}</span> (news {formatSigned(view.change)}, {view.headlines})
+        </>
+      )}
+    </p>
+  );
+}
+
+export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, loading, ...props }) {
   const view = scoreView(conviction);
   return (
     <Card title="Signal score" aside={<span className="text-xs text-zinc-400">−1 to +1</span>} {...props}>
@@ -49,6 +78,7 @@ export default function ScoreCard({ conviction, calculatedAt, pricesTo, loading,
             <span className="text-base font-medium text-zinc-100">{conviction.label}</span>
           </p>
           <ScoreAxis score={conviction.score} />
+          <NewsLine symbol={symbol} score={conviction.score} />
           <div className="mt-3 space-y-3">
             <Parts title="Pushed it up" parts={view.up} />
             <Parts title="Pushed it down" parts={view.down} />

@@ -3,6 +3,12 @@ const NONE = [];
 // The reader's own day, like the times next to the headlines.
 const localDay = (value) => new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
+/** For example "8 headlines, Dec 22 to Dec 24". */
+export function headlineSpan(count, from, to) {
+  const [first, last] = [from, to].map(localDay);
+  return `${count === 1 ? '1 headline' : `${count} headlines`}, ${first === last ? last : `${first} to ${last}`}`;
+}
+
 // Headlines come from outside: only a web address may become a link.
 const webAddress = (url) => (typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null);
 
@@ -16,10 +22,9 @@ export function newsView(answer, request) {
     .filter((item) => item?.title)
     .map((item, index) => ({ ...item, url: webAddress(item.url), key: index }));
   if (!items.length) return { status: answer.failed || answer.status === 'unavailable' ? 'unavailable' : 'empty', items: NONE, span: '' };
-  const [from, to] = [items.at(-1), items[0]].map((item) => localDay(item.publishedAt));
   return {
     status: 'ok',
     items,
-    span: `${items.length === 1 ? '1 headline' : `${items.length} headlines`}, ${from === to ? to : `${from} to ${to}`}`,
+    span: headlineSpan(items.length, items.at(-1).publishedAt, items[0].publishedAt),
   };
 }

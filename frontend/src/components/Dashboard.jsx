@@ -463,7 +463,7 @@ export default function Dashboard({ user, session, onSignOut }) {
           {failed ? null : (
             <>
               <div aria-busy={insightsLoading} className={dimClass}>
-                <ScoreCard conviction={payload?.conviction} calculatedAt={payload?.generatedAt} pricesTo={modelDay(payload ?? undefined)} loading={waiting} />
+                <ScoreCard symbol={symbol} conviction={payload?.conviction} calculatedAt={payload?.generatedAt} pricesTo={modelDay(payload ?? undefined)} loading={waiting} />
               </div>
               <div aria-busy={insightsLoading} className={dimClass}>
                 <ForecastCard
