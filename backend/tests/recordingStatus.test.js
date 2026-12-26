@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected external request'));
   vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async (token) => (token === 'valid-token'
     ? { data: { user: { id: 'user-1' } }, error: null }
-    : { data: { user: null }, error: { message: 'invalid token' } }));
+    : { data: { user: null }, error: { name: 'AuthApiError', status: 403, message: 'invalid JWT' } }));
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -59,6 +59,21 @@ describe('insights recording visibility', () => {
     expect(response.body.latestClose).toBe(100);
     expect(response.body.recording.forecast.status).toBe('sign_in_required');
     expect(logForecastSnapshot).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['cannot be reached', async () => ({ data: { user: null }, error: { name: 'AuthRetryableFetchError', status: 0, message: 'fetch failed' } })],
+    ['answers with a server error', async () => ({ data: { user: null }, error: { name: 'AuthApiError', status: 500, message: 'secret detail' } })],
+    ['asks to slow down', async () => ({ data: { user: null }, error: { name: 'AuthApiError', status: 429, message: 'secret detail' } })],
+    ['answers with something unreadable', async () => ({ data: { user: null }, error: { name: 'AuthUnknownError', message: 'secret detail' } })],
+    ['throws', async () => { throw new Error('secret detail'); }],
+  ])('still shows the figures, and does not ask to sign in, when the sign-in service %s', async (_label, getUser) => {
+    supabaseAdmin.auth.getUser.mockImplementation(getUser);
+    const response = await signedIn('?symbol=AAPL');
+    expect(response.status).toBe(200);
+    expect(response.body.latestClose).toBe(100);
+    expect(response.body.recording.forecast.status).toBe('auth_unavailable');
+    expect(logForecastSnapshot).not.toHaveBeenCalled();
+    expect(response.text).not.toContain('secret detail');
   });
   it('does not present a best-effort write failure as a saved record', async () => {
     logForecastSnapshot.mockResolvedValue(false);

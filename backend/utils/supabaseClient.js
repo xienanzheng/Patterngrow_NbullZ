@@ -18,17 +18,20 @@ export function extractBearerToken(req) {
   return header.slice(7).trim();
 }
 
+/** `unavailable` marks a sign-in that could not be checked, as opposed to one that was refused. */
 export async function getUserFromRequest(req) {
   const token = extractBearerToken(req);
   if (!token) {
     return { user: null, error: 'Missing bearer token' };
   }
   if (!supabaseAdmin) {
-    return { user: null, error: 'Sign-in is unavailable on this server.' };
+    return { user: null, error: 'Sign-in is unavailable on this server.', unavailable: true };
   }
-  const { data, error } = await supabaseAdmin.auth.getUser(token);
-  if (error || !data?.user) {
-    return { user: null, error: error?.message ?? 'Unable to resolve Supabase user from token' };
+  const { data, error } = await supabaseAdmin.auth.getUser(token).catch((thrown) => ({ error: thrown }));
+  if (data?.user && !error) return { user: data.user, token };
+  // A bad or expired token is refused with a 4xx.
+  if (error?.status >= 400 && error.status < 500 && error.status !== 429) {
+    return { user: null, error: error.message };
   }
-  return { user: data.user, token };
+  return { user: null, error: 'Your sign-in could not be checked. Please try again shortly.', unavailable: true };
 }

@@ -233,7 +233,7 @@ router.get('/insights', async (req, res) => {
     if (initialCapital != null && (!Number.isFinite(Number(initialCapital)) || Number(initialCapital) <= 0 || Number(initialCapital) > 1_000_000_000)) {
       return res.status(400).json({ error: 'Initial capital must be positive and at most 1,000,000,000.' });
     }
-    const [payload, { user }] = await Promise.all([
+    const [payload, { user, unavailable }] = await Promise.all([
       computeSignals(query.symbol, {
         range: query.range,
         interval: query.interval,
@@ -249,7 +249,10 @@ router.get('/insights', async (req, res) => {
     const metadata = await getTickerMetadata(query.symbol);
 
     const recording = {
-      forecast: { status: user ? 'not_eligible' : 'sign_in_required', mode: 'replaces_same_day_model' },
+      forecast: {
+        status: user ? 'not_eligible' : unavailable ? 'auth_unavailable' : 'sign_in_required',
+        mode: 'replaces_same_day_model',
+      },
       rating: { status: 'not_recorded_by_this_request', mode: 'daily_summary_first_observation' },
     };
     // Accountability: record today's forecast so it can be graded later.
