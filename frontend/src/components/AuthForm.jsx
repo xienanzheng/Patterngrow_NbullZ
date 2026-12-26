@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { rememberReturn, returnUrl } from '../utils/dashboardState';
+import { BUTTON, FOCUS } from '../utils/ui';
 
 export default function AuthForm({ user, loading }) {
   const navigate = useNavigate();
@@ -43,21 +44,19 @@ export default function AuthForm({ user, loading }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-zinc-950 px-6 py-12">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 shadow-2xl shadow-black/50 backdrop-blur">
-        <div className="mb-8 space-y-2 text-center">
-          <h1 className="text-2xl font-semibold text-white">Sign in to Patterngrow</h1>
-          <p className="text-sm text-zinc-300">
-            {supabase
-              ? 'The dashboard, watchlist, alerts and portfolio need an account. Market research does not.'
-              : 'Sign-in is not set up on this server. Market research works without an account.'}
-          </p>
-        </div>
+    <main className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">
+      <div className="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-900/60 p-6">
+        <h1 className="text-xl font-semibold text-zinc-50">Sign in to Patterngrow</h1>
+        <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+          {supabase
+            ? 'The dashboard, watchlist, alerts and portfolio need an account. Market research does not.'
+            : 'Sign-in is not set up on this server. Market research works without an account.'}
+        </p>
         <button
           type="button"
           onClick={handleGoogleLogin}
           disabled={!supabase || signingIn}
-          className="flex w-full items-center justify-center gap-3 rounded-lg bg-white px-4 py-3 font-medium text-slate-900 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-70"
+          className={`mt-6 flex min-h-11 w-full items-center justify-center gap-3 rounded-md bg-zinc-100 px-4 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS}`}
         >
           <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
             <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
@@ -67,16 +66,14 @@ export default function AuthForm({ user, loading }) {
           </svg>
           {!supabase ? 'Sign-in unavailable' : signingIn ? 'Redirecting…' : 'Continue with Google'}
         </button>
-        <Link to="/research" className="mt-4 block rounded-lg border border-zinc-700 px-4 py-3 text-center text-sm text-amber-200 hover:border-amber-400">Open market research</Link>
-        {error ? (
-          <p className="mt-4 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200">
-            {error}
+        <Link to="/research" className={`mt-3 w-full min-h-11 ${BUTTON}`}>Open market research</Link>
+        {error ? <p role="alert" className="mt-4 text-sm text-red-300">{error}</p> : null}
+        {supabase ? (
+          <p className="mt-6 text-xs leading-relaxed text-zinc-400">
+            By signing in you agree to our Terms of Use and acknowledge the market risk disclosures.
           </p>
         ) : null}
-        {supabase ? <p className="mt-8 text-center text-xs text-zinc-400">
-          By signing in you agree to our Terms of Use and acknowledge the market risk disclosures.
-        </p> : null}
       </div>
-    </div>
+    </main>
   );
 }
