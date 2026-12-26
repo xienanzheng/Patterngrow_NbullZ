@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
 import { formatChange, formatPrice } from '../utils/format';
 
-const money = (value) => formatPrice(value, 'USD');
+const money = (value) => formatPrice(value, 'USD'); // the totals cover US dollar holdings only
 const pnlColor = (value) => (value == null ? 'text-zinc-400' : value >= 0 ? 'text-emerald-300' : 'text-red-300');
 
 export default function PortfolioPanel({ accessToken }) {
@@ -220,13 +220,13 @@ export default function PortfolioPanel({ accessToken }) {
                           className="w-24 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
                         />
                       ) : (
-                        money(row.costBasis)
+                        formatPrice(row.costBasis, row.currency)
                       )}
                     </td>
-                    <td className="px-4 py-2 text-right">{money(row.price)}</td>
-                    <td className="px-4 py-2 text-right">{money(row.value)}</td>
+                    <td className="px-4 py-2 text-right">{formatPrice(row.price, row.currency)}</td>
+                    <td className="px-4 py-2 text-right">{formatPrice(row.value, row.currency)}</td>
                     <td className={`px-4 py-2 text-right ${pnlColor(row.pnl)}`}>
-                      {money(row.pnl)} {row.pnlPct != null ? `(${formatChange(row.pnlPct)})` : ''}
+                      {formatPrice(row.pnl, row.currency)} {row.pnlPct != null ? `(${formatChange(row.pnlPct)})` : ''}
                     </td>
                     <td className="px-4 py-2 text-right">
                       {isEditing ? (
