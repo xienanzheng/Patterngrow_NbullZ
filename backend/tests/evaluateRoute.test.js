@@ -1,23 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import app from '../index.js';
 
-vi.mock('../utils/marketData.js', async (importOriginal) => {
-  const mod = await importOriginal();
-  return {
-    ...mod,
-    fetchYahooHistory: vi.fn(async () => Array.from({ length: 250 }, (_, i) => ({
-      date: new Date(Date.UTC(2024, 0, 1 + i)).toISOString(),
-      close: 100 * Math.exp(0.001 * i) * (1 + 0.01 * Math.sin(i / 5)),
-      high: 101,
-      low: 99,
-      open: 100,
-      volume: 1_000_000,
-      source: 'yahoo',
-    }))),
-  };
+// 250 weekday bars that end in December 2024.
+const days = [];
+for (let time = Date.parse('2024-12-18T14:30:00Z'); days.length < 250; time -= 86_400_000) {
+  if (![0, 6].includes(new Date(time).getUTCDay())) days.unshift(time / 1000);
+}
+const bars = days.map((time, i) => ({ time, close: 100 * Math.exp(0.001 * i) * (1 + 0.01 * Math.sin(i / 5)) }));
+let sent;
+let asked;
+
+beforeEach(() => {
+  sent = bars;
+  vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
+  vi.stubEnv('TWELVE_DATA_API_KEY', '');
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
+    const { searchParams } = new URL(target);
+    asked = `${searchParams.get('range')} ${searchParams.get('interval')}`;
+    const column = (change) => sent.map(({ close }) => (close == null ? null : close + change));
+    return new Response(JSON.stringify({ chart: { result: [{
+      timestamp: sent.map(({ time }) => time),
+      meta: { currency: 'USD', exchangeTimezoneName: 'America/New_York' },
+      indicators: { quote: [{ open: column(0), high: column(1), low: column(-1), close: column(0), volume: sent.map(() => 1_000_000) }] },
+    }] } }));
+  });
 });
-
-const app = (await import('../index.js')).default;
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe('GET /api/analytics/evaluate', () => {
   it('400 without symbol', async () => {
@@ -32,5 +44,25 @@ describe('GET /api/analytics/evaluate', () => {
     expect(res.body.baseline.model).toBe('naive');
     expect(res.body.strategy.indicator).toBe('sma');
     expect(res.body.forecasts[0].mae).toBeTypeOf('number');
+    expect(res.body.directional).toMatchObject({ accuracy: expect.any(Number), baselineUpShare: expect.any(Number) });
+  });
+
+  it('asks for 100 years of daily bars for the whole history', async () => {
+    // With `max` Yahoo chooses its own bar size, often quarters.
+    expect((await request(app).get('/api/analytics/evaluate?symbol=TEST&range=max')).status).toBe(200);
+    expect(asked).toBe('100y 1d');
+  });
+
+  it('leaves out days without a price everywhere, the direction model included', async () => {
+    const without = (await request(app).get('/api/analytics/evaluate?symbol=TEST')).body;
+    // Saturdays without a price in the middle and near the end, and a last day without one.
+    const saturday = (i) => ({ time: days[i] + 86_400, close: null });
+    const fridays = bars.map((_, i) => i).filter((i) => new Date(days[i] * 1000).getUTCDay() === 5);
+    sent = bars.flatMap((bar, i) => ([fridays.at(-1), fridays.at(-25)].includes(i) ? [bar, saturday(i)] : [bar]));
+    sent.push({ time: days.at(-1) + 86_400, close: null });
+    expect(sent).toHaveLength(253);
+    const withGaps = (await request(app).get('/api/analytics/evaluate?symbol=TEST')).body;
+    expect(withGaps.directional.probUp).toBeTypeOf('number');
+    expect(withGaps).toEqual(without);
   });
 });

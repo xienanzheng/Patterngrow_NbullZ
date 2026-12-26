@@ -66,6 +66,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
           },
           probUp: directional?.probUp ?? null,
           accuracy: directional?.accuracy ?? null,
+          baselineUpShare: directional?.baselineUpShare ?? null,
         };
       } catch (err) {
         if (err.code === 'SYMBOL_NOT_FOUND') notFound.push(symbol);

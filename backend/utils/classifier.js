@@ -1,8 +1,11 @@
 // Logistic-regression direction classifier. Deliberately simple and honest:
 // its walk-forward accuracy is computed on an embargoed held-out tail and is
-// always returned alongside the probability.
+// always returned alongside the probability, with the share of rises on those
+// days: always guessing the more common direction is the bar to beat.
 
+import { hasClose } from './backtesting.js';
 import { calculateMACD, calculateRSI } from './indicators.js';
+import { isFinishedSession } from './tradingDays.js';
 
 export const FEATURE_NAMES = ['ret1', 'ret5', 'rsi', 'macdDiv', 'vol10', 'volRatio'];
 
@@ -15,7 +18,7 @@ const stdDev = (xs) => {
 };
 
 function buildContext(history) {
-  const closes = history.map((r) => Number(r.close));
+  const closes = history.map((r) => (hasClose(r) ? Number(r.close) : NaN));
   const volumes = history.map((r) => Number(r.volume) || 0);
   const rsi = calculateRSI(history);
   const { macd, signal } = calculateMACD(history);
@@ -45,7 +48,7 @@ export function buildDataset(history, horizon = 5) {
   const y = [];
   for (let t = 30; t + horizon < history.length; t += 1) {
     const labelClose = ctx.closes[t + horizon];
-    // A NaN label close would silently coerce to y=0; drop the row instead.
+    // Without a price then, whether this day was followed by a rise is unknown.
     if (!Number.isFinite(labelClose)) continue;
     const row = featureRowAt(t, ctx);
     if (!row) continue;
@@ -93,7 +96,10 @@ export function predictProba(model, row) {
   return 1 / (1 + Math.exp(-s));
 }
 
-export function directionalForecast(history, { horizon = 5, testFraction = 0.25 } = {}) {
+export function directionalForecast(rows, { horizon = 5, testFraction = 0.25, now = new Date() } = {}) {
+  // The model learns from whole days, so a session still trading, with part of its volume, is left out.
+  const latestBar = rows.at(-1);
+  const history = latestBar && !isFinishedSession(latestBar, now) ? rows.slice(0, -1) : rows;
   const { X, y } = buildDataset(history, horizon);
   if (X.length < 60) return null;
   const testStart = Math.floor(X.length * (1 - testFraction));

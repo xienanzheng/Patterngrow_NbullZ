@@ -58,6 +58,22 @@ describe('assistant figures', () => {
     expect(context.join()).not.toMatch(/neutral|score 0/i);
   });
 
+  it.each([
+    // Rises on 60% of the tested days: always saying "up" is right on 60%.
+    ['a direction model that is no better than a simple guess', { accuracy: 0.55, baselineUpShare: 0.6 },
+      'right on 55% of 58 past days it had not seen; always guessing "up" was right on 60%, so it has shown no skill.'],
+    // Rises on 38%: always saying "down" is right on 62%.
+    ['one that did better', { accuracy: 0.7, baselineUpShare: 0.38 },
+      'right on 70% of 58 past days it had not seen; always guessing "down" was right on 62%.'],
+  ])('compares %s with always guessing the more common direction', async (_label, record, text) => {
+    expect(await lines({ directional: { horizon: 5, probUp: 0.62, testSamples: 58, ...record } }))
+      .toContain(`Direction model: 62% chance of a higher price in 5 trading days; ${text}`);
+  });
+
+  it('says a direction was not calculated', async () => {
+    expect(await lines({ directional: null })).toContain('Direction model: not calculated, not enough price history.');
+  });
+
   it('names the MACD histogram', async () => {
     expect((await lines({ indicatorSnapshots: { macd: { divergence: 0.5 } } })).join()).toContain('MACD histogram 0.50,');
   });

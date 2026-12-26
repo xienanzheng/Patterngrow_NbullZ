@@ -14,6 +14,17 @@ const sanitizeHeadline = (text) => String(text ?? '')
   .replace(/[⟦⟧"'`]/g, '')
   .slice(0, 140);
 
+const percent = (share) => `${(share * 100).toFixed(0)}%`;
+
+function directionLine(directional) {
+  if (directional?.probUp == null) return 'Direction model: not calculated, not enough price history.';
+  const { probUp, horizon, accuracy, testSamples, baselineUpShare } = directional;
+  const [guess, guessShare] = baselineUpShare >= 0.5 ? ['up', baselineUpShare] : ['down', 1 - baselineUpShare];
+  return `Direction model: ${percent(probUp)} chance of a higher price in ${horizon} trading days; `
+    + `right on ${percent(accuracy)} of ${testSamples} past days it had not seen; `
+    + `always guessing "${guess}" was right on ${percent(guessShare)}${accuracy > guessShare ? '' : ', so it has shown no skill'}.`;
+}
+
 export async function buildAssistantContext(symbol) {
   try {
     const [insights, headlines] = await Promise.all([
@@ -30,7 +41,6 @@ export async function buildAssistantContext(symbol) {
     const q = insights.quote ?? {};
     const snap = insights.indicatorSnapshots ?? {};
     const conviction = insights.conviction;
-    const directional = insights.directional;
     const lastForecast = insights.forecast?.at(-1) ?? null;
     const news = headlines.news.slice(0, 3);
 
@@ -41,9 +51,7 @@ export async function buildAssistantContext(symbol) {
       !conviction || conviction.insufficientData
         ? 'Signal score: not calculated, not enough price history.'
         : `Signal score (-1 to +1): ${conviction.score}, ${conviction.label} (votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}).`,
-      directional
-        ? `Direction model: P(up over ${directional.horizon} days) = ${directional.probUp != null ? `${(directional.probUp * 100).toFixed(0)}%` : 'N/A'} — holdout accuracy ${(directional.accuracy * 100).toFixed(0)}% on ${directional.testSamples} samples (treat sub-55% as noise).`
-        : 'Direction model: insufficient history.',
+      directionLine(insights.directional),
       lastForecast
         ? `Forecast (${insights.forecastModel}): 60-day base ${fmt(lastForecast.value)}, 80% band ${fmt(lastForecast.lower)}-${fmt(lastForecast.upper)}.`
         : null,

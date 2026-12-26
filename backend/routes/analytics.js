@@ -2,6 +2,7 @@ import express from 'express';
 import { fetchSnapshots, gradeSnapshots, isForecastRecordingConfigured, logForecastSnapshot } from '../utils/accountability.js';
 import { buildAssistantContext } from '../utils/assistantContext.js';
 import { requireAdmin, requireAuth } from '../utils/authMiddleware.js';
+import { hasClose } from '../utils/backtesting.js';
 import { directionalForecast } from '../utils/classifier.js';
 import { computeSignals } from '../utils/computeSignals.js';
 import { parseCsvRecords } from '../utils/csv.js';
@@ -318,7 +319,8 @@ router.get('/evaluate', evaluateLimiter, async (req, res) => {
     }
     const horizon = Math.min(30, Math.max(3, Number(req.query.horizon) || 10));
     const folds = Math.min(8, Math.max(2, Number(req.query.folds) || 4));
-    const history = await fetchYahooHistory(symbol, range, interval);
+    // `max` is loaded as 100 years of these bars; see fetchYahooHistory.
+    const history = (await fetchYahooHistory(symbol, range, interval)).filter(hasClose);
 
     const forecasts = FORECAST_MODEL_IDS.map((model) =>
       evaluateForecastModel(history, model, { folds, horizon }));

@@ -60,7 +60,9 @@ describe('GET /api/watchlist/scan', () => {
     expect(fetchYahooHistory.mock.calls).toEqual([['UPUP', '1y', '1d'], ['DOWN', '1y', '1d']]);
     const dashboard = await computeSignals('DOWN', { range: '3mo', interval: '1d' });
     expect(res.body.rows[1].conviction).toMatchObject({ score: dashboard.conviction.score, label: dashboard.conviction.label });
-    expect(res.body.rows[1].probUp).toBe(dashboard.directional.probUp);
+    // Accuracy means little without the share of days the price rose anyway.
+    const { probUp, accuracy, baselineUpShare } = dashboard.directional;
+    expect(res.body.rows[1]).toMatchObject({ probUp, accuracy, baselineUpShare });
   });
 
   // Scans are limited per user, so each test signs in as someone else.
