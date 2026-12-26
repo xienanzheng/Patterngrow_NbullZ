@@ -1,266 +1,163 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { addWatchlistSymbol, getWatchlist, removeWatchlistSymbol, scanWatchlist } from '../services/api';
-import { formatSigned } from '../utils/format';
+import { Card, RetryButton } from './Card';
+import RemoveButton from './RemoveButton';
+import SymbolSearch from './SymbolSearch';
+import { formatChange, formatPrice, formatShare, formatSigned } from '../utils/format';
+import { BUTTON, directionColor, FOCUS } from '../utils/ui';
+import { quotesNote, scanNote } from '../utils/watchlist';
 
-export default function WatchlistTable({ user, accessToken, activeSymbol, onSelectSymbol }) {
-  const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [formSymbol, setFormSymbol] = useState('');
-  const [feedback, setFeedback] = useState(null);
-  const [scanRows, setScanRows] = useState(null);
-  const [scanning, setScanning] = useState(false);
-  const [confirmId, setConfirmId] = useState(null);
-  const [adding, setAdding] = useState(false);
-  const addInFlightRef = useRef(false);
+function SortHeader({ label, name, sort, onSort, left = false }) {
+  const active = sort.key === name;
+  const arrow = <span aria-hidden="true" className="inline-block w-3 text-center">{active ? (sort.descending ? '↓' : '↑') : ''}</span>;
+  return (
+    <th scope="col" aria-sort={active ? (sort.descending ? 'descending' : 'ascending') : 'none'} className={`p-0 font-medium ${left ? 'text-left' : 'text-right'}`}>
+      <button type="button" onClick={() => onSort(name)} className={`min-h-10 rounded-md hover:text-white sm:min-h-8 ${left ? 'pl-1' : ''} ${active ? 'text-zinc-100' : ''} ${FOCUS}`}>
+        {left ? null : arrow}{label}{left ? arrow : null}
+      </button>
+    </th>
+  );
+}
 
-  const handleScan = async () => {
-    if (!canManageWatchlist) return;
-    setScanning(true);
-    setFeedback(null);
-    try {
-      const payload = await scanWatchlist(accessToken);
-      setScanRows(payload?.rows ?? []);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Scan failed.');
-    } finally {
-      setScanning(false);
-    }
+const CELL = 'py-1 pl-1.5 text-right align-middle sm:pl-4';
+
+function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
+  const { symbol, status, price, changePercent, currency, score, scoreText, rise } = row;
+  return (
+    <tr className={active ? 'bg-amber-400/10' : ''}>
+      <th scope="row" className="p-0 text-left">
+        <button
+          type="button"
+          aria-current={active || undefined}
+          onClick={() => onSelect(symbol)}
+          className={`min-h-10 w-full rounded-md whitespace-nowrap px-1 text-left text-sm font-semibold text-zinc-100 hover:text-amber-300 ${FOCUS}`}
+        >
+          {symbol}
+        </button>
+      </th>
+      {status === 'not_found' ? (
+        <td colSpan={2} className={`${CELL} whitespace-nowrap text-zinc-300`}>
+          Not found
+          <button type="button" aria-label={`Find the right ticker for ${symbol}`} onClick={() => onFind(symbol)} className={`ml-2 ${BUTTON}`}>Find</button>
+        </td>
+      ) : status === 'unavailable' ? (
+        <td colSpan={2} className={`${CELL} text-xs text-zinc-400`}>Price not available</td>
+      ) : (
+        <>
+          <td className={`${CELL} whitespace-nowrap text-zinc-100`}>{status === 'loading' ? <span className="text-zinc-400">Loading…</span> : formatPrice(price, currency)}</td>
+          <td className={`${CELL} font-medium ${directionColor(changePercent)}`}>{status === 'loading' ? '' : formatChange(changePercent)}</td>
+        </>
+      )}
+      {scanned ? (
+        <td className={`${CELL} leading-tight`}>
+          {score == null ? null : <span className={`block font-medium ${directionColor(scoreText === 'Neutral' ? 0 : score)}`}>{formatSigned(score)}</span>}
+          <span className="block text-xs text-zinc-400">{scoreText}</span>
+        </td>
+      ) : null}
+      {scanned && !compact ? (
+        <td className={`${CELL} hidden leading-tight md:table-cell`}>
+          {rise ? <><span className="block text-zinc-100">{formatShare(rise.share)}</span><span className="block text-xs text-zinc-400">{rise.note}</span></> : null}
+        </td>
+      ) : null}
+      {compact ? null : <td className={CELL}><RemoveButton name={symbol} onRemove={() => onRemove(row)} /></td>}
+    </tr>
+  );
+}
+
+/**
+ * The watchlist. `compact` is the version beside the chart: it opens stocks and adds the one on screen
+ * (`current`, or null), while searching, comparing and removing stay on the Watchlist tab (`onOpenTab`).
+ */
+export default function WatchlistTable({ watchlist, activeSymbol, onSelect, compact = false, current = null, onOpenTab }) {
+  const {
+    signedIn, rows, error, quotes, scan, sort, refreshing, comparing, message, finding,
+    has, refresh, add, remove, replace, compareScores, setFinding, sortBy,
+  } = watchlist;
+  const missing = finding ? rows?.find((row) => row.symbol === finding) : null;
+  const find = (symbol) => {
+    setFinding(symbol);
+    if (compact) onOpenTab();
   };
-
-  const sortedRows = useMemo(
-    () =>
-      [...rows].sort((a, b) => {
-        if (!a.inserted_at || !b.inserted_at) return 0;
-        return new Date(b.inserted_at) - new Date(a.inserted_at);
-      }),
-    [rows],
+  const tab = <button type="button" onClick={onOpenTab} className={BUTTON}>Open list</button>;
+  const actions = (
+    <div className="flex flex-wrap gap-2">
+      <button type="button" aria-disabled={refreshing} onClick={refresh} className={BUTTON}>{refreshing ? 'Refreshing…' : 'Refresh prices'}</button>
+      <button type="button" aria-disabled={comparing} onClick={compareScores} className={BUTTON}>{comparing ? 'Comparing…' : 'Compare scores'}</button>
+    </div>
   );
 
-  const canManageWatchlist = Boolean(user?.id && accessToken);
-
-  const refresh = async () => {
-    if (!canManageWatchlist) {
-      setRows([]);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setFeedback(null);
-    try {
-      const payload = await getWatchlist(accessToken);
-      setRows(payload?.rows ?? []);
-    } catch (err) {
-      console.error('Failed to load watchlist', err);
-      setFeedback(err instanceof Error ? err.message : 'Unable to load watchlist right now.');
-      setRows([]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    const run = async () => {
-      setLoading(true);
-      try {
-        if (!canManageWatchlist) {
-          setRows([]);
-          return;
-        }
-        const payload = await getWatchlist(accessToken);
-        if (!cancelled) setRows(payload?.rows ?? []);
-      } catch (err) {
-        if (!cancelled) {
-          console.error('Failed to load watchlist', err);
-          setFeedback(err instanceof Error ? err.message : 'Unable to load watchlist right now.');
-          setRows([]);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    run();
-    return () => {
-      cancelled = true;
-    };
-  }, [canManageWatchlist, accessToken]);
-
-  const handleAdd = async (event) => {
-    event.preventDefault();
-    if (addInFlightRef.current) return;
-
-    const symbol = formSymbol.trim().toUpperCase();
-    if (!symbol) {
-      setFeedback('Enter a ticker symbol before adding.');
-      return;
-    }
-    if (!/^[A-Z]{1,6}(\.[A-Z]{1,2})?$/.test(symbol)) {
-      setFeedback('Enter a valid ticker symbol (e.g. AAPL, BRK.B)');
-      return;
-    }
-    if (!canManageWatchlist) {
-      setFeedback('Sign in to manage your watchlist.');
-      return;
-    }
-    setFeedback(null);
-
-    const existing = rows.find((row) => row.symbol === symbol);
-    if (existing) {
-      setFeedback(`${symbol} is already on your watchlist.`);
-      if (onSelectSymbol) onSelectSymbol(symbol);
-      return;
-    }
-
-    addInFlightRef.current = true;
-    setAdding(true);
-    try {
-      await addWatchlistSymbol(symbol, accessToken);
-      setFormSymbol('');
-      await refresh();
-      if (onSelectSymbol) onSelectSymbol(symbol);
-    } catch (err) {
-      console.error('Failed to add symbol', err);
-      setFeedback(err instanceof Error ? err.message : 'Could not add symbol.');
-    } finally {
-      addInFlightRef.current = false;
-      setAdding(false);
-    }
-  };
-
-  const handleDelete = async (id) => {
-    if (!canManageWatchlist) return;
-    if (confirmId !== id) {
-      setConfirmId(id);
-      setTimeout(() => setConfirmId((prev) => (prev === id ? null : prev)), 3000);
-      return;
-    }
-    setConfirmId(null);
-    try {
-      await removeWatchlistSymbol(id, accessToken);
-      await refresh();
-    } catch (err) {
-      console.error('Failed to delete symbol', err);
-      setFeedback(err instanceof Error ? err.message : 'Could not delete symbol.');
-    }
-  };
+  let content;
+  if (!signedIn) content = <p className="text-sm text-zinc-300">Sign in to keep a watchlist.</p>;
+  else if (!rows && error) {
+    content = (
+      <>
+        <p role="alert" className="text-sm text-zinc-300">The watchlist could not be loaded.</p>
+        <RetryButton onRetry={refresh} />
+      </>
+    );
+  } else if (!rows) content = <p className="min-h-20 text-sm text-zinc-400">Loading…</p>;
+  else if (!rows.length) {
+    content = <p className="text-sm text-zinc-300">Nothing here yet.{compact ? '' : ' Search above for a stock, fund, index or coin to add it.'}</p>;
+  } else {
+    content = (
+      <div className={compact ? 'lg:max-h-[32rem] lg:overflow-y-auto' : ''}>
+        <table className="w-full text-sm">
+          <thead className="text-xs text-zinc-400">
+            <tr className="border-b border-zinc-800">
+              <SortHeader label="Name" name="name" sort={sort} onSort={sortBy} left />
+              <th scope="col" className="pl-2 text-right font-medium sm:pl-4">Price</th>
+              <SortHeader label="Change" name="change" sort={sort} onSort={sortBy} />
+              {scan ? <SortHeader label="Score" name="score" sort={sort} onSort={sortBy} /> : null}
+              {scan && !compact ? <th scope="col" className="hidden pl-4 text-right font-medium md:table-cell">Chance of a rise in 5 days</th> : null}
+              {compact ? null : <th scope="col"><span className="sr-only">Remove</span></th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-800">
+            {rows.map((row) => (
+              <Row
+                key={row.id}
+                row={row}
+                compact={compact}
+                scanned={Boolean(scan)}
+                active={row.symbol === activeSymbol}
+                onSelect={onSelect}
+                onFind={find}
+                onRemove={remove}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
 
   return (
-    <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 shadow-inner">
-      <header className="mb-4 flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-lg font-semibold text-white">Watchlist</h2>
-          <p className="text-xs text-zinc-400">
-            Track tickers you care about. Click a ticker to load its chart.
-          </p>
-        </div>
-        <span className="group relative shrink-0">
-          <button
-            type="button"
-            onClick={handleScan}
-            disabled={!canManageWatchlist || scanning || sortedRows.length === 0}
-            className="rounded-lg border border-amber-400/50 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {scanning ? 'Scanning…' : 'Compare scores'}
-          </button>
-          <span className="pointer-events-none absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
-            Ranks the watchlist by signal score, with the chance of a rise over the next 5 trading days.
-          </span>
-        </span>
-      </header>
-
-      <form onSubmit={handleAdd} className="mb-4 flex gap-2">
-        <input
-          type="text"
-          value={formSymbol}
-          onChange={(event) => setFormSymbol(event.target.value)}
-          placeholder="Add ticker (e.g. AAPL)"
-          className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          disabled={!canManageWatchlist || adding}
-        />
-        <button
-          type="submit"
-          disabled={!canManageWatchlist || adding}
-          className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {adding ? 'Adding…' : 'Add'}
-        </button>
-      </form>
-
-      {feedback ? (
-        <p className="mb-3 rounded-md border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          {feedback}
-        </p>
-      ) : null}
-
-      <div className="space-y-2">
-        {loading ? (
-          <p className="text-sm text-zinc-400">Loading watchlist…</p>
-        ) : sortedRows.length === 0 ? (
-          <p className="text-sm text-zinc-500">No symbols yet. Add your first ticker above.</p>
-        ) : (
-          sortedRows.map((row) => (
-            <div
-              key={row.id}
-              className={`flex items-center justify-between rounded-lg border border-zinc-800 px-3 py-2 transition ${
-                activeSymbol === row.symbol
-                  ? 'bg-amber-400/10 border-amber-400/40'
-                  : 'bg-zinc-950/50 hover:border-amber-400/30 hover:bg-amber-400/5'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => onSelectSymbol?.(row.symbol)}
-                className="text-sm font-semibold text-zinc-100"
-              >
-                {row.symbol}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDelete(row.id)}
-                className={`text-xs font-medium transition ${confirmId === row.id ? 'text-red-400 font-semibold' : 'text-zinc-400 hover:text-red-400'}`}
-                disabled={!canManageWatchlist}
-              >
-                {confirmId === row.id ? 'Confirm?' : 'Remove'}
-              </button>
-            </div>
-          ))
-        )}
-      </div>
-
-      {scanRows ? (
-        <div className="mt-4">
-          <p className="text-xs font-medium text-zinc-500">By signal score, highest first</p>
-          {scanRows.length === 0 ? (
-            <p className="mt-2 text-sm text-zinc-500">No scan results — add symbols first.</p>
-          ) : (
-            <ul className="mt-2 space-y-1">
-              {scanRows.map((row) => (
-                <li key={row.symbol}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectSymbol?.(row.symbol)}
-                    className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-1.5 text-left text-xs transition hover:border-amber-400/30"
-                  >
-                    <span className="font-semibold text-zinc-100">{row.symbol}</span>
-                    <span
-                      className={`font-semibold ${
-                        row.conviction.score > 0 ? 'text-emerald-300' : row.conviction.score < 0 ? 'text-red-300' : 'text-zinc-400'
-                      }`}
-                    >
-                      {row.conviction.insufficientData ? 'Not enough history' : `${row.conviction.label} (${formatSigned(row.conviction.score)})`}
-                    </span>
-                    <span className="text-zinc-400">
-                      {row.probUp != null ? `${(row.probUp * 100).toFixed(0)}%↑` : '--'}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+    <Card title="Watchlist" aside={!signedIn ? null : compact ? tab : rows?.length ? actions : null}>
+      {signedIn && !compact ? (
+        <div className="mb-3 max-w-md">
+          {missing ? <p className="mb-2 text-sm text-zinc-300">{missing.symbol} was not found. The one you choose takes its place.</p> : null}
+          <div className="flex gap-2">
+            <SymbolSearch
+              key={missing?.symbol ?? ''}
+              initialText={missing?.symbol}
+              label={missing ? `Find the right ticker for ${missing.symbol}` : 'Add by ticker or company name'}
+              placeholder="Add a ticker or company"
+              onSelect={(symbol) => (missing ? replace(missing, symbol) : add(symbol))}
+            />
+            {missing ? <button type="button" onClick={() => setFinding(null)} className={BUTTON}>Cancel</button> : null}
+          </div>
         </div>
       ) : null}
-    </section>
+      <p role="status" className={message ? 'mb-3 text-sm text-zinc-200' : 'sr-only'}>{message}</p>
+      {content}
+      {compact && signedIn && current && rows && !has(current) ? (
+        <button type="button" onClick={() => add(current)} className={`mt-3 w-full ${BUTTON}`}>Add {current}</button>
+      ) : null}
+      {rows?.length ? (
+        <div className="mt-3 space-y-1 text-xs leading-relaxed text-zinc-400">
+          {error ? <p className="text-amber-200">The list could not be refreshed. This is how it was last time.</p> : null}
+          <p>{quotesNote(quotes)}</p>
+          {scan && !compact ? <p>{scanNote(scan)}</p> : null}
+        </div>
+      ) : null}
+    </Card>
   );
 }

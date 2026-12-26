@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DASHBOARD_DEFAULTS,
   buildDashboardUrl,
   changeDashboardUrl,
+  DASHBOARD_DEFAULTS,
   forecastForInterval,
   intervalForRange,
-  matchesMarketCapBucket,
-  mergeInitialState,
-  normalizeTicker,
-  parseCapital,
-  parseDashboardUrl,
-  selectCompareView,
   lastLoadedSymbol,
   loadProblem,
   loadStrategy,
+  matchesMarketCapBucket,
+  mergeInitialState,
+  nextTab,
+  normalizeTicker,
+  parseCapital,
+  parseDashboardUrl,
   rememberReturn,
   returnUrl,
   saveStrategy,
+  selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
   takeReturn,
@@ -339,5 +340,22 @@ describe('market cap filter', () => {
   it('matches everything when no size is chosen and never matches a missing size', () => {
     for (const selected of ['', null, undefined]) expect(matchesMarketCapBucket(null, selected)).toBe(true);
     expect(matchesMarketCapBucket(null, 'large')).toBe(false);
+  });
+});
+
+describe('moving along the tabs with the keyboard', () => {
+  const tabs = [{ id: 'overview' }, { id: 'watchlist' }, { id: 'alerts' }];
+
+  it('goes to the neighbour and around the ends', () => {
+    expect(nextTab(tabs, 'overview', 'ArrowRight')).toBe('watchlist');
+    expect(nextTab(tabs, 'alerts', 'ArrowRight')).toBe('overview');
+    expect(nextTab(tabs, 'overview', 'ArrowLeft')).toBe('alerts');
+    expect(nextTab(tabs, 'watchlist', 'Home')).toBe('overview');
+    expect(nextTab(tabs, 'watchlist', 'End')).toBe('alerts');
+  });
+
+  it('leaves every other key alone', () => {
+    expect(nextTab(tabs, 'watchlist', 'Enter')).toBeNull();
+    expect(nextTab(tabs, 'watchlist', 'ArrowDown')).toBeNull();
   });
 });

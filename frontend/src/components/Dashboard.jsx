@@ -1,27 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import AdvancedBacktest from './AdvancedBacktest';
-import AlertsPanel from './AlertsPanel';
-import BrokerPanel from './BrokerPanel';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { FoldedCard } from './Card';
 import ForecastCard from './ForecastCard';
 import FundamentalsCard from './FundamentalsCard';
 import MarketResearchPanel from './MarketResearchPanel';
-import MetadataExplorer from './MetadataExplorer';
-import MiniAssistant from './MiniAssistant';
 import NewsPanel from './NewsPanel';
 import NotFound from './NotFound';
-import PortfolioPanel from './PortfolioPanel';
+import OnDemand from './OnDemand';
 import PriceChart from './PriceChart';
 import RatingAuditPanel from './RatingAuditPanel';
 import RegimePanel from './RegimePanel';
 import ScoreCard from './ScoreCard';
+import SectionTabs, { SectionPanel } from './SectionTabs';
 import SettingsDrawer from './SettingsDrawer';
-import SimulationPanel from './SimulationPanel';
 import SymbolSearch from './SymbolSearch';
+import ToggleButton from './ToggleButton';
 import TrackRecordPanel from './TrackRecordPanel';
 import WatchlistTable from './WatchlistTable';
 import { useUserPreferences } from '../hooks/useUserPreferences';
+import { useWatchlist } from '../hooks/useWatchlist';
 import { createLatestRequestGate, getAccountability, getHistory, getInsights, getNews } from '../services/api';
 import { companyName, modelDay, pricesFrom, simulationView, strategyOf, trackRecord } from '../utils/analysisText';
 import { isIntraday } from '../utils/chartData';
@@ -52,23 +49,18 @@ import { newsView } from '../utils/news';
 import { addRecent, loadRecents, saveRecents } from '../utils/symbolSearch';
 import { BUTTON, directionColor, FOCUS, PANEL } from '../utils/ui';
 
-const NO_ROWS = [];
+// Downloaded when they are first shown.
+const AdvancedBacktest = lazy(() => import('./AdvancedBacktest'));
+const AlertsPanel = lazy(() => import('./AlertsPanel'));
+const BrokerPanel = lazy(() => import('./BrokerPanel'));
+const MetadataExplorer = lazy(() => import('./MetadataExplorer'));
+const MiniAssistant = lazy(() => import('./MiniAssistant'));
+const PortfolioPanel = lazy(() => import('./PortfolioPanel'));
+const SimulationPanel = lazy(() => import('./SimulationPanel'));
 
-// Chart toolbar button that stays pressed. The tick says "on" without relying on colour; the choices of one do without.
-function ToggleButton({ pressed, tick = true, children, ...props }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      className={`min-h-10 min-w-10 rounded-md px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8 ${FOCUS} ${
-        pressed ? 'bg-amber-400/15 text-amber-200' : 'text-zinc-300 hover:bg-zinc-800'
-      }`}
-      {...props}
-    >
-      {pressed && tick ? <span aria-hidden="true">✓ </span> : null}{children}
-    </button>
-  );
-}
+const NO_ROWS = [];
+// Sections that are only hidden after they were opened, so results, filters and typed text survive a tab switch.
+const KEPT_TABS = ['metadata', 'advanced', 'assistant'];
 
 /** Symbol, company, price and its change since the previous close. `headingRef` can take the focus. */
 function PriceHeading({ symbol, name, quote, currency, loading, headingRef, className = '' }) {
@@ -138,8 +130,8 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [picked, setPicked] = useState(null); // { symbol, name }
 
   // The search and the watchlist can be used far down the page, where a new stock would not show.
-  const showSymbol = (raw, name = null, next = { tab: 'overview' }) => {
-    const ticker = selectSymbol(raw, next);
+  const showSymbol = (raw, name = null) => {
+    const ticker = selectSymbol(raw, { tab: 'overview' });
     if (!ticker) return;
     if (name) setPicked({ symbol: ticker, name });
     window.scrollTo({ top: 0 });
@@ -186,9 +178,8 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [compareAnswer, setCompareAnswer] = useState(null); // see selectCompareView
   const [appliedWeights, setAppliedWeights] = useState(DEFAULT_WEIGHTS);
 
-  // Opened once, then only hidden, so filters and unsaved text survive a tab switch.
-  const [metadataOpened, setMetadataOpened] = useState(false);
-  if (activeTab === 'metadata' && !metadataOpened) setMetadataOpened(true);
+  const [openedTabs, setOpenedTabs] = useState([]);
+  if (KEPT_TABS.includes(activeTab) && !openedTabs.includes(activeTab)) setOpenedTabs([...openedTabs, activeTab]);
 
   // Each answer and each error is filed under the request it belongs to, so the
   // page can tell a current result from one that is about to be replaced.
@@ -350,6 +341,11 @@ export default function Dashboard({ user, session, onSignOut }) {
     [compareHistory, compareSymbol],
   );
 
+  const openTab = (tab) => {
+    goTo({ tab });
+    window.scrollTo({ top: 0 });
+  };
+
   const submitCompare = (event) => {
     event.preventDefault();
     const ticker = normalizeTicker(compareInput);
@@ -365,13 +361,15 @@ export default function Dashboard({ user, session, onSignOut }) {
     if (event.detail === 0) event.currentTarget.form.elements['chart-compare'].focus();
   };
 
-  const watchlist = (
+  const watchlist = useWatchlist(accessToken);
+  const compactWatchlist = (
     <WatchlistTable
-      user={session?.user ?? user}
-      accessToken={accessToken}
+      compact
+      watchlist={watchlist}
       activeSymbol={symbol}
-      // Keeps the tab: a ticker can finish being added after another tab was opened.
-      onSelectSymbol={(ticker) => showSymbol(ticker, null, {})}
+      current={loadedSymbol === symbol ? symbol : null}
+      onSelect={showSymbol}
+      onOpenTab={() => openTab('watchlist')}
     />
   );
   const past = trackRecord(shownRecord.answer, payload?.forecastModel);
@@ -471,7 +469,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const overview = notFound ? (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
       <NotFound symbol={symbol} message={insightsError.message} onSelect={showSymbol} />
-      {watchlist}
+      {compactWatchlist}
     </div>
   ) : (
     <div className="space-y-4">
@@ -515,7 +513,7 @@ export default function Dashboard({ user, session, onSignOut }) {
             </>
           )}
           <NewsPanel key={symbol} symbol={symbol} state={news} onRetry={() => setNewsTries((count) => count + 1)} />
-          <div className="order-last lg:order-none">{watchlist}</div>
+          <div className="order-last lg:order-none">{compactWatchlist}</div>
         </div>
 
         <div className="min-w-0 space-y-4 lg:col-start-1">
@@ -528,7 +526,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                 title="Simulated trading"
                 note={simulation ? `${simulation.strategy.label}: ${simulation.missing ? 'no result' : formatChange(simulation.totalReturn)}` : null}
               >
-                <SimulationPanel payload={payload} />
+                <OnDemand><SimulationPanel payload={payload} /></OnDemand>
                 <button type="button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)} className={`mt-3 ${BUTTON}`}>Change strategy or amount</button>
               </FoldedCard>
               <FoldedCard title="Track record of the forecasts" note={trackNote}>
@@ -541,6 +539,17 @@ export default function Dashboard({ user, session, onSignOut }) {
       </div>
     </div>
   );
+
+  const sections = {
+    overview: () => overview,
+    watchlist: () => <WatchlistTable watchlist={watchlist} activeSymbol={symbol} onSelect={showSymbol} />,
+    metadata: () => <MetadataExplorer symbol={symbol} symbolMetadata={payload?.metadata ?? null} accessToken={accessToken} onSelectSymbol={selectSymbol} />,
+    advanced: () => <AdvancedBacktest symbol={symbol} accessToken={accessToken} />,
+    alerts: () => <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} />,
+    portfolio: () => <PortfolioPanel accessToken={accessToken} />,
+    trading: () => <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} />,
+    assistant: () => <MiniAssistant accessToken={accessToken} symbol={symbol} />,
+  };
 
   return (
     <div className="min-h-screen bg-zinc-950 pb-12">
@@ -555,58 +564,16 @@ export default function Dashboard({ user, session, onSignOut }) {
             <button type="button" onClick={onSignOut} className={BUTTON}>Sign out</button>
           </div>
         </div>
-        <nav aria-label="Sections" className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-3">
-          {DASHBOARD_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              aria-current={activeTab === tab.id ? 'page' : undefined}
-              onClick={() => goTo({ tab: tab.id })}
-              className={`min-h-10 shrink-0 border-b-2 px-2.5 text-sm transition focus-visible:-outline-offset-2 ${FOCUS} ${
-                activeTab === tab.id ? 'border-amber-400 font-medium text-zinc-50' : 'border-transparent text-zinc-300 hover:text-zinc-50'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-          <Link to="/research" className={`flex min-h-10 shrink-0 items-center px-2.5 text-sm text-zinc-300 hover:text-zinc-50 focus-visible:-outline-offset-2 ${FOCUS}`}>Research</Link>
-        </nav>
+        <SectionTabs tabs={DASHBOARD_TABS} active={activeTab} onChange={(tab) => goTo({ tab })} />
       </header>
 
       <main className="mx-auto max-w-7xl px-4 pt-4">
         {!ready ? <p role="status" className="text-sm text-zinc-300">Loading your settings…</p> : null}
-        {ready && activeTab === 'overview' ? overview : null}
-
-        {ready && metadataOpened ? (
-          <div hidden={activeTab !== 'metadata'}>
-            <MetadataExplorer
-              symbol={symbol}
-              symbolMetadata={payload?.metadata ?? null}
-              accessToken={accessToken}
-              onSelectSymbol={selectSymbol}
-            />
-          </div>
-        ) : null}
-
-        {ready && activeTab === 'watchlist' ? (
-          <div className="max-w-md">
-            <WatchlistTable
-              user={session?.user ?? user}
-              accessToken={accessToken}
-              activeSymbol={symbol}
-              onSelectSymbol={showSymbol}
-            />
-          </div>
-        ) : null}
-
-        {ready && activeTab === 'advanced' ? <AdvancedBacktest symbol={symbol} accessToken={accessToken} /> : null}
-
-        {ready && activeTab === 'alerts' ? <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} /> : null}
-
-        {ready && activeTab === 'portfolio' ? <PortfolioPanel accessToken={accessToken} /> : null}
-        {ready && activeTab === 'trading' ? <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} /> : null}
-
-        {ready && activeTab === 'assistant' ? <MiniAssistant accessToken={accessToken} symbol={symbol} /> : null}
+        {ready ? DASHBOARD_TABS.map(({ id }) => {
+          const shown = id === activeTab;
+          if (!shown && !openedTabs.includes(id)) return null;
+          return <SectionPanel key={id} id={id} hidden={!shown}><OnDemand>{sections[id]()}</OnDemand></SectionPanel>;
+        }) : null}
       </main>
 
       <SettingsDrawer

@@ -13,6 +13,13 @@ export const DASHBOARD_TABS = [
   { id: 'assistant', label: 'AI Assistant' },
 ];
 
+// The tab the keyboard focus goes to, or null when the key does not move along the row.
+export function nextTab(tabs, current, key) {
+  const at = tabs.findIndex((tab) => tab.id === current);
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[key];
+  return to === undefined ? null : tabs[(to + tabs.length) % tabs.length].id;
+}
+
 export const CHART_PERIODS = [
   { label: '1D', range: '1d', interval: '5m' },
   { label: '5D', range: '5d', interval: '15m' },

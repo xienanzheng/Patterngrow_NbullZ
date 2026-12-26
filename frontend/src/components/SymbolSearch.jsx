@@ -9,12 +9,15 @@ const NONE = [];
 /**
  * Finds a stock by ticker or company name and hands its symbol, and its name if known, to `onSelect`.
  * `recents` is offered while the field is empty. With `shortcut`, "/" jumps to the field.
+ * With `initialText`, the field starts with the focus and the matches for that text.
  */
-export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search by ticker or company name', shortcut = false }) {
+export default function SymbolSearch({
+  onSelect, recents = NONE, label = 'Search by ticker or company name', placeholder = 'Ticker or company', shortcut = false, initialText = '',
+}) {
   const id = useId();
   const inputRef = useRef(null);
-  const [text, setText] = useState('');
-  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(initialText);
+  const [open, setOpen] = useState(Boolean(initialText));
   const [active, setActive] = useState(-1);
   const [answer, setAnswer] = useState(null); // { query, results }, where results is null when the search failed
   const enterPressed = useRef(false); // before the results had arrived
@@ -121,8 +124,9 @@ export default function SymbolSearch({ onSelect, recents = NONE, label = 'Search
         autoCorrect="off"
         autoCapitalize="none"
         spellCheck="false"
+        autoFocus={Boolean(initialText)}
         enterKeyHint="go"
-        placeholder="Ticker or company"
+        placeholder={placeholder}
         value={text}
         onChange={(event) => { setText(event.target.value); setActive(-1); setOpen(true); enterPressed.current = false; }}
         onFocus={() => setOpen(true)}
