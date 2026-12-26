@@ -255,7 +255,7 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] MR-4: two rows for the same session, week or month become one.
 - [ ] MR-5, MR-6: average volume states its window; company accounts use their reporting currency.
 - [ ] MR-11, MR-12: the backup provider returns 1 or 5 sessions rather than calendar days; a price of 0 is missing.
-- [ ] The full backend suite passes 20 times in a row. It fails about one run in eight. Likely cause, measured but not proven: `supertest` binds a random port and connects over 127.0.0.1, where another app on the computer may already own that port.
+- [x] The full backend suite passes 20 times in a row. Test servers could be given a port another program held on 127.0.0.1; `tests/setup.js` now calls the IPv6 loopback.
 - [ ] Left from C3, in `positions.js`: a crypto holding without a quote counts as unpriced, not as foreign; an open date after today in the exchange's own time zone is rejected.
 - [ ] Left from B1 and B2: a search Yahoo rejects as invalid returns no results instead of 503; watchlist rows are read, recorded and listed under the normalised symbol, once.
 
