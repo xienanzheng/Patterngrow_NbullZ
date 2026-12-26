@@ -2,45 +2,55 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getPreferences, updatePreferences } from '../services/api';
 
 const SAVE_DELAY_MS = 1500;
+// The dashboard waits for this answer before its first request, so it must not hang.
+const LOAD_TIMEOUT_MS = 8000;
 
+// `loaded` is true only after the server answered. "Loaded and empty" is a new
+// user whose settings may be saved; "failed to load" is not.
 export function useUserPreferences(accessToken) {
-  const [preferences, setPreferences] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState({ preferences: null, loading: true, loaded: false });
   const timerRef = useRef(null);
+  const tokenRef = useRef(accessToken);
+  const signedIn = Boolean(accessToken);
 
+  // The token is renewed about once an hour. That must not reload the settings.
   useEffect(() => {
-    if (!accessToken) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    getPreferences(accessToken)
-      .then((data) => {
-        if (!cancelled) setPreferences(data?.preferences ?? null);
-      })
-      .catch(() => {
-        // preferences unavailable — dashboard uses defaults
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    tokenRef.current = accessToken;
   }, [accessToken]);
 
-  const save = useCallback(
-    (prefs) => {
-      if (!accessToken) return;
-      clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        updatePreferences(prefs, accessToken).catch(() => {
-          // best-effort — silent failure
-        });
-      }, SAVE_DELAY_MS);
-    },
-    [accessToken],
-  );
+  useEffect(() => {
+    if (!signedIn) {
+      setState({ preferences: null, loading: false, loaded: false });
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+    let cancelled = false;
+    getPreferences(tokenRef.current, { signal: controller.signal })
+      .then((data) => {
+        if (!cancelled) setState({ preferences: data?.preferences ?? null, loading: false, loaded: true });
+      })
+      .catch(() => {
+        // The page runs on defaults and, because nothing was loaded, saves nothing.
+        if (!cancelled) setState({ preferences: null, loading: false, loaded: false });
+      })
+      .finally(() => clearTimeout(timeout));
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [signedIn]);
 
-  return { preferences, loading, save };
+  const save = useCallback((prefs) => {
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      if (!tokenRef.current) return;
+      updatePreferences(prefs, tokenRef.current).catch(() => {
+        // best-effort — silent failure
+      });
+    }, SAVE_DELAY_MS);
+  }, []);
+
+  return { ...state, save };
 }

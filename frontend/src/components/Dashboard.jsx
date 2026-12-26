@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useUserPreferences } from '../hooks/useUserPreferences';
 import { ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import WatchlistTable from './WatchlistTable';
@@ -12,9 +13,28 @@ import BrokerPanel from './BrokerPanel';
 import FundamentalsCard from './FundamentalsCard';
 import MarketResearchPanel from './MarketResearchPanel';
 import RatingAuditPanel from './RatingAuditPanel';
-import { Link } from 'react-router-dom';
-import { createLatestRequestGate, getAccountability, getInsights, getMetadata, getNews, upsertMetadataRow, uploadMetadataCsv } from '../services/api';
+import MetadataExplorer from './MetadataExplorer';
+import { createLatestRequestGate, getAccountability, getInsights, getNews } from '../services/api';
 import AlgoExplainer from './AlgoExplainer';
+import {
+  buildDashboardUrl,
+  CHART_PERIODS,
+  DASHBOARD_DEFAULTS,
+  DASHBOARD_PATH,
+  DASHBOARD_TABS,
+  FORECAST_MODELS,
+  forecastForInterval,
+  INDICATORS,
+  intervalForRange,
+  MAX_CAPITAL,
+  MAX_INDICATORS,
+  mergeInitialState,
+  normalizeTicker,
+  parseCapital,
+  parseDashboardUrl,
+  selectInsightsView,
+  shouldSavePreferences,
+} from '../utils/dashboardState';
 
 const formatCurrency = (value, currency = 'USD') => {
   if (value == null) return 'N/A';
@@ -30,47 +50,50 @@ const formatPercent = (value) => {
   return `${value.toFixed(2)}%`;
 };
 
-const CHART_PERIODS = [
-  { label: '1D',  range: '1d',   interval: '5m'  },
-  { label: '5D',  range: '5d',   interval: '15m' },
-  { label: '1M',  range: '1mo',  interval: '1d'  },
-  { label: '3M',  range: '3mo',  interval: '1d'  },
-  { label: '6M',  range: '6mo',  interval: '1d'  },
-  { label: '1Y',  range: '1y',   interval: '1d'  },
-  { label: '5Y',  range: '5y',   interval: '1wk' },
-  { label: 'ALL', range: 'max',  interval: '1mo' },
-];
+const changeColor = (value) => (value == null ? 'text-zinc-400' : value >= 0 ? 'text-emerald-400' : 'text-red-400');
 
-const INDICATORS = [
-  { label: 'Simple Moving Average', value: 'sma' },
-  { label: 'Relative Strength Index', value: 'rsi' },
-  { label: 'MACD', value: 'macd' },
-  { label: 'Bollinger Bands', value: 'bollinger' },
-  { label: 'Stochastic Oscillator', value: 'stochastic' },
-  { label: 'VWAP', value: 'vwap' },
-  { label: 'Ensemble (weighted vote)', value: 'ensemble' },
-];
+const NO_ROWS = [];
 
 const DEFAULT_WEIGHTS = { sma: 20, rsi: 20, macd: 20, bollinger: 15, stochastic: 15, adx: 10 };
 const WEIGHT_LABELS = { sma: 'SMA', rsi: 'RSI', macd: 'MACD', bollinger: 'Bollinger', stochastic: 'Stochastic', adx: 'ADX' };
 
-const FORECAST_MODELS = [
-  { label: 'Drift (mean return)', value: 'drift', description: 'Assumes returns continue at their historical average. Fast, interpretable.' },
-  { label: 'Autoregressive (AR)', value: 'ar', description: 'Uses recent return patterns to project forward. Good for momentum-driven stocks.' },
-  { label: 'Holt Exp. Smoothing', value: 'holt', description: 'Tracks level and trend, weighted toward recent data. Good for trending markets.' },
-  { label: 'Monte Carlo (GBM)', value: 'montecarlo', description: 'Simulates 300 random price paths. Shows a range of possible outcomes, not a single line.' },
-];
+const INPUT_CLASS = 'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25';
 
-const TABS = [
-  { id: 'overview', label: 'Market Overview' },
-  { id: 'watchlist', label: 'Watchlist' },
-  { id: 'metadata', label: 'Metadata Explorer' },
-  { id: 'advanced', label: 'Advanced Lab' },
-  { id: 'alerts', label: 'Alerts' },
-  { id: 'portfolio', label: 'Portfolio' },
-  { id: 'trading', label: 'Trading' },
-  { id: 'assistant', label: 'AI Assistant' },
-];
+// Applies on blur or Enter, so typing "25000" does not run five simulations.
+function CapitalField({ value, onCommit }) {
+  const [draft, setDraft] = useState(null); // null while the field is not being edited
+  const commit = () => {
+    const amount = parseCapital(draft);
+    if (amount != null && amount !== value) onCommit(amount);
+    setDraft(null);
+  };
+  return (
+    <label className="block text-xs font-medium text-zinc-400">
+      Initial Capital ($)
+      <input
+        type="number"
+        min="1"
+        max={MAX_CAPITAL}
+        step="any"
+        value={draft ?? value}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => { if (event.key === 'Enter') commit(); }}
+        className={`mt-1 ${INPUT_CLASS}`}
+      />
+    </label>
+  );
+}
+
+// Holds a card's place while a new symbol loads.
+function PendingCard({ title, className = '' }) {
+  return (
+    <div className={`rounded-2xl border border-zinc-800 bg-zinc-900/60 px-5 py-4 ${className}`}>
+      <p className="text-sm font-medium text-zinc-300">{title}</p>
+      <p className="mt-1 text-xs text-zinc-500">Loading…</p>
+    </div>
+  );
+}
 
 function snapPrice(price) {
   if (price == null || !Number.isFinite(price)) return price;
@@ -101,13 +124,69 @@ function signalColor(value) {
   return '#fca5a5'; // red-300 — weak sell
 }
 
+// Same heights as StockChart, so the page below does not jump: price and volume
+// panels, then one panel for each oscillator, with 24px between them.
+function chartHeight(indicators) {
+  const oscillators = ['rsi', 'macd', 'stochastic'].filter((id) => indicators.includes(id)).length;
+  return 360 + 24 + 224 + oscillators * (24 + 192);
+}
+
 export default function Dashboard({ user, session, onSignOut }) {
-  const [symbol, setSymbol] = useState('AAPL');
-  const [symbolInput, setSymbolInput] = useState('AAPL');
-  const [range, setRange] = useState('1y');
-  const [chartInterval, setChartInterval] = useState('1d');
-  const [selectedIndicators, setSelectedIndicators] = useState(['sma', 'bollinger']);
-  const [forecastModel, setForecastModel] = useState('drift');
+  const accessToken = session?.access_token;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {
+    preferences,
+    loading: prefsLoading,
+    loaded: prefsLoaded,
+    save: savePreferences,
+  } = useUserPreferences(accessToken);
+
+  // Tab, symbol and range live in the address bar. The other settings start from
+  // the saved preferences; `settingChanges` holds only what was changed on this page.
+  const [settingChanges, setSettingChanges] = useState({});
+  const { tab: activeTab, symbol, range, selectedIndicators, forecastModel, initialCapital } = useMemo(
+    () => ({
+      ...mergeInitialState({ url: parseDashboardUrl(location.search), preferences, defaults: DASHBOARD_DEFAULTS }),
+      ...settingChanges,
+    }),
+    [location.search, preferences, settingChanges],
+  );
+  const changeSetting = (change) => setSettingChanges((prev) => ({ ...prev, ...change }));
+  const chartInterval = intervalForRange(range);
+  const primaryIndicator = selectedIndicators[0] ?? 'sma';
+  // Until the saved settings have arrived (or failed to), loading a stock would load the wrong one.
+  const ready = !prefsLoading;
+
+  // Reads the address at call time: adding to the watchlist, for example, can
+  // finish after the user has changed the range or left the page.
+  const goTo = useCallback((next) => {
+    if (window.location.pathname !== DASHBOARD_PATH) return;
+    const url = { ...parseDashboardUrl(window.location.search), ...next };
+    const target = buildDashboardUrl(mergeInitialState({ url, preferences, defaults: DASHBOARD_DEFAULTS }));
+    if (target !== `${window.location.pathname}${window.location.search}`) navigate(target);
+  }, [navigate, preferences]);
+
+  const selectSymbol = useCallback((raw, next = {}) => {
+    const ticker = normalizeTicker(raw);
+    if (ticker) goTo({ ...next, symbol: ticker });
+    return ticker;
+  }, [goTo]);
+
+  // Completes or corrects the address without adding a step to the browser history.
+  useEffect(() => {
+    if (!ready) return;
+    const target = buildDashboardUrl({ tab: activeTab, symbol, range });
+    if (target !== `${location.pathname}${location.search}`) navigate(target, { replace: true });
+  }, [ready, activeTab, symbol, range, location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
+    savePreferences({ lastSymbol: symbol, lastRange: range, selectedIndicators, forecastModel, initialCapital });
+  }, [prefsLoaded, ready, symbol, range, selectedIndicators, forecastModel, initialCapital, savePreferences]);
+
+  const [symbolInput, setSymbolInput] = useState(symbol);
+  const [tickerError, setTickerError] = useState(false);
   const [showForecast, setShowForecast] = useState(true);
   const [drawingMode, setDrawingMode] = useState(false);
   const [drawingTool, setDrawingTool] = useState('trend-line'); // 'trend-line' | 'horizontal' | 'extended-line'
@@ -115,228 +194,125 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [pendingPoint, setPendingPoint] = useState(null);
   const [hoverPoint, setHoverPoint] = useState(null);
   const [draggingHandle, setDraggingHandle] = useState(null); // { lineId: string, endpoint: 'start'|'end' } | null
-  const [initialCapital, setInitialCapital] = useState(10000);
   const [draftWeights, setDraftWeights] = useState(DEFAULT_WEIGHTS);
   const [appliedWeights, setAppliedWeights] = useState(DEFAULT_WEIGHTS);
-
-  const [stockData, setStockData] = useState([]);
-  const [quote, setQuote] = useState(null);
   const [newsItems, setNewsItems] = useState([]);
-  const [insightsLoading, setInsightsLoading] = useState(false);
-  const [insightsError, setInsightsError] = useState(null);
-  const [metadataRows, setMetadataRows] = useState([]);
-  const [metadataFacets, setMetadataFacets] = useState(null);
-  const [metadataLoading, setMetadataLoading] = useState(true);
-  const [metadataError, setMetadataError] = useState(null);
-  const [ipoYearMin, setIpoYearMin] = useState(1990);
-  const [metadataSymbolFilter, setMetadataSymbolFilter] = useState('');
-  const [facetFilters, setFacetFilters] = useState({
-    sector: '',
-    region: '',
-    marketCapBucket: '',
-    riskBucket: '',
-    styleFactor: '',
-  });
-  const metadataFilters = useMemo(
-    () => ({
-      symbol: metadataSymbolFilter || undefined,
-      sector: facetFilters.sector || undefined,
-      region: facetFilters.region || undefined,
-      marketCapBucket: facetFilters.marketCapBucket || undefined,
-      riskBucket: facetFilters.riskBucket || undefined,
-      styleFactor: facetFilters.styleFactor || undefined,
-      minIpoYear: ipoYearMin || undefined,
-    }),
-    [
-      facetFilters.marketCapBucket,
-      facetFilters.region,
-      facetFilters.riskBucket,
-      facetFilters.sector,
-      facetFilters.styleFactor,
-      ipoYearMin,
-      metadataSymbolFilter,
-    ],
-  );
-  const [metadataEntry, setMetadataEntry] = useState(null);
-  const [metadataPage, setMetadataPage] = useState(1);
-  const itemsPerPage = 10;
-  const [newTicker, setNewTicker] = useState({ symbol: '', name: '', sector: '', region: '', ipoYear: '' });
-  const [csvText, setCsvText] = useState('');
-  const [metadataUploading, setMetadataUploading] = useState(false);
-  const [metadataActionStatus, setMetadataActionStatus] = useState(null);
-  const csvFileInputRef = useRef(null);
-
-  const { preferences, loading: prefsLoading, save: savePreferences } = useUserPreferences(
-    session?.access_token,
-  );
-
-  const prefsApplied = useRef(false);
-
-  // Keep symbolInput in sync when symbol changes from external sources (watchlist clicks, prefs)
-  useEffect(() => {
-    setSymbolInput(symbol);
-  }, [symbol]);
-
-  useEffect(() => {
-    if (prefsLoading || prefsApplied.current) return;
-    prefsApplied.current = true;
-    if (!preferences) return;
-    if (preferences.last_symbol) setSymbol(preferences.last_symbol);
-    if (preferences.last_range) {
-      setRange(preferences.last_range);
-      const matchedPeriod = CHART_PERIODS.find((p) => p.range === preferences.last_range);
-      if (matchedPeriod) setChartInterval(matchedPeriod.interval);
-    }
-    if (Array.isArray(preferences.selected_indicators) && preferences.selected_indicators.length > 0) {
-      setSelectedIndicators(preferences.selected_indicators);
-    }
-    if (preferences.forecast_model) setForecastModel(preferences.forecast_model);
-    if (preferences.initial_capital) setInitialCapital(Number(preferences.initial_capital));
-  }, [preferences, prefsLoading]);
-
-  useEffect(() => {
-    if (prefsLoading || !prefsApplied.current) return;
-    savePreferences({
-      lastSymbol: symbol,
-      lastRange: range,
-      selectedIndicators,
-      forecastModel,
-      initialCapital,
-    });
-  }, [symbol, range, selectedIndicators, forecastModel, initialCapital, savePreferences, prefsLoading]);
-
-  const [backtestSummary, setBacktestSummary] = useState(null);
-  const [simulationSeries, setSimulationSeries] = useState([]);
-  const [simulationSummary, setSimulationSummary] = useState(null);
-  const [predictionSeries, setPredictionSeries] = useState([]);
-  const [forecastCloud, setForecastCloud] = useState(null);
-  const [signalSeries, setSignalSeries] = useState([]);
-  const [indicatorSnapshots, setIndicatorSnapshots] = useState(null);
-  const [momentum, setMomentum] = useState(null);
-  const [priceTargets, setPriceTargets] = useState(null);
-  const [conviction, setConviction] = useState(null);
-  const [directional, setDirectional] = useState(null);
   const [accountability, setAccountability] = useState(null);
-  const [technicalSummary, setTechnicalSummary] = useState(null);
-  const [dataSource, setDataSource] = useState('unknown');
-  const [research, setResearch] = useState(null);
-  const [auditSnapshot, setAuditSnapshot] = useState(null);
-  const insightsRequests = useRef(null);
-  if (insightsRequests.current == null) insightsRequests.current = createLatestRequestGate();
-  const [activeTab, setActiveTab] = useState('overview');
   const [showDetailedAnalysis, setShowDetailedAnalysis] = useState(false);
 
-  const primaryIndicator = selectedIndicators[0] ?? 'sma';
+  // Opened once, then only hidden, so filters and unsaved text survive a tab switch.
+  const [metadataOpened, setMetadataOpened] = useState(false);
+  if (activeTab === 'metadata' && !metadataOpened) setMetadataOpened(true);
 
-  const applyInsights = useCallback((payload) => {
-    setAuditSnapshot(payload);
-    if (!payload) {
-      setStockData([]);
-      setQuote(null);
-      setBacktestSummary(null);
-      setSimulationSeries([]);
-      setSimulationSummary(null);
-      setPredictionSeries([]);
-      setIndicatorSnapshots(null);
-      setMomentum(null);
-      setPriceTargets(null);
-      setConviction(null);
-      setDirectional(null);
-      setTechnicalSummary(null);
-      setDataSource('unavailable');
-      setResearch(null);
-      setMetadataEntry(null);
-      setForecastCloud(null);
-      setSignalSeries([]);
-      return;
-    }
+  // Keep the ticker field in sync when the symbol changes elsewhere (watchlist, back button, saved settings)
+  useEffect(() => {
+    setSymbolInput(symbol);
+    setTickerError(false);
+  }, [symbol]);
 
-    setStockData(payload.history ?? []);
-    setQuote(payload.quote ?? null);
-    setMetadataEntry(payload.metadata ?? null);
+  // Each answer and each error is filed under the request it belongs to, so the
+  // page can tell a current result from one that is about to be replaced.
+  const [insightsResult, setInsightsResult] = useState(null);
+  const [insightsFailure, setInsightsFailure] = useState(null);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const insightsRequests = useRef(null);
+  if (insightsRequests.current == null) insightsRequests.current = createLatestRequestGate();
+  // A renewed token must not reload the page's data, so requests read it when they start.
+  const accessTokenRef = useRef(accessToken);
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
 
-    const totalSignals = (payload.signalSummary?.buy ?? 0) + (payload.signalSummary?.sell ?? 0);
-    const enrichedSignals = (payload.signals ?? [])
-      .map((entry, index) => ({
-        ...entry,
-        date: payload.history?.[index]?.date ?? null,
-      }))
-      .filter((entry) => entry.signal !== 'hold');
-    setSignalSeries(enrichedSignals);
+  const weights = useMemo(
+    () => JSON.stringify(Object.fromEntries(Object.entries(appliedWeights).map(([key, value]) => [key, value / 100]))),
+    [appliedWeights],
+  );
+  const requestKey = JSON.stringify([
+    symbol, range, chartInterval, primaryIndicator, forecastModel, initialCapital, weights, refreshCount,
+  ]);
 
-    setBacktestSummary({
-      indicator: payload.indicator,
-      totalSignals,
-      buySignals: payload.signalSummary?.buy ?? 0,
-      sellSignals: payload.signalSummary?.sell ?? 0,
-      sampleSignals: enrichedSignals.slice(-5),
-    });
-
-    setSimulationSeries(payload.simulation ?? []);
-    setSimulationSummary(payload.simulationSummary ?? null);
-    setPredictionSeries(payload.forecast ?? []);
-    setForecastCloud(payload.forecastCloud ?? null);
-    setIndicatorSnapshots(payload.indicatorSnapshots ?? null);
-    setMomentum(payload.momentum ?? null);
-    setPriceTargets(payload.priceTargets ?? null);
-    setConviction(payload.conviction ?? null);
-    setDirectional(payload.directional ?? null);
-    setDataSource(payload.dataSource ?? 'unknown');
-    setResearch(payload.research ?? null);
-    setTechnicalSummary(payload.technicalSummary ?? null);
-  }, []);
-
-  const loadInsights = useCallback(
-    async () => {
-      const currentRequest = insightsRequests.current.start();
-      setInsightsLoading(true);
-      setInsightsError(null);
-      applyInsights(null);
-
+  useEffect(() => {
+    if (!ready) return undefined;
+    const requests = insightsRequests.current;
+    const currentRequest = requests.start();
+    setInsightsFailure(null);
+    const load = async () => {
       try {
-        const payload = await getInsights(symbol, {
+        const answer = await getInsights(symbol, {
           range,
           interval: chartInterval,
           indicator: primaryIndicator,
           forecastModel,
           initialCapital,
-          weights: JSON.stringify(
-            Object.fromEntries(Object.entries(appliedWeights).map(([key, value]) => [key, value / 100])),
-          ),
+          weights,
+          token: accessTokenRef.current,
           signal: currentRequest.signal,
         });
-
         if (!currentRequest.isCurrent()) return;
-        if (payload?.symbol !== symbol.trim().toUpperCase() || payload.range !== range || payload.interval !== chartInterval) {
+        if (normalizeTicker(answer?.symbol) !== symbol || answer.range !== range || answer.interval !== chartInterval) {
           throw new Error('The returned analytics do not match the selected symbol and period. Please retry.');
         }
-        applyInsights(payload);
+        setInsightsResult({ key: requestKey, payload: answer });
+        setInsightsFailure(null);
       } catch (err) {
         if (!currentRequest.isCurrent()) return;
-        setInsightsError(err instanceof Error ? err.message : 'Unable to load analytics right now.');
-        applyInsights(null);
-      } finally {
-        if (currentRequest.isCurrent()) setInsightsLoading(false);
+        setInsightsFailure({
+          key: requestKey,
+          message: err instanceof Error ? err.message : 'Unable to load analytics right now.',
+        });
       }
-    },
-    [applyInsights, symbol, range, chartInterval, primaryIndicator, forecastModel, initialCapital, appliedWeights],
+    };
+    load();
+    return () => requests.cancel();
+  }, [ready, requestKey, symbol, range, chartInterval, primaryIndicator, forecastModel, initialCapital, weights]);
+
+  const { payload, loading: insightsLoading, dimmed, error: insightsError } = selectInsightsView({
+    result: insightsResult,
+    failure: insightsFailure,
+    requestKey,
+    symbol,
+  });
+  // A new symbol has no numbers yet. The cards stay in place and show "--".
+  const waiting = insightsLoading && !payload;
+  const dimClass = dimmed ? 'opacity-50 transition-opacity' : 'transition-opacity';
+
+  // Labels next to a number come from the answer it arrived with, not from the
+  // controls, which may already be set to something else.
+  const stockData = payload?.history ?? NO_ROWS;
+  const shownInterval = payload?.interval ?? chartInterval;
+  const shownIndicator = payload?.indicator ?? primaryIndicator;
+  const shownForecastModel = payload?.forecastModel ?? forecastModel;
+  const shownCapital = payload?.simulationSummary?.initialCapital ?? initialCapital;
+  const quote = payload?.quote ?? null;
+  const research = payload?.research ?? null;
+  const momentum = payload?.momentum ?? null;
+  const indicatorSnapshots = payload?.indicatorSnapshots ?? null;
+  const technicalSummary = payload?.technicalSummary ?? null;
+  const conviction = payload?.conviction ?? null;
+  const directional = payload?.directional ?? null;
+  const priceTargets = payload?.priceTargets ?? null;
+  const predictionSeries = payload?.forecast ?? NO_ROWS;
+  const simulationSeries = payload?.simulation ?? NO_ROWS;
+  const buySignals = payload ? payload.signalSummary?.buy ?? 0 : null;
+  const sellSignals = payload ? payload.signalSummary?.sell ?? 0 : null;
+
+  const signalSeries = useMemo(
+    () => (payload?.signals ?? [])
+      .map((entry, index) => ({ ...entry, date: payload.history?.[index]?.date ?? null }))
+      .filter((entry) => entry.signal !== 'hold'),
+    [payload],
   );
 
-  // Clear the prior configuration before paint, including manual requests that
-  // were started outside the effect. The network request itself remains passive.
-  useLayoutEffect(() => {
-    insightsRequests.current.cancel();
-    applyInsights(null);
-    setInsightsError(null);
-    setInsightsLoading(true);
-    return () => {
-      insightsRequests.current.cancel();
-    };
-  }, [loadInsights, applyInsights]);
+  const submitTicker = () => {
+    const ticker = selectSymbol(symbolInput);
+    setTickerError(!ticker);
+    if (ticker) setSymbolInput(ticker);
+  };
 
-  useEffect(() => {
-    loadInsights();
-  }, [loadInsights]);
+  const analyze = () => {
+    if (normalizeTicker(symbolInput) === symbol) setRefreshCount((count) => count + 1);
+    else submitTicker();
+  };
 
   useLayoutEffect(() => {
     setAccountability(null);
@@ -344,11 +320,12 @@ export default function Dashboard({ user, session, onSignOut }) {
   }, [symbol]);
 
   useEffect(() => {
+    if (!ready) return undefined;
     let cancelled = false;
     const loadAccountability = async () => {
       try {
-        const payload = await getAccountability(symbol);
-        if (!cancelled) setAccountability(payload ?? null);
+        const answer = await getAccountability(symbol);
+        if (!cancelled) setAccountability(answer ?? null);
       } catch {
         if (!cancelled) setAccountability(null);
       }
@@ -357,14 +334,15 @@ export default function Dashboard({ user, session, onSignOut }) {
     return () => {
       cancelled = true;
     };
-  }, [symbol]);
+  }, [ready, symbol]);
 
   useEffect(() => {
+    if (!ready) return undefined;
     let cancelled = false;
     const loadNews = async () => {
       try {
-        const payload = await getNews(symbol);
-        if (!cancelled) setNewsItems(payload?.news ?? []);
+        const answer = await getNews(symbol);
+        if (!cancelled) setNewsItems(answer?.news ?? []);
       } catch (err) {
         if (!cancelled) {
           console.warn('News unavailable', err);
@@ -376,51 +354,57 @@ export default function Dashboard({ user, session, onSignOut }) {
     return () => {
       cancelled = true;
     };
-  }, [symbol]);
+  }, [ready, symbol]);
 
   const chartData = useMemo(() => {
-    const base = stockData.map((row) => ({
+    const history = payload?.history ?? [];
+    const base = history.map((row) => ({
       ...row,
       isForecast: false,
       forecast: null,
     }));
 
-    if (predictionSeries.length > 0) {
-      const lastClose = stockData.at(-1)?.close ?? null;
-      predictionSeries.forEach((point, index) => {
-        const cloud = forecastCloud;
-        base.push({
-          date: point.date,
-          close: index === 0 && lastClose != null ? lastClose : null,
-          high: null, low: null, open: null, volume: null,
-          forecast: point.value,
-          forecastLower68: point.lower68 ?? null,
-          forecastUpper68: point.upper68 ?? null,
-          forecastLower95: point.lower95 ?? null,
-          forecastUpper95: point.upper95 ?? null,
-          // Recharts stacked-area trick: bandHeight = upper - lower
-          forecastBand68Height: point.upper68 != null && point.lower68 != null
-            ? point.upper68 - point.lower68 : null,
-          forecastBand95Height: point.upper95 != null && point.lower95 != null
-            ? point.upper95 - point.lower95 : null,
-          // MC cloud fields (null when not using montecarlo model)
-          mcP5: cloud?.p5[index] ?? null,
-          mcP25: cloud?.p25[index] ?? null,
-          mcP75: cloud?.p75[index] ?? null,
-          mcP95: cloud?.p95[index] ?? null,
-          mcBandOuterHeight: cloud ? (cloud.p95[index] ?? 0) - (cloud.p5[index] ?? 0) : null,
-          mcBandInnerHeight: cloud ? (cloud.p75[index] ?? 0) - (cloud.p25[index] ?? 0) : null,
-          // 80% band fields from statistical models (drift/ar/holt)
-          forecastLower: point.lower ?? null,
-          forecastUpper: point.upper ?? null,
-          forecastBand: point.lower != null && point.upper != null ? [point.lower, point.upper] : null,
-          isForecast: true,
-        });
+    // The forecast is daily whatever bars the chart shows. Answers without
+    // `modelBasis` predate that and already follow the chart.
+    const fitToChart = (points) => (payload?.modelBasis?.interval === '1d'
+      ? forecastForInterval(points, payload.interval)
+      : points ?? []);
+    const cloud = payload?.forecastCloud
+      ? Object.fromEntries(['p5', 'p25', 'p75', 'p95'].map((band) => [band, fitToChart(payload.forecastCloud[band])]))
+      : null;
+    const lastClose = history.at(-1)?.close ?? null;
+    fitToChart(payload?.forecast).forEach((point, index) => {
+      base.push({
+        date: point.date,
+        close: index === 0 && lastClose != null ? lastClose : null,
+        high: null, low: null, open: null, volume: null,
+        forecast: point.value,
+        forecastLower68: point.lower68 ?? null,
+        forecastUpper68: point.upper68 ?? null,
+        forecastLower95: point.lower95 ?? null,
+        forecastUpper95: point.upper95 ?? null,
+        // Recharts stacked-area trick: bandHeight = upper - lower
+        forecastBand68Height: point.upper68 != null && point.lower68 != null
+          ? point.upper68 - point.lower68 : null,
+        forecastBand95Height: point.upper95 != null && point.lower95 != null
+          ? point.upper95 - point.lower95 : null,
+        // MC cloud fields (null when not using montecarlo model)
+        mcP5: cloud?.p5[index] ?? null,
+        mcP25: cloud?.p25[index] ?? null,
+        mcP75: cloud?.p75[index] ?? null,
+        mcP95: cloud?.p95[index] ?? null,
+        mcBandOuterHeight: cloud ? (cloud.p95[index] ?? 0) - (cloud.p5[index] ?? 0) : null,
+        mcBandInnerHeight: cloud ? (cloud.p75[index] ?? 0) - (cloud.p25[index] ?? 0) : null,
+        // 80% band fields from statistical models (drift/ar)
+        forecastLower: point.lower ?? null,
+        forecastUpper: point.upper ?? null,
+        forecastBand: point.lower != null && point.upper != null ? [point.lower, point.upper] : null,
+        isForecast: true,
       });
-    }
+    });
 
     return base;
-  }, [stockData, predictionSeries, forecastCloud]);
+  }, [payload]);
 
   const handleDrawingClick = useCallback(
     (date, price) => {
@@ -508,31 +492,6 @@ export default function Dashboard({ user, session, onSignOut }) {
     setDrawingTool('trend-line');
   }, [symbol]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const run = async () => {
-      setMetadataLoading(true);
-      setMetadataError(null);
-      try {
-        const payload = await getMetadata(metadataFilters);
-        if (cancelled) return;
-        setMetadataRows(payload?.rows ?? []);
-        setMetadataFacets(payload?.facets ?? null);
-      } catch (err) {
-        if (cancelled) return;
-        setMetadataRows([]);
-        setMetadataFacets(null);
-        setMetadataError(err instanceof Error ? err.message : 'Unable to load metadata.');
-      } finally {
-        if (!cancelled) setMetadataLoading(false);
-      }
-    };
-    run();
-    return () => {
-      cancelled = true;
-    };
-  }, [metadataFilters]);
-
   const simulationChart = useMemo(
     () =>
       simulationSeries.map((row) => ({
@@ -542,57 +501,20 @@ export default function Dashboard({ user, session, onSignOut }) {
     [simulationSeries],
   );
 
-  const finalPortfolioValue = simulationSummary?.finalValue ?? simulationChart.at(-1)?.value ?? null;
-  const totalReturn = simulationSummary?.totalReturn ?? (finalPortfolioValue != null
-    ? ((finalPortfolioValue - initialCapital) / initialCapital) * 100
+  const finalPortfolioValue = payload?.simulationSummary?.finalValue ?? simulationChart.at(-1)?.value ?? null;
+  const totalReturn = payload?.simulationSummary?.totalReturn ?? (finalPortfolioValue != null
+    ? ((finalPortfolioValue - shownCapital) / shownCapital) * 100
     : null);
 
-  const currentMetadata = useMemo(() => {
-    if (metadataEntry) return metadataEntry;
-    return metadataRows.find((row) => row.symbol === symbol) ?? null;
-  }, [metadataEntry, metadataRows, symbol]);
-
-  const currentIndustryLabel = currentMetadata
-    ? currentMetadata.industryGroup || currentMetadata.industry_group || currentMetadata.sector
-    : null;
-  const currentStyleFactors = currentMetadata?.styleFactors || currentMetadata?.style_factors || [];
-  const currentPrototypeScore = currentMetadata?.prototypeScore ?? currentMetadata?.prototype_score ?? null;
-  const currentIpoYear = currentMetadata?.ipo_year ?? currentMetadata?.ipoYear ?? null;
-
-  const filteredMetadata = useMemo(() => {
-    return metadataRows
-      .filter((row) => {
-        if (metadataSymbolFilter && row.symbol !== metadataSymbolFilter) return false;
-        if (ipoYearMin && row.ipo_year && row.ipo_year < ipoYearMin) {
-          return false;
-        }
-        if (facetFilters.sector && row.sector !== facetFilters.sector) return false;
-        if (facetFilters.region && row.region !== facetFilters.region) return false;
-        if (facetFilters.marketCapBucket && (row.marketCapBucket ?? row.market_cap_bucket) !== facetFilters.marketCapBucket) return false;
-        if (facetFilters.riskBucket && (row.riskBucket ?? row.risk_bucket) !== facetFilters.riskBucket) return false;
-        if (facetFilters.styleFactor && !(row.styleFactors || row.style_factors || []).includes(facetFilters.styleFactor)) return false;
-        return true;
-      })
-      .sort((a, b) => (b.ipo_year ?? 0) - (a.ipo_year ?? 0));
-  }, [facetFilters.marketCapBucket, facetFilters.region, facetFilters.riskBucket, facetFilters.sector, facetFilters.styleFactor, ipoYearMin, metadataRows, metadataSymbolFilter]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredMetadata.length / itemsPerPage));
-  const safePage = Math.min(metadataPage, totalPages);
-  const visibleMetadata = filteredMetadata.slice(0, safePage * itemsPerPage);
-
-  useEffect(() => {
-    setMetadataPage(1);
-  }, [facetFilters.marketCapBucket, facetFilters.region, facetFilters.riskBucket, facetFilters.sector, facetFilters.styleFactor, ipoYearMin, metadataRows, metadataSymbolFilter]);
-
   const indicatorSnapshotDisplay = useMemo(() => {
-    const snapshot = indicatorSnapshots?.[primaryIndicator];
+    const snapshot = indicatorSnapshots?.[shownIndicator];
     if (snapshot == null) return '--';
     if (typeof snapshot === 'number') return snapshot.toFixed(2);
     if (typeof snapshot === 'object') {
-      if (primaryIndicator === 'bollinger') {
+      if (shownIndicator === 'bollinger') {
         return snapshot.middle != null ? `$${snapshot.middle.toFixed(2)}` : '--';
       }
-      if (primaryIndicator === 'macd') {
+      if (shownIndicator === 'macd') {
         if (snapshot.divergence != null) {
           return `Δ ${snapshot.divergence.toFixed(2)}`;
         }
@@ -600,12 +522,12 @@ export default function Dashboard({ user, session, onSignOut }) {
           return `${snapshot.macd.toFixed(2)} | ${snapshot.signal.toFixed(2)}`;
         }
       }
-      if (primaryIndicator === 'stochastic') {
+      if (shownIndicator === 'stochastic') {
         if (snapshot.percentK != null && snapshot.percentD != null) {
           return `K ${snapshot.percentK.toFixed(1)} / D ${snapshot.percentD.toFixed(1)}`;
         }
       }
-      if (primaryIndicator === 'adx') {
+      if (shownIndicator === 'adx') {
         if (snapshot.adx != null) {
           const plus = snapshot.plusDI != null ? snapshot.plusDI.toFixed(1) : '--';
           const minus = snapshot.minusDI != null ? snapshot.minusDI.toFixed(1) : '--';
@@ -614,7 +536,7 @@ export default function Dashboard({ user, session, onSignOut }) {
       }
     }
     return String(snapshot);
-  }, [indicatorSnapshots, primaryIndicator]);
+  }, [indicatorSnapshots, shownIndicator]);
 
   const Tip = ({ text }) => (
     <span className="group relative ml-1 inline-flex cursor-help items-center">
@@ -669,13 +591,13 @@ export default function Dashboard({ user, session, onSignOut }) {
         <div className="border-t border-zinc-800 bg-zinc-900/60">
           <div className="mx-auto flex max-w-7xl items-center gap-3 overflow-x-auto px-6 py-2">
             <Link to="/research" className="shrink-0 rounded-full border border-amber-400/30 px-4 py-1.5 text-xs font-semibold text-amber-200">Research workspace ↗</Link>
-            {TABS.map((tab) => {
+            {DASHBOARD_TABS.map((tab) => {
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => goTo({ tab: tab.id })}
                   className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                     active ? 'bg-amber-400/25 text-amber-100 ring-1 ring-amber-400/40' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
@@ -689,26 +611,39 @@ export default function Dashboard({ user, session, onSignOut }) {
       </header>
 
       <main className="mx-auto mt-10 max-w-7xl px-6">
-        {activeTab === 'overview' ? (
+        {!ready ? <p role="status" className="text-sm text-zinc-400">Loading your settings…</p> : null}
+
+        {ready && activeTab === 'overview' ? (
           <div className="flex flex-col gap-6 lg:flex-row">
             <aside className="flex w-full flex-col gap-6 lg:w-80">
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 shadow-inner">
             <h2 className="text-lg font-semibold text-white">Symbol</h2>
-            <div className="mt-4 space-y-4">
-              <div>
-                <label className="text-xs font-medium text-zinc-400">Ticker</label>
+            <form className="mt-4" onSubmit={(event) => { event.preventDefault(); submitTicker(); }}>
+              <label htmlFor="dashboard-ticker" className="text-xs font-medium text-zinc-400">Ticker</label>
+              <div className="mt-1 flex gap-2">
                 <input
+                  id="dashboard-ticker"
                   value={symbolInput}
-                  onChange={(event) => setSymbolInput(event.target.value.toUpperCase())}
-                  onBlur={() => { if (symbolInput.trim()) setSymbol(symbolInput.trim()); }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); if (symbolInput.trim()) setSymbol(symbolInput.trim()); }
-                  }}
+                  onChange={(event) => { setSymbolInput(event.target.value.toUpperCase()); setTickerError(false); }}
                   placeholder="e.g. AAPL"
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
+                  autoComplete="off"
+                  aria-invalid={tickerError}
+                  aria-describedby={tickerError ? 'dashboard-ticker-error' : undefined}
+                  className={`min-w-0 ${INPUT_CLASS}`}
                 />
+                <button
+                  type="submit"
+                  className="min-h-10 shrink-0 rounded-lg border border-zinc-700 px-3 text-sm font-semibold text-zinc-200 transition hover:border-amber-400 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+                >
+                  Load
+                </button>
               </div>
-            </div>
+              {tickerError ? (
+                <p id="dashboard-ticker-error" role="alert" className="mt-2 text-xs text-amber-200">
+                  Enter a ticker such as AAPL or BRK.B.
+                </p>
+              ) : null}
+            </form>
           </section>
 
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 shadow-inner">
@@ -728,15 +663,15 @@ export default function Dashboard({ user, session, onSignOut }) {
                     <input
                       type="checkbox"
                       checked={active}
-                      disabled={!active && selectedIndicators.length >= 4}
+                      disabled={!active && selectedIndicators.length >= MAX_INDICATORS}
                       onChange={(event) => {
                         const { checked } = event.target;
-                        if (checked && selectedIndicators.length >= 4) return; // already at cap
-                        if (checked) {
-                          setSelectedIndicators((prev) => [...new Set([...prev, indicator.value])]);
-                        } else {
-                          setSelectedIndicators((prev) => prev.filter((item) => item !== indicator.value));
-                        }
+                        if (checked && selectedIndicators.length >= MAX_INDICATORS) return; // already at cap
+                        changeSetting({
+                          selectedIndicators: checked
+                            ? [...new Set([...selectedIndicators, indicator.value])]
+                            : selectedIndicators.filter((item) => item !== indicator.value),
+                        });
                       }}
                       className="h-4 w-4 accent-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
                     />
@@ -753,7 +688,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                 <label className="text-xs font-medium text-zinc-400">Forecast Model</label>
                 <select
                   value={forecastModel}
-                  onChange={(event) => setForecastModel(event.target.value)}
+                  onChange={(event) => changeSetting({ forecastModel: event.target.value })}
                   className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
                 >
                   {FORECAST_MODELS.map((option) => (
@@ -769,20 +704,10 @@ export default function Dashboard({ user, session, onSignOut }) {
                   ) : null;
                 })()}
               </div>
-              <div>
-                <label className="text-xs font-medium text-zinc-400">Initial Capital ($)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="100"
-                  value={initialCapital}
-                  onChange={(event) => setInitialCapital(Math.max(1, Number(event.target.value)))}
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                />
-              </div>
+              <CapitalField value={initialCapital} onCommit={(amount) => changeSetting({ initialCapital: amount })} />
               <button
                 type="button"
-                onClick={() => loadInsights()}
+                onClick={analyze}
                 disabled={insightsLoading}
                 className="w-full rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -792,9 +717,9 @@ export default function Dashboard({ user, session, onSignOut }) {
           </section>
 
             <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 shadow-inner">
-              <h2 className="text-lg font-semibold text-white">Ensemble Weights</h2>
+              <h2 className="text-lg font-semibold text-white">Indicator Weights</h2>
               <p className="mb-3 text-xs text-zinc-400">
-                How much each indicator counts in the conviction score (and the ensemble strategy). Normalized automatically.
+                How much each indicator counts in the signal score and the weighted vote. They are scaled to add up to 100%.
               </p>
               <div className="space-y-2">
                 {Object.keys(DEFAULT_WEIGHTS).map((key) => (
@@ -837,33 +762,36 @@ export default function Dashboard({ user, session, onSignOut }) {
 
             <WatchlistTable
               user={session?.user ?? user}
-              accessToken={session?.access_token}
+              accessToken={accessToken}
               activeSymbol={symbol}
-              onSelectSymbol={(ticker) => setSymbol(ticker)}
+              onSelectSymbol={(ticker) => selectSymbol(ticker)}
             />
           </aside>
 
           <section className="flex-1 space-y-6">
           {insightsError ? (
-            <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-200">
-              {insightsError}
+            <div role="alert" className="rounded-2xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-200">
+              {insightsError}{payload ? ' The dimmed figures are from the last successful load.' : ''}
             </div>
           ) : null}
 
-          <MarketResearchPanel research={research} interval={chartInterval} compactView />
+          {waiting ? <PendingCard title="Volume &amp; historical risk" className="min-h-[330px]" /> : (
+            <div className={dimClass}>
+              <MarketResearchPanel research={research} interval={shownInterval} compactView />
+            </div>
+          )}
 
           <AlgoExplainer />
 
+          <div aria-busy={insightsLoading} className={`space-y-6 ${dimClass}`}>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-              <p className="text-xs font-medium text-zinc-500">Last Price</p>
+              <p className="text-xs font-medium text-zinc-500">Last Price · {symbol}</p>
               <p className="mt-1 text-2xl font-semibold text-white">
                 {quote?.regularMarketPrice != null ? formatCurrency(quote.regularMarketPrice, quote.currency ?? null) : '--'}
               </p>
               <p
-                className={`text-xs ${
-                  (quote?.regularMarketChangePercent ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }`}
+                className={`text-xs ${changeColor(quote?.regularMarketChangePercent)}`}
               >
                 {quote?.regularMarketChangePercent != null
                   ? formatPercent(quote.regularMarketChangePercent)
@@ -883,35 +811,33 @@ export default function Dashboard({ user, session, onSignOut }) {
                 {momentum?.change != null ? formatCurrency(momentum.change, research?.metadata?.currency ?? null) : '--'}
               </p>
               <p
-                className={`text-xs ${
-                  (momentum?.changePercent ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }`}
+                className={`text-xs ${changeColor(momentum?.changePercent)}`}
               >
                 {momentum?.changePercent != null ? formatPercent(momentum.changePercent) : 'N/A'}
               </p>
             </div>
           </div>
 
-          {indicatorSnapshots ? (
+          {indicatorSnapshots || waiting ? (
             <RegimePanel indicatorSnapshots={indicatorSnapshots} stockData={stockData} />
           ) : null}
 
-          {technicalSummary ? (
+          {technicalSummary || waiting ? (
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
               <h3 className="text-lg font-semibold text-white">Technical Snapshot</h3>
-              <p className="mt-2 text-sm text-zinc-300">{technicalSummary}</p>
+              <p className="mt-2 text-sm text-zinc-300">{technicalSummary ?? 'Loading…'}</p>
             </div>
           ) : null}
 
-          {conviction ? (
+          {conviction || waiting ? (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-                <p className="text-xs text-zinc-500">Historical Indicator State<Tip text="A normalized weighted vote across 6 historical indicators (SMA, RSI, MACD, Bollinger, Stochastic, ADX). The score ranges from −1 to +1 and describes the supplied price observations; it is not a probability." /></p>
-                <p className={`mt-1 text-2xl font-semibold ${conviction.score >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
-                  {conviction.label}
+                <p className="text-xs text-zinc-500">Signal score<Tip text="A weighted vote across 6 indicators (SMA, RSI, MACD, Bollinger, Stochastic, ADX), from −1 to +1. It describes past prices and is not a probability." /></p>
+                <p className={`mt-1 text-2xl font-semibold ${conviction == null ? 'text-white' : conviction.score >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                  {conviction?.label ?? '--'}
                 </p>
                 <p className="text-xs text-zinc-400">
-                  Score {conviction.score >= 0 ? '+' : ''}{conviction.score} · historical calculation label
+                  {conviction ? `Score ${conviction.score >= 0 ? '+' : ''}${conviction.score}` : 'Loading…'}
                 </p>
               </div>
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
@@ -922,13 +848,15 @@ export default function Dashboard({ user, session, onSignOut }) {
                 <p className="text-xs text-zinc-400">
                   {directional
                     ? `Holdout accuracy ${(directional.accuracy * 100).toFixed(0)}% on ${directional.testSamples} samples — random baseline is 50%`
-                    : 'Insufficient history for the classifier.'}
+                    : waiting ? 'Loading…' : 'Insufficient history for the classifier.'}
                 </p>
               </div>
             </div>
           ) : null}
 
-          {auditSnapshot && <RatingAuditPanel key={symbol} snapshot={auditSnapshot} token={session?.access_token} />}
+          {waiting ? <PendingCard title="Explain this state" /> : null}
+          {payload ? <RatingAuditPanel key={symbol} snapshot={payload} token={accessToken} /> : null}
+          </div>
 
           <FundamentalsCard symbol={symbol} />
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
@@ -937,7 +865,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                 <div>
                   <h3 className="text-lg font-semibold text-white">Price Action</h3>
                   <p className="mt-0.5 text-xs text-zinc-500">
-                    {{ yahoo: 'Yahoo Finance', twelvedata: 'Twelve Data', google: 'Google Finance', synthetic: 'Synthetic sample', unavailable: 'Data unavailable' }[dataSource] ?? 'Unknown source'} · Feed delay unverified
+                    {{ yahoo: 'Yahoo Finance', twelvedata: 'Twelve Data', google: 'Google Finance', synthetic: 'Synthetic sample', unavailable: 'Data unavailable', loading: 'Loading' }[payload?.dataSource ?? (waiting ? 'loading' : 'unavailable')] ?? 'Unknown source'} · Feed delay unverified
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -946,7 +874,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                       <button
                         key={p.label}
                         type="button"
-                        onClick={() => { setRange(p.range); setChartInterval(p.interval); }}
+                        onClick={() => goTo({ range: p.range })}
                         className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                           range === p.range
                             ? 'bg-amber-400 text-zinc-900'
@@ -968,9 +896,9 @@ export default function Dashboard({ user, session, onSignOut }) {
                   >
                     Forecast
                   </button>
-                  {insightsLoading ? (
-                    <span className="text-xs text-amber-300">Loading…</span>
-                  ) : null}
+                  <span role="status" className="text-xs text-amber-300">
+                    {insightsLoading ? (dimmed ? 'Updating…' : 'Loading…') : ''}
+                  </span>
                 </div>
               </div>
 
@@ -1047,12 +975,12 @@ export default function Dashboard({ user, session, onSignOut }) {
               </div>
             </div>
             {chartData.length > 0 ? (
-              <div className={insightsLoading ? 'opacity-50 transition-opacity' : 'transition-opacity'}>
+              <div className={dimClass}>
                 <StockChart
                   data={chartData}
-                  interval={chartInterval}
+                  interval={shownInterval}
                   selectedIndicators={selectedIndicators}
-                  hasForecastCloud={Boolean(forecastCloud)}
+                  hasForecastCloud={Boolean(payload?.forecastCloud)}
                   showForecast={showForecast}
                   drawingMode={drawingMode}
                   drawnLines={drawnLines}
@@ -1064,9 +992,15 @@ export default function Dashboard({ user, session, onSignOut }) {
                   onDragStart={handleDragStart}
                   isDragging={draggingHandle != null}
                 />
+                {showForecast && predictionSeries.length > 0 && !chartData.some((row) => row.isForecast) ? (
+                  <p className="mt-2 text-xs text-zinc-500">The forecast is daily, so it is not drawn on intraday charts.</p>
+                ) : null}
               </div>
             ) : insightsLoading ? (
-              <div className="flex h-48 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/40">
+              <div
+                className="flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/40"
+                style={{ height: chartHeight(selectedIndicators) }}
+              >
                 <p className="text-sm text-zinc-500">Loading price data…</p>
               </div>
             ) : (
@@ -1076,31 +1010,34 @@ export default function Dashboard({ user, session, onSignOut }) {
             )}
           </div>
 
-          {backtestSummary ? (
+          <div aria-busy={insightsLoading} className={`space-y-6 ${dimClass}`}>
+          {payload || waiting ? (
             <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-              <h3 className="text-sm font-semibold text-zinc-200">Signal Conviction</h3>
+              <h3 className="text-sm font-semibold text-zinc-200">Buy and Sell Signals</h3>
               <p className="mt-1 text-xs text-zinc-500">
-                {backtestSummary.indicator?.toUpperCase()} signals — strength from −3 (strong sell) to +3 (strong buy)
+                {shownIndicator.toUpperCase()} signals — strength from −3 (strong sell) to +3 (strong buy)
               </p>
               <div className="mt-4 grid grid-cols-4 gap-3">
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Total</p>
-                  <p className="mt-1 text-lg font-semibold text-zinc-100">{backtestSummary.totalSignals ?? 0}</p>
+                  <p className="mt-1 text-lg font-semibold text-zinc-100">{payload ? buySignals + sellSignals : '--'}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Buy</p>
-                  <p className="mt-1 text-lg font-semibold text-emerald-400">{backtestSummary.buySignals ?? 0}</p>
+                  <p className="mt-1 text-lg font-semibold text-emerald-400">{buySignals ?? '--'}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Sell</p>
-                  <p className="mt-1 text-lg font-semibold text-red-400">{backtestSummary.sellSignals ?? 0}</p>
+                  <p className="mt-1 text-lg font-semibold text-red-400">{sellSignals ?? '--'}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Snapshot</p>
                   <p className="mt-1 text-sm text-zinc-200">{indicatorSnapshotDisplay}</p>
                 </div>
               </div>
-              {signalSeries.length > 0 ? (
+              {waiting ? (
+                <div className="mt-4 h-32" />
+              ) : signalSeries.length > 0 ? (
                 <div className="mt-4 h-32">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
@@ -1123,7 +1060,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                       />
                       <Tooltip
                         contentStyle={{ backgroundColor: '#18181b', borderColor: '#3f3f46', borderRadius: '0.5rem', fontSize: 11 }}
-                        formatter={(value) => [value > 0 ? `Buy +${value}` : `Sell ${value}`, 'Conviction']}
+                        formatter={(value) => [value > 0 ? `Buy +${value}` : `Sell ${value}`, 'Strength']}
                       />
                       <Bar dataKey="strength" radius={[2, 2, 0, 0]}>
                         {signalSeries.map((s, index) => (
@@ -1139,20 +1076,20 @@ export default function Dashboard({ user, session, onSignOut }) {
             </section>
           ) : null}
 
-          {simulationSeries.length > 0 ? (
+          {simulationSeries.length > 0 || waiting ? (
             <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <h3 className="text-lg font-semibold text-white">Portfolio Simulation</h3>
                   <p className="mt-1 text-xs text-zinc-400">
-                    Simulated using {primaryIndicator.toUpperCase()} signals on ${initialCapital.toLocaleString()} starting capital.
+                    Simulated using {shownIndicator.toUpperCase()} signals on ${shownCapital.toLocaleString()} starting capital.
                   </p>
                 </div>
               </div>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Initial Capital</p>
-                  <p className="mt-1 text-lg font-semibold text-white">{formatCurrency(initialCapital)}</p>
+                  <p className="mt-1 text-lg font-semibold text-white">{formatCurrency(shownCapital)}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Final Value</p>
@@ -1163,9 +1100,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Return</p>
                   <p
-                    className={`mt-1 text-lg font-semibold ${
-                      totalReturn != null && totalReturn >= 0 ? 'text-emerald-400' : 'text-red-400'
-                    }`}
+                    className={`mt-1 text-lg font-semibold ${changeColor(totalReturn)}`}
                   >
                     {totalReturn != null ? formatPercent(totalReturn) : '--'}
                   </p>
@@ -1189,7 +1124,7 @@ export default function Dashboard({ user, session, onSignOut }) {
             </section>
           ) : null}
 
-          {predictionSeries.length > 0 ? (
+          {predictionSeries.length > 0 || waiting ? (
             <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
               <h3 className="text-lg font-semibold text-white">Forecast Highlights</h3>
               <p className="mt-2 text-sm text-zinc-400">
@@ -1198,29 +1133,30 @@ export default function Dashboard({ user, session, onSignOut }) {
               <div className="mt-4 grid grid-cols-2 gap-4 text-sm text-zinc-300 md:grid-cols-4">
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Model</p>
-                  <p className="mt-1 font-semibold text-white">{forecastModel.toUpperCase()}</p>
+                  <p className="mt-1 font-semibold text-white">{shownForecastModel.toUpperCase()}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Base</p>
                   <p className="mt-1 text-white">
-                    {priceTargets?.base ? `$${priceTargets.base.toFixed(2)}` : 'N/A'}
+                    {priceTargets?.base ? `$${priceTargets.base.toFixed(2)}` : waiting ? '--' : 'N/A'}
                   </p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Upper band (80%)</p>
                   <p className="mt-1 text-white">
-                    {priceTargets?.optimistic ? `$${priceTargets.optimistic.toFixed(2)}` : 'N/A'}
+                    {priceTargets?.optimistic ? `$${priceTargets.optimistic.toFixed(2)}` : waiting ? '--' : 'N/A'}
                   </p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-zinc-500">Lower band (80%)</p>
                   <p className="mt-1 text-white">
-                    {priceTargets?.conservative ? `$${priceTargets.conservative.toFixed(2)}` : 'N/A'}
+                    {priceTargets?.conservative ? `$${priceTargets.conservative.toFixed(2)}` : waiting ? '--' : 'N/A'}
                   </p>
                 </div>
               </div>
             </section>
           ) : null}
+          </div>
 
           <div>
             <button
@@ -1305,440 +1241,36 @@ export default function Dashboard({ user, session, onSignOut }) {
         </div>
         ) : null}
 
-        {activeTab === 'metadata' ? (
-          <div className="flex flex-col gap-6">
-            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div>
-                  <h3 className="text-lg font-semibold text-white">Metadata Explorer</h3>
-                  <p className="text-xs text-zinc-400">
-                    Rule-based regions, faceted tags, IPO-year filtering, and search across symbols/names.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    IPO year min ({ipoYearMin})
-                    <input
-                      type="range"
-                      min="1975"
-                      max={new Date().getFullYear()}
-                      step="1"
-                      value={ipoYearMin}
-                      onChange={(event) => setIpoYearMin(Number(event.target.value))}
-                      className="mt-1 w-48 accent-amber-400"
-                    />
-                  </label>
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    Sector
-                    <select
-                      value={facetFilters.sector}
-                      onChange={(event) => setFacetFilters((prev) => ({ ...prev, sector: event.target.value }))}
-                      className="mt-1 w-40 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    >
-                      <option value="">All</option>
-                      {(metadataFacets?.sector ?? []).map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    Region
-                    <select
-                      value={facetFilters.region}
-                      onChange={(event) => setFacetFilters((prev) => ({ ...prev, region: event.target.value }))}
-                      className="mt-1 w-32 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    >
-                      <option value="">All</option>
-                      {(metadataFacets?.region ?? []).map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    Market Cap
-                    <select
-                      value={facetFilters.marketCapBucket ?? ''}
-                      onChange={(event) => setFacetFilters((prev) => ({ ...prev, marketCapBucket: event.target.value || null }))}
-                      className="mt-1 w-44 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    >
-                      <option value="">All Market Caps</option>
-                      <option value="large">Large Cap (&gt;$10B)</option>
-                      <option value="mid">Mid Cap ($2B–$10B)</option>
-                      <option value="small">Small Cap (&lt;$2B)</option>
-                    </select>
-                  </label>
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    Risk Bucket
-                    <select
-                      value={facetFilters.riskBucket}
-                      onChange={(event) => setFacetFilters((prev) => ({ ...prev, riskBucket: event.target.value }))}
-                      className="mt-1 w-40 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    >
-                      <option value="">All</option>
-                      {(metadataFacets?.risk_bucket ?? metadataFacets?.riskBucket ?? []).map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-xs uppercase tracking-wide text-zinc-400">
-                    Style Factor
-                    <select
-                      value={facetFilters.styleFactor}
-                      onChange={(event) => setFacetFilters((prev) => ({ ...prev, styleFactor: event.target.value }))}
-                      className="mt-1 w-40 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    >
-                      <option value="">All</option>
-                      {(metadataFacets?.style_factors ?? metadataFacets?.styleFactors ?? []).map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              {metadataError ? (
-                <p className="mt-3 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
-                  {metadataError}
-                </p>
-              ) : null}
-
-              <div className="mt-4 grid gap-4 lg:grid-cols-3">
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                  <p className="text-xs uppercase tracking-wide text-zinc-400">Current Symbol</p>
-                  {currentMetadata ? (
-                    <div className="mt-2 space-y-1 text-sm text-zinc-200">
-                      <p className="text-lg font-semibold text-white">{currentMetadata.symbol}</p>
-                      <p className="text-zinc-400">{currentIndustryLabel} · {currentMetadata.region}</p>
-                      <p className="text-zinc-300">
-                        IPO Year: <span className="font-semibold text-zinc-100">{currentIpoYear ?? '--'}</span>
-                      </p>
-                      {currentPrototypeScore != null ? (
-                        <p className="text-zinc-300">
-                          Prototype score: <span className="font-semibold text-zinc-100">{Number(currentPrototypeScore).toFixed(2)}</span>
-                        </p>
-                      ) : null}
-                      <p className="text-xs text-zinc-400">
-                        {currentMetadata.evidence}
-                      </p>
-                      {currentStyleFactors.length ? (
-                        <p className="text-xs text-zinc-500">Style: {currentStyleFactors.join(', ')}</p>
-                      ) : null}
-                    </div>
-                  ) : metadataLoading ? (
-                    <p className="mt-2 text-sm text-zinc-400">Loading metadata…</p>
-                  ) : (
-                    <p className="mt-2 text-sm text-zinc-400">
-                      No metadata available for {symbol}. Use the Add Single Ticker form below to seed it.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                  <p className="text-xs uppercase tracking-wide text-zinc-400">Facet Summary</p>
-                  <ul className="mt-2 space-y-1 text-sm text-zinc-300">
-                    <li className="flex items-center gap-2">
-                      <span>Symbol → {metadataSymbolFilter || 'Any'}</span>
-                      {metadataSymbolFilter ? (
-                        <button
-                          type="button"
-                          onClick={() => setMetadataSymbolFilter('')}
-                          className="text-xs font-semibold text-amber-300 underline-offset-2 hover:underline"
-                        >
-                          Clear
-                        </button>
-                      ) : null}
-                    </li>
-                  <li>Sector → {facetFilters.sector || 'Any'}</li>
-                  <li>Region → {facetFilters.region || 'Any'}</li>
-                    <li>Risk → {facetFilters.riskBucket || 'Any'}</li>
-                    <li>Style → {facetFilters.styleFactor || 'Any'}</li>
-                    <li>IPO Year ≥ {ipoYearMin}</li>
-                    <li>Matches → {filteredMetadata.length}</li>
-                  </ul>
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                  <p className="text-xs uppercase tracking-wide text-zinc-400">Faceted Retrieval Examples</p>
-                  <ul className="mt-2 space-y-2 text-sm text-zinc-300">
-                    <li className="rounded-lg border border-zinc-800 bg-zinc-900/80 p-2">US · High Vol · Momentum → AI-adjacent semis</li>
-                    <li className="rounded-lg border border-zinc-800 bg-zinc-900/80 p-2">EU · Growth → Lithography prototype</li>
-                    <li className="rounded-lg border border-zinc-800 bg-zinc-900/80 p-2">Mega Cap · Low Vol → Core software</li>
-                  </ul>
-                </div>
-              </div>
-
-              <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                  <p className="text-xs uppercase tracking-wide text-zinc-400">Add Single Ticker</p>
-                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                    <input
-                      type="text"
-                      placeholder="Symbol (required)"
-                      value={newTicker.symbol}
-                      onChange={(e) => setNewTicker((prev) => ({ ...prev, symbol: e.target.value }))}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Name"
-                      value={newTicker.name}
-                      onChange={(e) => setNewTicker((prev) => ({ ...prev, name: e.target.value }))}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Sector"
-                      value={newTicker.sector}
-                      onChange={(e) => setNewTicker((prev) => ({ ...prev, sector: e.target.value }))}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Region"
-                      value={newTicker.region}
-                      onChange={(e) => setNewTicker((prev) => ({ ...prev, region: e.target.value }))}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    />
-                    <input
-                      type="number"
-                      placeholder="IPO Year"
-                      value={newTicker.ipoYear}
-                      onChange={(e) => setNewTicker((prev) => ({ ...prev, ipoYear: e.target.value }))}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setMetadataActionStatus(null);
-                      if (!newTicker.symbol.trim()) {
-                        setMetadataActionStatus({ type: 'error', text: 'Symbol is required to add a ticker.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                        return;
-                      }
-                      try {
-                        await upsertMetadataRow({
-                          symbol: newTicker.symbol,
-                          name: newTicker.name || undefined,
-                          sector: newTicker.sector || undefined,
-                          region: newTicker.region || undefined,
-                          ipo_year: newTicker.ipoYear ? Number(newTicker.ipoYear) : undefined,
-                        }, session?.access_token);
-                        setMetadataActionStatus({ type: 'success', text: `Saved ${newTicker.symbol.toUpperCase()}.` });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                        setNewTicker({ symbol: '', name: '', sector: '', region: '', ipoYear: '' });
-                        const payload = await getMetadata();
-                        setMetadataRows(payload?.rows ?? []);
-                        setMetadataFacets(payload?.facets ?? null);
-                      } catch (err) {
-                        setMetadataActionStatus({ type: 'error', text: err instanceof Error ? err.message : 'Unable to add ticker.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                      }
-                    }}
-                    className="mt-3 rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300"
-                  >
-                    Add Ticker
-                  </button>
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                  <p className="text-xs font-medium text-zinc-400">Upload CSV <span className="font-normal text-zinc-500">(columns: symbol, name, sector, region, ipo_year)</span></p>
-                  <input
-                    ref={csvFileInputRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="hidden"
-                    onChange={async (event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      try {
-                        const text = await file.text();
-                        setCsvText(text);
-                        setMetadataActionStatus({ type: 'success', text: `Loaded ${file.name}. Review and click Upload CSV to save.` });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                      } catch {
-                        setMetadataActionStatus({ type: 'error', text: 'Unable to read CSV file. Try again or paste the contents.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                      } finally {
-                        event.target.value = '';
-                      }
-                    }}
-                  />
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => csvFileInputRef.current?.click()}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:border-amber-400 hover:text-amber-200"
-                    >
-                      Choose CSV File
-                    </button>
-                    <span className="text-xs text-zinc-400">or paste CSV text below.</span>
-                  </div>
-                  <textarea
-                    value={csvText}
-                    onChange={(e) => setCsvText(e.target.value)}
-                    rows={6}
-                    placeholder="symbol,name,sector,region,ipo_year&#10;AAPL,Apple Inc.,Technology,US,1980"
-                    className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setMetadataActionStatus(null);
-                      if (!csvText.trim()) {
-                        setMetadataActionStatus({ type: 'error', text: 'Choose a CSV file or paste CSV text before uploading.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                        return;
-                      }
-                      setMetadataUploading(true);
-                      setMetadataActionStatus({ type: 'info', text: 'Uploading…' });
-                      try {
-                        await uploadMetadataCsv(csvText, session?.access_token);
-                        setMetadataActionStatus({ type: 'success', text: 'CSV uploaded and saved.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                        setCsvText('');
-                        const payload = await getMetadata();
-                        setMetadataRows(payload?.rows ?? []);
-                        setMetadataFacets(payload?.facets ?? null);
-                      } catch (err) {
-                        setMetadataActionStatus({ type: 'error', text: err instanceof Error ? err.message : 'Unable to upload CSV.' });
-                        setTimeout(() => setMetadataActionStatus(null), 4000);
-                      } finally {
-                        setMetadataUploading(false);
-                      }
-                    }}
-                    disabled={metadataUploading}
-                    className="mt-3 rounded-lg border border-amber-400/50 bg-amber-400/10 px-3 py-2 text-sm font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/20"
-                  >
-                    {metadataUploading ? 'Uploading…' : 'Upload CSV'}
-                  </button>
-                </div>
-              </div>
-
-              {metadataActionStatus ? (
-                <p className={`mt-3 text-sm ${metadataActionStatus.type === 'success' ? 'text-emerald-300' : metadataActionStatus.type === 'error' ? 'text-red-300' : 'text-zinc-400'}`}>
-                  {metadataActionStatus.text}
-                </p>
-              ) : null}
-
-              <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-800">
-                <table className="min-w-full divide-y divide-zinc-800 text-sm text-zinc-200">
-                  <thead className="bg-zinc-900/60 text-xs uppercase tracking-wide text-zinc-400">
-                    <tr>
-                      <th className="px-4 py-2 text-left">Symbol</th>
-                      <th className="px-4 py-2 text-left">Sector</th>
-                      <th className="px-4 py-2 text-left">Region</th>
-                      <th className="px-4 py-2 text-left">IPO Year</th>
-                      <th className="px-4 py-2 text-left">Prototype</th>
-                      <th className="px-4 py-2 text-left">Risk</th>
-                      <th className="px-4 py-2 text-left">Style</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800">
-                    {metadataLoading ? (
-                      <tr>
-                        <td colSpan="7" className="px-4 py-3 text-zinc-400">Loading metadata…</td>
-                      </tr>
-                    ) : filteredMetadata.length === 0 ? (
-                      <tr>
-                        <td colSpan="7" className="px-4 py-3 text-zinc-500">No tickers match the current facet selection.</td>
-                      </tr>
-                    ) : (
-                      visibleMetadata.map((row) => {
-                        const isActive = row.symbol === symbol || row.symbol === metadataSymbolFilter;
-                        return (
-                          <tr
-                            key={row.symbol}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              setSymbol(row.symbol);
-                              setMetadataSymbolFilter(row.symbol);
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                setSymbol(row.symbol);
-                                setMetadataSymbolFilter(row.symbol);
-                              }
-                            }}
-                            className={`${isActive ? 'bg-amber-400/10' : ''} cursor-pointer transition hover:bg-amber-400/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60`}
-                          >
-                          <td className="px-4 py-2 font-semibold text-white">{row.symbol}</td>
-                          <td className="px-4 py-2 text-zinc-300">{row.industryGroup || row.industry_group || row.sector}</td>
-                          <td className="px-4 py-2 text-zinc-300">{row.region}</td>
-                          <td className="px-4 py-2 text-zinc-300">{row.ipo_year ?? row.ipoYear ?? '--'}</td>
-                          <td className="px-4 py-2 text-zinc-300">
-                            {row.prototypeScore != null
-                              ? row.prototypeScore.toFixed(2)
-                              : row.prototype_score != null
-                                ? Number(row.prototype_score).toFixed(2)
-                                : '--'}
-                          </td>
-                          <td className="px-4 py-2">{row.riskBucket || row.risk_bucket}</td>
-                          <td className="px-4 py-2 text-zinc-300">{(row.styleFactors || row.style_factors || []).join(', ')}</td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-zinc-400">
-                <span>
-                  Showing {Math.min(visibleMetadata.length, filteredMetadata.length)} of {filteredMetadata.length} tickers
-                  {totalPages > 1 ? ` · Page ${safePage}/${totalPages}` : ''}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMetadataPage((prev) => Math.max(1, prev - 1))}
-                    disabled={safePage <= 1}
-                    className="rounded-lg border border-zinc-700 px-3 py-1 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Prev
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMetadataPage((prev) => Math.min(totalPages, prev + 1))}
-                    disabled={safePage >= totalPages}
-                    className="rounded-lg border border-zinc-700 px-3 py-1 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-        ) : null}
-
-        {activeTab === 'watchlist' ? (
-          <div className="max-w-md">
-            <WatchlistTable
-              user={session?.user ?? user}
-              accessToken={session?.access_token}
-              activeSymbol={symbol}
-              onSelectSymbol={(ticker) => { setSymbol(ticker); setActiveTab('overview'); }}
+        {ready && metadataOpened ? (
+          <div hidden={activeTab !== 'metadata'}>
+            <MetadataExplorer
+              symbol={symbol}
+              symbolMetadata={payload?.metadata ?? null}
+              accessToken={accessToken}
+              onSelectSymbol={selectSymbol}
             />
           </div>
         ) : null}
 
-        {activeTab === 'advanced' ? <AdvancedBacktest symbol={symbol} accessToken={session?.access_token} /> : null}
+        {ready && activeTab === 'watchlist' ? (
+          <div className="max-w-md">
+            <WatchlistTable
+              user={session?.user ?? user}
+              accessToken={accessToken}
+              activeSymbol={symbol}
+              onSelectSymbol={(ticker) => selectSymbol(ticker, { tab: 'overview' })}
+            />
+          </div>
+        ) : null}
 
-        {activeTab === 'alerts' ? <AlertsPanel accessToken={session?.access_token} defaultSymbol={symbol} /> : null}
+        {ready && activeTab === 'advanced' ? <AdvancedBacktest symbol={symbol} accessToken={accessToken} /> : null}
 
-        {activeTab === 'portfolio' ? <PortfolioPanel accessToken={session?.access_token} /> : null}
-        {activeTab === 'trading' ? <BrokerPanel accessToken={session?.access_token} defaultSymbol={symbol} /> : null}
+        {ready && activeTab === 'alerts' ? <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} /> : null}
 
-        {activeTab === 'assistant' ? <MiniAssistant accessToken={session?.access_token} symbol={symbol} /> : null}
+        {ready && activeTab === 'portfolio' ? <PortfolioPanel accessToken={accessToken} /> : null}
+        {ready && activeTab === 'trading' ? <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} /> : null}
+
+        {ready && activeTab === 'assistant' ? <MiniAssistant accessToken={accessToken} symbol={symbol} /> : null}
       </main>
 
       <footer className="mx-auto mt-10 max-w-7xl px-6 text-xs text-zinc-500">

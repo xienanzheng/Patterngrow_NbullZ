@@ -25,6 +25,17 @@ describe('analytics request cancellation', () => {
     expect(init.signal).toBe(controller.signal);
   });
 
+  it('sends the access token as a header, never in the address, and works signed out', async () => {
+    fetchMock.mockImplementation(async () => response({ symbol: 'AAPL' }));
+    await getInsights('AAPL', { range: '1y', token: 'test-auth-token' });
+    await getInsights('AAPL', { range: '1y' });
+    const [[signedInPath, signedIn], [signedOutPath, signedOut]] = fetchMock.mock.calls;
+    expect(signedIn.headers.Authorization).toBe('Bearer test-auth-token');
+    expect(signedInPath).not.toContain('token');
+    expect(signedOut.headers).not.toHaveProperty('Authorization');
+    expect(signedOutPath).toBe(signedInPath);
+  });
+
   it.each(['success', 'failure'])('ignores an old manual %s and its finally after a newer automatic request', async (outcome) => {
     const gate = createLatestRequestGate();
     const writes = [];

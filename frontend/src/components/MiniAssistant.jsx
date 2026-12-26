@@ -117,7 +117,7 @@ export default function MiniAssistant({ accessToken, symbol }) {
           Chat with OpenAI or Gemini to brainstorm trade ideas, risk setups, or macro narratives.
         </p>
         <div className="mt-3 rounded-lg border border-zinc-700 bg-zinc-950/60 px-4 py-3 text-xs text-zinc-400 space-y-1">
-          <p><span className="font-semibold text-zinc-300">Bring your own API key</span> — free accounts work. Your key is stored only in this browser and never sent to our servers.</p>
+          <p><span className="font-semibold text-zinc-300">Bring your own API key</span> — free accounts work. Your key stays in this browser. Each question sends it through our server to the AI provider; we don&apos;t store it.</p>
           <p>OpenAI: <span className="text-zinc-300">platform.openai.com → API Keys</span> · Google: <span className="text-zinc-300">aistudio.google.com → Get API Key</span></p>
         </div>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -177,7 +177,7 @@ export default function MiniAssistant({ accessToken, symbol }) {
                 onChange={(event) => setGroundWithData(event.target.checked)}
                 className="h-4 w-4 accent-amber-400"
               />
-              Ground with live {symbol} data (indicators, conviction, forecast, news)
+              Use {symbol} data in the answer (indicators, signal score, forecast, news)
             </label>
           ) : null}
           <label className="text-xs font-medium text-zinc-500">

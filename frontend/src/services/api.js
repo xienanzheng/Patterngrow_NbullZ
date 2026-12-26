@@ -69,13 +69,13 @@ export function getNews(symbol) {
   return request(`/api/analytics/news?symbol=${encodeURIComponent(symbol)}`);
 }
 
-export function getInsights(symbol, { signal, ...options } = {}) {
+export function getInsights(symbol, { signal, token, ...options } = {}) {
   const params = new URLSearchParams({ symbol });
   Object.entries(options).forEach(([key, value]) => {
     if (value == null) return;
     params.set(key, value);
   });
-  return request(`/api/analytics/insights?${params.toString()}`, { signal });
+  return request(`/api/analytics/insights?${params.toString()}`, { signal, token });
 }
 
 // Both manual refreshes and configuration changes must share the same gate.
@@ -225,8 +225,8 @@ export function postChatMessage({ prompt, provider, model, apiKey, temperature, 
   });
 }
 
-export function getPreferences(token) {
-  return request('/api/user/preferences', { token });
+export function getPreferences(token, { signal } = {}) {
+  return request('/api/user/preferences', { token, signal });
 }
 
 export function updatePreferences(prefs, token) {
