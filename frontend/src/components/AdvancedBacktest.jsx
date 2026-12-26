@@ -32,7 +32,7 @@ const INDICATORS = [
   { label: 'MACD Momentum', value: 'macd' },
   { label: 'Bollinger Bands', value: 'bollinger' },
   { label: 'Stochastic', value: 'stochastic' },
-  { label: 'Ensemble (all signals)', value: 'ensemble' },
+  { label: 'Weighted vote of all six', value: 'ensemble' },
 ];
 
 function formatCurrency(value) {

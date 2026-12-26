@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { addWatchlistSymbol, getWatchlist, removeWatchlistSymbol, scanWatchlist } from '../services/api';
+import { formatSigned } from '../utils/format';
 
 export default function WatchlistTable({ user, accessToken, activeSymbol, onSelectSymbol }) {
   const [rows, setRows] = useState([]);
@@ -161,10 +162,10 @@ export default function WatchlistTable({ user, accessToken, activeSymbol, onSele
             disabled={!canManageWatchlist || scanning || sortedRows.length === 0}
             className="rounded-lg border border-amber-400/50 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {scanning ? 'Scanning…' : 'Scan conviction'}
+            {scanning ? 'Scanning…' : 'Compare scores'}
           </button>
           <span className="pointer-events-none absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
-            Ranks all watchlist symbols by technical conviction score and 5-day up probability.
+            Ranks the watchlist by signal score, with the chance of a rise over the next 5 trading days.
           </span>
         </span>
       </header>
@@ -230,7 +231,7 @@ export default function WatchlistTable({ user, accessToken, activeSymbol, onSele
 
       {scanRows ? (
         <div className="mt-4">
-          <p className="text-xs font-medium text-zinc-500">Conviction scan (ranked)</p>
+          <p className="text-xs font-medium text-zinc-500">By signal score, highest first</p>
           {scanRows.length === 0 ? (
             <p className="mt-2 text-sm text-zinc-500">No scan results — add symbols first.</p>
           ) : (
@@ -248,7 +249,7 @@ export default function WatchlistTable({ user, accessToken, activeSymbol, onSele
                         row.conviction.score > 0 ? 'text-emerald-300' : row.conviction.score < 0 ? 'text-red-300' : 'text-zinc-400'
                       }`}
                     >
-                      {row.conviction.label} ({row.conviction.score >= 0 ? '+' : ''}{row.conviction.score})
+                      {row.conviction.insufficientData ? 'Not enough history' : `${row.conviction.label} (${formatSigned(row.conviction.score)})`}
                     </span>
                     <span className="text-zinc-400">
                       {row.probUp != null ? `${(row.probUp * 100).toFixed(0)}%↑` : '--'}
