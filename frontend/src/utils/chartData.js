@@ -1,0 +1,316 @@
+import {
+  calculateBollingerBands,
+  calculateMACD,
+  calculateRSI,
+  calculateSMA,
+  calculateStochasticOscillator,
+  calculateVWAP,
+} from '../lib/indicators.js';
+import { researchSessionDate } from './researchWorkspace.js';
+
+// Chart times are the two kinds Lightweight Charts accepts: 'YYYY-MM-DD' for daily
+// and longer bars, UTC seconds for intraday bars. One chart never mixes them.
+
+const DAY = 86_400;
+
+export const isIntraday = (interval) => /^\d+[mh]$/.test(interval ?? '');
+
+const price = (value) => {
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return Number.isFinite(number) && number > 0 ? number : null; // no stock trades at 0
+};
+
+const hasPrice = (bar) => bar.close != null;
+
+export function barTime(row, interval) {
+  const milliseconds = Date.parse(row?.date);
+  if (!Number.isFinite(milliseconds)) return null;
+  if (isIntraday(interval)) return Math.floor(milliseconds / 1000);
+  return researchSessionDate(row) ?? new Date(milliseconds).toISOString().slice(0, 10);
+}
+
+/** One bar for each time, oldest first. A bar without a full set of prices keeps only its time. */
+export function toBars(history, interval) {
+  const bars = new Map();
+  for (const row of history ?? []) {
+    const time = barTime(row, interval);
+    if (time == null) continue;
+    const [open, high, low, close] = [row.open, row.high, row.low, row.close].map(price);
+    if ([open, high, low, close].includes(null)) {
+      if (!bars.has(time)) bars.set(time, { time });
+      continue;
+    }
+    const volume = row.volume === 0 ? 0 : price(row.volume);
+    bars.set(time, { time, open, high, low, close, volume });
+  }
+  return [...bars.values()].sort((a, b) => (a.time < b.time ? -1 : 1));
+}
+
+// ---------------------------------------------------------------------------
+// Lines
+// ---------------------------------------------------------------------------
+
+const PANE_HEIGHTS = { price: 340, volume: 90, rsi: 110, macd: 110, stochastic: 110 };
+const TIME_AXIS_HEIGHT = 30;
+
+/** Panes from top to bottom, with their heights in pixels. */
+export function chartPanes(indicators) {
+  return ['price', 'volume', ...['rsi', 'macd', 'stochastic'].filter((id) => indicators.includes(id))]
+    .map((id) => ({ id, height: PANE_HEIGHTS[id] }));
+}
+
+export function chartHeight(indicators) {
+  return chartPanes(indicators).reduce((sum, pane) => sum + pane.height, TIME_AXIS_HEIGHT);
+}
+
+const INDICATOR_LINES = {
+  sma: (bars) => [{ id: 'sma', label: 'SMA 20', pane: 'price', color: '#22d3ee', values: calculateSMA(bars, 20) }],
+  bollinger: (bars) => {
+    const { upper, lower } = calculateBollingerBands(bars, 20, 2);
+    const style = { pane: 'price', color: '#8b5cf6', dash: 'dashed', width: 1 };
+    return [
+      { id: 'bollingerUpper', label: 'Bollinger upper', ...style, values: upper },
+      { id: 'bollingerLower', label: 'Bollinger lower', ...style, values: lower },
+    ];
+  },
+  vwap: (bars) => [{ id: 'vwap', label: 'VWAP', pane: 'price', color: '#db2777', values: calculateVWAP(bars) }],
+  rsi: (bars) => [{ id: 'rsi', label: 'RSI 14', pane: 'rsi', color: '#f97316', values: calculateRSI(bars) }],
+  macd: (bars) => {
+    const { macd, signal } = calculateMACD(bars);
+    return [
+      { id: 'macd', label: 'MACD', pane: 'macd', color: '#22d3ee', values: macd },
+      { id: 'macdSignal', label: 'MACD signal', pane: 'macd', color: '#fbbf24', dash: 'dashed', values: signal },
+    ];
+  },
+  stochastic: (bars) => {
+    const { percentK, percentD } = calculateStochasticOscillator(bars);
+    return [
+      { id: 'stochasticK', label: 'Stochastic %K', pane: 'stochastic', color: '#22d3ee', values: percentK },
+      { id: 'stochasticD', label: 'Stochastic %D', pane: 'stochastic', color: '#fbbf24', dash: 'dashed', values: percentD },
+    ];
+  },
+};
+
+/** Lines for the chosen indicators, worked out from the bars that have a price. */
+export function indicatorSeries(bars, indicators) {
+  const priced = bars.filter(hasPrice);
+  return indicators.flatMap((id) => INDICATOR_LINES[id]?.(priced) ?? []).map(({ values, ...line }) => ({
+    ...line,
+    points: priced
+      .map((bar, index) => ({ time: bar.time, value: values[index] }))
+      .filter((point) => Number.isFinite(point.value)),
+  }));
+}
+
+/**
+ * Daily forecast points as a line that leaves from the last close. `lower` and
+ * `upper` are the 80% range. Empty on intraday charts, which have no daily bars.
+ */
+export function forecastLine(points, { history, bars, interval }) {
+  const last = bars.findLast(hasPrice);
+  if (!last || !points?.length || isIntraday(interval)) return [];
+  const line = [{ time: last.time, value: last.close, lower: last.close, upper: last.close }];
+  for (const point of points) {
+    // The provider's date rules (time zone, date only) are those of the bars.
+    const time = barTime({ ...history.at(-1), date: point.date }, interval);
+    if (time == null || time <= line.at(-1).time || !Number.isFinite(point.value)) continue;
+    line.push({ time, value: point.value, lower: point.lower ?? null, upper: point.upper ?? null });
+  }
+  return line.length > 1 ? line : [];
+}
+
+/** The second symbol on the times of the first; no value where it has no bar. */
+export function alignCompare(history, bars, interval) {
+  const closes = new Map(toBars(history, interval).filter(hasPrice).map((bar) => [bar.time, bar.close]));
+  return bars.map(({ time }) => (closes.has(time) ? { time, value: closes.get(time) } : { time }));
+}
+
+/** Change between the first and last value in view. `from` and `to` are positions, both included. */
+export function viewChange(points, from, to) {
+  const inView = points.slice(Math.max(from, 0), to + 1).filter((point) => point.value != null);
+  if (!inView.length) return null;
+  const [first, last] = [inView[0], inView.at(-1)];
+  return { from: first.time, to: last.time, first: first.value, last: last.value, percent: (last.value / first.value - 1) * 100 };
+}
+
+// ---------------------------------------------------------------------------
+// Positions on the time axis. The axis counts bars, not days: position 0 is the
+// first bar, and positions outside the data are allowed.
+// ---------------------------------------------------------------------------
+
+/** Every time on the axis, in order. Its index is the position on the axis. */
+export function chartTimes(...lines) {
+  return [...new Set(lines.flat().map((point) => point.time))].sort((a, b) => (a < b ? -1 : 1));
+}
+
+const seconds = (time) => (typeof time === 'string' ? Date.parse(time) / 1000 : time);
+
+const averageStep = (times) => (times.length > 1
+  ? (seconds(times.at(-1)) - seconds(times[0])) / (times.length - 1) : DAY);
+
+export function timeToLogical(time, times) {
+  if (!times.length) return null;
+  const last = times.length - 1;
+  const start = seconds(times[0]);
+  const end = seconds(times[last]);
+  const wholeDay = typeof time === 'string' && typeof times[0] === 'number';
+  let target = seconds(time);
+  if (typeof time === 'number' && typeof times[0] === 'string') target -= target % DAY;
+  // A day on an intraday chart starts at its first bar, not at midnight.
+  if (wholeDay && target < start && target + DAY > start) target = start;
+  if (target < start) return (target - start) / averageStep(times);
+  if (target > end) return last + (target - end) / averageStep(times);
+  const next = times.findIndex((item) => seconds(item) >= target);
+  return seconds(times[next]) === target || wholeDay ? next : next - 1; // otherwise the bar that contains it
+}
+
+export function logicalToTime(logical, times) {
+  if (!times.length) return null;
+  const index = Math.round(logical);
+  if (index >= 0 && index < times.length) return times[index];
+  const edge = index < 0 ? 0 : times.length - 1;
+  const moment = Math.round(seconds(times[edge]) + (index - edge) * averageStep(times));
+  return typeof times[0] === 'string'
+    ? new Date(Math.round(moment / DAY) * DAY * 1000).toISOString().slice(0, 10) : moment;
+}
+
+/** The view after a key press, or null when the key does nothing. */
+export function moveView(view, key) {
+  if (!view) return null;
+  const width = view.to - view.from;
+  const change = (from, to) => ({ from: view.from + from * width, to: view.to + to * width });
+  switch (key) {
+    case 'ArrowLeft': return change(-0.1, -0.1);
+    case 'ArrowRight': return change(0.1, 0.1);
+    case '+': case '=': return width > 5 ? change(0.1, -0.1) : null;
+    case '-': case '_': return change(-0.125, 0.125);
+    default: return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Markers
+// ---------------------------------------------------------------------------
+
+/**
+ * Headlines on each bar: the last one that started by the time of publication.
+ * Weekend news counts for the last session. An intraday chart takes only
+ * headlines from the day of the bar.
+ */
+export function headlineCounts(news, bars, timeZone) {
+  const priced = bars.filter(hasPrice);
+  const intraday = typeof priced[0]?.time === 'number';
+  const dayOf = (date) => barTime({ date, exchangeTimezone: timeZone }, '1d');
+  const counts = new Map();
+  for (const { publishedAt } of news ?? []) {
+    const published = intraday ? barTime({ date: publishedAt }, '1m') : dayOf(publishedAt);
+    const bar = published == null ? null : priced.findLast((item) => item.time <= published);
+    if (!bar || (intraday && dayOf(new Date(bar.time * 1000).toISOString()) !== dayOf(publishedAt))) continue;
+    counts.set(bar.time, (counts.get(bar.time) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** `signals` are `{ time, signal }`, where signal is 'hold' or starts with 'buy' or 'sell'. */
+export function buildMarkers({ signals, news, bars, timeZone }) {
+  if (!bars.length) return [];
+  const trades = (signals ?? []).filter((entry) => entry.time != null).flatMap(({ time, signal }) => {
+    if (signal?.startsWith('buy')) return { time, position: 'belowBar', shape: 'arrowUp', color: '#10b981' };
+    if (signal?.startsWith('sell')) return { time, position: 'aboveBar', shape: 'arrowDown', color: '#ef4444' };
+    return [];
+  });
+  const headlines = [...headlineCounts(news, bars, timeZone).keys()]
+    .map((time) => ({ time, position: 'aboveBar', shape: 'circle', color: '#d4d4d8', size: 0.7 }));
+  return [...trades, ...headlines].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+}
+
+// ---------------------------------------------------------------------------
+// Words and numbers
+// ---------------------------------------------------------------------------
+
+const decimalsFor = (value) => (value >= 1 ? 2 : value >= 0.01 ? 4 : 8);
+
+/** Decimals the price axis needs. */
+export function pricePrecision(bars) {
+  const closes = bars.filter(hasPrice).map((bar) => bar.close);
+  return closes.length ? decimalsFor(Math.min(...closes)) : 2;
+}
+
+export function formatPrice(value) {
+  if (value == null || !Number.isFinite(value)) return '--';
+  const decimals = value === 0 ? 2 : decimalsFor(Math.abs(value));
+  return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+export function formatChange(percent) {
+  if (percent == null || !Number.isFinite(percent)) return '--';
+  const size = Math.abs(percent).toFixed(2);
+  return `${size === '0.00' ? '' : percent > 0 ? '+' : '−'}${size}%`;
+}
+
+const intradayFormat = (timeZone, options) => {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: timeZone ?? 'UTC', ...options });
+  } catch {
+    return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...options });
+  }
+};
+
+export function formatBarTime(time, { interval, timeZone } = {}) {
+  if (time == null) return '--';
+  if (typeof time === 'string') {
+    const day = interval === '1mo' ? undefined : 'numeric';
+    return new Date(time).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day });
+  }
+  return intradayFormat(timeZone, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
+  }).format(time * 1000);
+}
+
+/** Time-axis label on intraday charts. The chart itself only knows UTC. */
+export function formatIntradayTick(time, timeZone, showsClock) {
+  return intradayFormat(timeZone, showsClock
+    ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : { month: 'short', day: 'numeric' }).format(time * 1000);
+}
+
+/** What the legend says about one bar; the latest priced bar when `time` is null. */
+export function barSummary(bars, time) {
+  const at = time == null ? bars.findLastIndex(hasPrice) : bars.findIndex((bar) => bar.time === time);
+  const bar = bars[at] ?? (time == null ? null : { time });
+  if (!bar) return null;
+  const previous = hasPrice(bar) ? bars.slice(0, at).findLast(hasPrice) : null;
+  return { ...bar, changePercent: previous ? (bar.close / previous.close - 1) * 100 : null };
+}
+
+// No name for '1mo': over the longest range the provider sends quarters instead.
+const BAR_NAMES = { '5m': '5-minute ', '15m': '15-minute ', '1d': 'daily ', '1wk': 'weekly ' };
+
+/** The visible range in words. `from` and `to` are positions on the time axis. */
+export function describeView({ symbol, interval, timeZone, bars, from, to, forecast = [], compare = null }) {
+  const inView = bars.slice(Math.max(from, 0), Math.max(to + 1, 0)).filter(hasPrice);
+  if (!inView.length) return `${symbol}: no prices in view.`;
+  const date = (time) => formatBarTime(time, { interval, timeZone });
+  const [first, last] = [inView[0], inView.at(-1)];
+  const high = inView.reduce((best, bar) => (bar.high > best.high ? bar : best));
+  const low = inView.reduce((best, bar) => (bar.low < best.low ? bar : best));
+  const count = `${inView.length} ${BAR_NAMES[interval] ?? ''}${inView.length === 1 ? 'bar' : 'bars'}`;
+  const sentences = inView.length === 1 ? [
+    `${symbol}, ${date(first.time)}, ${count}.`,
+    `Close ${formatPrice(first.close)}, high ${formatPrice(first.high)}, low ${formatPrice(first.low)}.`,
+  ] : [
+    `${symbol}, ${date(first.time)} to ${date(last.time)}, ${count}.`,
+    `The close went from ${formatPrice(first.close)} to ${formatPrice(last.close)} (${formatChange((last.close / first.close - 1) * 100)}).`,
+    `High ${formatPrice(high.high)} on ${date(high.time)}, low ${formatPrice(low.low)} on ${date(low.time)}.`,
+  ];
+  const change = compare && viewChange(compare.points, from, to);
+  if (change) {
+    const late = change.from > first.time ? ` since its first bar here, ${date(change.from)}` : '';
+    sentences.push(`${compare.symbol} changed by ${formatChange(change.percent)}${late}.`);
+  }
+  const end = to >= bars.length ? forecast.at(-1) : null;
+  if (end) {
+    const band = end.lower != null && end.upper != null ? `, 80% range ${formatPrice(end.lower)} to ${formatPrice(end.upper)}` : '';
+    sentences.push(`Forecast for ${date(end.time)}: ${formatPrice(end.value)}${band}.`);
+  }
+  return sentences.join(' ');
+}

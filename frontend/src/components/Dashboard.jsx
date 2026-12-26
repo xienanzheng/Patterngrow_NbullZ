@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useUserPreferences } from '../hooks/useUserPreferences';
 import { ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import WatchlistTable from './WatchlistTable';
-import StockChart from './StockChart';
+import PriceChart from './PriceChart';
 import AdvancedBacktest from './AdvancedBacktest';
 import AlertsPanel from './AlertsPanel';
 import MiniAssistant from './MiniAssistant';
@@ -14,7 +14,7 @@ import FundamentalsCard from './FundamentalsCard';
 import MarketResearchPanel from './MarketResearchPanel';
 import RatingAuditPanel from './RatingAuditPanel';
 import MetadataExplorer from './MetadataExplorer';
-import { createLatestRequestGate, getAccountability, getInsights, getNews } from '../services/api';
+import { createLatestRequestGate, getAccountability, getHistory, getInsights, getNews } from '../services/api';
 import AlgoExplainer from './AlgoExplainer';
 import {
   buildDashboardUrl,
@@ -36,6 +36,7 @@ import {
   selectInsightsView,
   shouldSavePreferences,
 } from '../utils/dashboardState';
+import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
 
 const formatCurrency = (value, currency = 'USD') => {
   if (value == null) return 'N/A';
@@ -96,16 +97,6 @@ function PendingCard({ title, className = '' }) {
   );
 }
 
-function snapPrice(price) {
-  if (price == null || !Number.isFinite(price)) return price;
-  const abs = Math.abs(price);
-  if (abs >= 1000) return Math.round(price / 5) * 5;
-  if (abs >= 100)  return Math.round(price);
-  if (abs >= 10)   return Math.round(price * 4) / 4;       // nearest 0.25
-  if (abs >= 1)    return Math.round(price * 20) / 20;     // nearest 0.05
-  return Math.round(price * 100) / 100;                    // nearest 0.01
-}
-
 const SIGNAL_STRENGTH = {
   buy_strong: 3,
   buy_medium: 2,
@@ -125,11 +116,22 @@ function signalColor(value) {
   return '#fca5a5'; // red-300 — weak sell
 }
 
-// Same heights as StockChart, so the page below does not jump: price and volume
-// panels, then one panel for each oscillator, with 24px between them.
-function chartHeight(indicators) {
-  const oscillators = ['rsi', 'macd', 'stochastic'].filter((id) => indicators.includes(id)).length;
-  return 360 + 24 + 224 + oscillators * (24 + 192);
+const TOOL_FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400';
+
+// Chart toolbar button that stays pressed. The tick means "on" without relying on colour.
+function ToggleButton({ pressed, children, ...props }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      className={`min-h-10 rounded-md px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8 ${TOOL_FOCUS} ${
+        pressed ? 'bg-amber-400 text-zinc-900' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+      }`}
+      {...props}
+    >
+      {pressed ? <span aria-hidden="true">✓ </span> : null}{children}
+    </button>
+  );
 }
 
 export default function Dashboard({ user, session, onSignOut }) {
@@ -190,12 +192,23 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [symbolInput, setSymbolInput] = useState(symbol);
   const [tickerError, setTickerError] = useState(false);
   const [showForecast, setShowForecast] = useState(true);
-  const [drawingMode, setDrawingMode] = useState(false);
-  const [drawingTool, setDrawingTool] = useState('trend-line'); // 'trend-line' | 'horizontal' | 'extended-line'
-  const [drawnLines, setDrawnLines] = useState([]);
-  const [pendingPoint, setPendingPoint] = useState(null);
-  const [hoverPoint, setHoverPoint] = useState(null);
-  const [draggingHandle, setDraggingHandle] = useState(null); // { lineId: string, endpoint: 'start'|'end' } | null
+  const [showSignals, setShowSignals] = useState(false);
+  const [showHeadlines, setShowHeadlines] = useState(true);
+  const [chartType, setChartType] = useState('candles');
+  const [drawingTool, setDrawingTool] = useState(null); // a value from DRAWING_TOOLS, or null
+  const [drawings, setDrawings] = useState(() => ({ symbol, lines: loadDrawings(symbol) }));
+  if (drawings.symbol !== symbol) {
+    setDrawings({ symbol, lines: loadDrawings(symbol) });
+    setDrawingTool(null);
+  }
+  const changeDrawings = (lines) => {
+    saveDrawings(symbol, lines);
+    setDrawings({ symbol, lines });
+    if (lines.length >= MAX_DRAWINGS) setDrawingTool(null);
+  };
+  const [compareInput, setCompareInput] = useState('');
+  const [compareSymbol, setCompareSymbol] = useState(null);
+  const [compareAnswer, setCompareAnswer] = useState(null); // { key, history } or { key, error }
   const [draftWeights, setDraftWeights] = useState(DEFAULT_WEIGHTS);
   const [appliedWeights, setAppliedWeights] = useState(DEFAULT_WEIGHTS);
   const [newsItems, setNewsItems] = useState([]);
@@ -358,141 +371,44 @@ export default function Dashboard({ user, session, onSignOut }) {
     };
   }, [ready, symbol]);
 
-  const chartData = useMemo(() => {
-    const history = payload?.history ?? [];
-    const base = history.map((row) => ({
-      ...row,
-      isForecast: false,
-      forecast: null,
-    }));
-
-    // The forecast is daily whatever bars the chart shows. Answers without
-    // `modelBasis` predate that and already follow the chart.
-    const fitToChart = (points) => (payload?.modelBasis?.interval === '1d'
-      ? forecastForInterval(points, payload.interval)
-      : points ?? []);
-    const cloud = payload?.forecastCloud
-      ? Object.fromEntries(['p5', 'p25', 'p75', 'p95'].map((band) => [band, fitToChart(payload.forecastCloud[band])]))
-      : null;
-    const lastClose = history.at(-1)?.close ?? null;
-    fitToChart(payload?.forecast).forEach((point, index) => {
-      base.push({
-        date: point.date,
-        close: index === 0 && lastClose != null ? lastClose : null,
-        high: null, low: null, open: null, volume: null,
-        forecast: point.value,
-        forecastLower68: point.lower68 ?? null,
-        forecastUpper68: point.upper68 ?? null,
-        forecastLower95: point.lower95 ?? null,
-        forecastUpper95: point.upper95 ?? null,
-        // Recharts stacked-area trick: bandHeight = upper - lower
-        forecastBand68Height: point.upper68 != null && point.lower68 != null
-          ? point.upper68 - point.lower68 : null,
-        forecastBand95Height: point.upper95 != null && point.lower95 != null
-          ? point.upper95 - point.lower95 : null,
-        // MC cloud fields (null when not using montecarlo model)
-        mcP5: cloud?.p5[index] ?? null,
-        mcP25: cloud?.p25[index] ?? null,
-        mcP75: cloud?.p75[index] ?? null,
-        mcP95: cloud?.p95[index] ?? null,
-        mcBandOuterHeight: cloud ? (cloud.p95[index] ?? 0) - (cloud.p5[index] ?? 0) : null,
-        mcBandInnerHeight: cloud ? (cloud.p75[index] ?? 0) - (cloud.p25[index] ?? 0) : null,
-        // 80% band fields from statistical models (drift/ar)
-        forecastLower: point.lower ?? null,
-        forecastUpper: point.upper ?? null,
-        forecastBand: point.lower != null && point.upper != null ? [point.lower, point.upper] : null,
-        isForecast: true,
-      });
-    });
-
-    return base;
-  }, [payload]);
-
-  const handleDrawingClick = useCallback(
-    (date, price) => {
-      if (!drawingMode) return;
-      const snappedPrice = snapPrice(price);
-
-      if (drawingTool === 'horizontal') {
-        setDrawnLines((prev) => [
-          ...prev,
-          { id: Date.now().toString(), type: 'horizontal', x1: null, y1: snappedPrice, x2: null, y2: snappedPrice },
-        ]);
-        return;
-      }
-
-      const point = { x: date, y: snappedPrice };
-      if (!pendingPoint) {
-        setPendingPoint(point);
-      } else {
-        setDrawnLines((prev) => [
-          ...prev,
-          {
-            id: Date.now().toString(),
-            type: drawingTool,
-            x1: pendingPoint.x, y1: pendingPoint.y,
-            x2: point.x, y2: point.y,
-          },
-        ]);
-        setPendingPoint(null);
-        setHoverPoint(null);
-      }
-    },
-    [drawingMode, drawingTool, pendingPoint],
+  // The forecast is daily. Answers without `modelBasis` made it from the bars on the
+  // chart, so it is only daily when those are.
+  const forecastPoints = useMemo(
+    () => (payload?.modelBasis || payload?.interval === '1d'
+      ? forecastForInterval(payload.forecast, payload.interval) : NO_ROWS),
+    [payload],
   );
 
-  const handleDrawingMove = useCallback(
-    (date, price) => {
-      if (draggingHandle) {
-        if (!date || price == null) return;
-        const newPrice = snapPrice(price);
-        setDrawnLines((prev) => prev.map((l) => {
-          if (l.id !== draggingHandle.lineId) return l;
-          if (l.type === 'horizontal') return { ...l, y1: newPrice, y2: newPrice };
-          if (draggingHandle.endpoint === 'start') return { ...l, x1: date, y1: newPrice };
-          return { ...l, x2: date, y2: newPrice };
-        }));
-        return;
-      }
-      if (!drawingMode || drawingTool === 'horizontal') {
-        if (hoverPoint) setHoverPoint(null);
-        return;
-      }
-      if (!pendingPoint || !date || price == null) {
-        if (hoverPoint) setHoverPoint(null);
-        return;
-      }
-      setHoverPoint({ x: date, y: snapPrice(price) });
-    },
-    [draggingHandle, drawingMode, drawingTool, pendingPoint, hoverPoint],
+  // The compared prices are filed under the symbol and period they belong to, so
+  // the chart never lines them up with bars of another period.
+  const compareKey = (period, interval) => `${compareSymbol} ${period} ${interval}`;
+  const compareWanted = compareSymbol && compareSymbol !== symbol ? compareKey(range, chartInterval) : null;
+  useEffect(() => {
+    if (!ready || !compareWanted) return undefined;
+    let cancelled = false;
+    getHistory(compareSymbol, { range, interval: chartInterval })
+      .then((answer) => { if (!cancelled) setCompareAnswer({ key: compareWanted, history: answer?.history ?? [] }); })
+      .catch((error) => { if (!cancelled) setCompareAnswer({ key: compareWanted, error: error.message }); });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, compareWanted, compareSymbol, range, chartInterval]);
+  const compareReady = compareWanted && payload && compareAnswer?.history
+    && compareAnswer.key === compareKey(payload.range, payload.interval);
+  const compare = useMemo(
+    () => (compareReady ? { symbol: compareSymbol, history: compareAnswer.history } : null),
+    [compareReady, compareSymbol, compareAnswer],
   );
+  const compareMessage = !compareSymbol ? ''
+    : compareSymbol === symbol ? `${symbol} is already on the chart.`
+      : compareAnswer?.key !== compareWanted ? `Loading ${compareSymbol}…`
+        : compareAnswer.error ?? '';
 
-  const handleLineDelete = useCallback((id) => {
-    setDrawnLines((prev) => prev.filter((l) => l.id !== id));
-  }, []);
-
-  const handleChartMouseUp = useCallback(() => {
-    if (draggingHandle) setDraggingHandle(null);
-  }, [draggingHandle]);
-
-  useEffect(() => {
-    if (!draggingHandle) return;
-    window.addEventListener('mouseup', handleChartMouseUp);
-    return () => { window.removeEventListener('mouseup', handleChartMouseUp); };
-  }, [draggingHandle, handleChartMouseUp]);
-
-  const handleDragStart = useCallback((lineId, endpoint) => {
-    setDraggingHandle({ lineId, endpoint });
-    setPendingPoint(null); // cancel any in-progress drawing
-  }, []);
-
-  useEffect(() => {
-    setDrawnLines([]);
-    setPendingPoint(null);
-    setHoverPoint(null);
-    setDrawingMode(false);
-    setDrawingTool('trend-line');
-  }, [symbol]);
+  const submitCompare = (event) => {
+    event.preventDefault();
+    const ticker = normalizeTicker(compareInput);
+    if (ticker) setCompareSymbol(ticker);
+  };
 
   const simulationChart = useMemo(
     () =>
@@ -870,140 +786,114 @@ export default function Dashboard({ user, session, onSignOut }) {
                     {{ yahoo: 'Yahoo Finance', twelvedata: 'Twelve Data', google: 'Google Finance', synthetic: 'Synthetic sample', unavailable: 'Data unavailable', loading: 'Loading' }[payload?.dataSource ?? (waiting ? 'loading' : 'unavailable')] ?? 'Unknown source'} · Feed delay unverified
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex flex-wrap gap-1">
-                    {CHART_PERIODS.map((p) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        onClick={() => goTo({ range: p.range })}
-                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-                          range === p.range
-                            ? 'bg-amber-400 text-zinc-900'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowForecast((v) => !v)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-                      showForecast
-                        ? 'bg-amber-400 text-zinc-900'
-                        : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                    }`}
-                  >
-                    Forecast
-                  </button>
-                  <span role="status" className="text-xs text-amber-300">
-                    {insightsLoading ? (dimmed ? 'Updating…' : 'Loading…') : ''}
-                  </span>
+                <span role="status" className="text-xs text-amber-300">
+                  {insightsLoading ? (dimmed ? 'Updating…' : 'Loading…') : ''}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div role="group" aria-label="Period" className="flex flex-wrap gap-1">
+                  {CHART_PERIODS.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      aria-pressed={range === p.range}
+                      onClick={() => goTo({ range: p.range })}
+                      className={`min-h-10 min-w-10 rounded-md px-2.5 text-xs font-semibold transition sm:min-h-8 ${TOOL_FOCUS} ${
+                        range === p.range
+                          ? 'bg-amber-400 text-zinc-900'
+                          : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div role="group" aria-label="Chart type" className="flex gap-1">
+                  <ToggleButton pressed={chartType === 'candles'} onClick={() => setChartType('candles')}>Candles</ToggleButton>
+                  <ToggleButton pressed={chartType === 'line'} onClick={() => setChartType('line')}>Line</ToggleButton>
+                </div>
+                <div role="group" aria-label="Show on the chart" className="flex flex-wrap gap-1">
+                  <ToggleButton pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>Forecast</ToggleButton>
+                  <ToggleButton pressed={showSignals} onClick={() => setShowSignals((v) => !v)}>Signals</ToggleButton>
+                  <ToggleButton pressed={showHeadlines} onClick={() => setShowHeadlines((v) => !v)}>Headlines</ToggleButton>
                 </div>
               </div>
 
-              {/* Drawing toolbar */}
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Tool type selector — only visible in draw mode */}
-                {drawingMode ? (
-                  <div className="flex items-center rounded-md border border-zinc-700 overflow-hidden">
-                    {[
-                      { key: 'trend-line',    label: 'Trend' },
-                      { key: 'horizontal',    label: 'H-Line' },
-                      { key: 'extended-line', label: 'Extended' },
-                    ].map(({ key, label }) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setDrawingTool(key)}
-                        className={`px-2.5 py-1 text-xs font-semibold transition ${
-                          drawingTool === key
-                            ? 'bg-amber-400 text-zinc-900'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-
-                {/* Draw / Stop button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawingMode((v) => !v);
-                    setPendingPoint(null);
-                    setHoverPoint(null);
-                  }}
-                  className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-                    drawingMode
-                      ? 'bg-amber-400 text-zinc-900'
-                      : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                  }`}
-                >
-                  {drawingMode ? '✓ Done' : '✏ Draw'}
-                </button>
-
-                {drawnLines.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div role="group" aria-label="Draw a line" className="flex flex-wrap items-center gap-1">
+                  <span className="mr-1 text-xs text-zinc-400">Draw</span>
+                  {DRAWING_TOOLS.map(({ value, label }) => (
+                    <ToggleButton
+                      key={value}
+                      pressed={drawingTool === value}
+                      disabled={!stockData.length || drawings.lines.length >= MAX_DRAWINGS}
+                      onClick={() => setDrawingTool((current) => (current === value ? null : value))}
+                    >
+                      {label}
+                    </ToggleButton>
+                  ))}
+                </div>
+                <form onSubmit={submitCompare} className="flex flex-wrap items-center gap-1">
+                  <label htmlFor="chart-compare" className="mr-1 text-xs text-zinc-400">Compare with</label>
+                  <input
+                    id="chart-compare"
+                    value={compareInput}
+                    onChange={(event) => setCompareInput(event.target.value.toUpperCase())}
+                    placeholder="e.g. SPY"
+                    autoComplete="off"
+                    className={`min-h-10 w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-100 sm:min-h-8 ${TOOL_FOCUS}`}
+                  />
                   <button
-                    type="button"
-                    onClick={() => { setDrawnLines([]); setPendingPoint(null); setHoverPoint(null); }}
-                    className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:bg-zinc-700"
+                    type="submit"
+                    disabled={!normalizeTicker(compareInput)}
+                    className={`min-h-10 rounded-md bg-zinc-800 px-3 text-xs font-semibold text-zinc-300 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8 ${TOOL_FOCUS}`}
                   >
-                    Clear ({drawnLines.length})
+                    Compare
                   </button>
-                ) : null}
-
-                {(drawingMode || drawnLines.length > 0) && !showForecast ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowForecast(true)}
-                    className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:bg-amber-400 hover:text-zinc-900 transition"
-                  >
-                    Overlay Prediction
-                  </button>
-                ) : null}
-
-                {pendingPoint ? (
-                  <span className="text-xs text-zinc-500">Click to set endpoint</span>
-                ) : drawingMode && drawingTool === 'horizontal' ? (
-                  <span className="text-xs text-zinc-500">Click anywhere to place a horizontal line</span>
-                ) : drawingMode ? (
-                  <span className="text-xs text-zinc-500">Click to start drawing</span>
-                ) : null}
+                  {compareSymbol ? (
+                    <button
+                      type="button"
+                      onClick={() => { setCompareSymbol(null); setCompareInput(''); }}
+                      className={`min-h-10 rounded-md bg-zinc-800 px-3 text-xs font-semibold text-zinc-300 transition hover:bg-zinc-700 sm:min-h-8 ${TOOL_FOCUS}`}
+                    >
+                      Remove {compareSymbol}
+                    </button>
+                  ) : null}
+                </form>
               </div>
+              <p role="status" className="min-h-4 text-xs text-zinc-400">
+                {[
+                  drawings.lines.length >= MAX_DRAWINGS ? `This chart has ${MAX_DRAWINGS} lines, the most it can hold. Delete one to draw another.`
+                    : drawingTool === 'horizontal' ? 'Click the chart to place the line.'
+                      : drawingTool ? 'Click the chart twice, once for each end of the line.' : '',
+                  compareMessage,
+                ].filter(Boolean).join(' ')}
+              </p>
             </div>
-            {chartData.length > 0 ? (
-              <div className={dimClass}>
-                <StockChart
-                  data={chartData}
+            {stockData.length > 0 || insightsLoading ? (
+              <div className="relative">
+                <PriceChart
+                  symbol={symbol}
+                  history={stockData}
                   interval={shownInterval}
-                  selectedIndicators={selectedIndicators}
-                  hasForecastCloud={Boolean(payload?.forecastCloud)}
-                  showForecast={showForecast}
-                  drawingMode={drawingMode}
-                  drawnLines={drawnLines}
-                  pendingPoint={pendingPoint}
-                  hoverPoint={hoverPoint}
-                  onDrawingClick={handleDrawingClick}
-                  onDrawingMove={handleDrawingMove}
-                  onLineDelete={handleLineDelete}
-                  onDragStart={handleDragStart}
-                  isDragging={draggingHandle != null}
+                  indicators={selectedIndicators}
+                  forecast={showForecast ? forecastPoints : NO_ROWS}
+                  signals={showSignals ? payload?.signals : NO_ROWS}
+                  news={showHeadlines ? newsItems : NO_ROWS}
+                  compare={compare}
+                  chartType={chartType}
+                  drawings={drawings.lines}
+                  onDrawingsChange={changeDrawings}
+                  tool={drawingTool}
+                  dimmed={dimmed}
                 />
-                {showForecast && predictionSeries.length > 0 && !chartData.some((row) => row.isForecast) ? (
-                  <p className="mt-2 text-xs text-zinc-500">The forecast is daily, so it is not drawn on intraday charts.</p>
+                {stockData.length === 0 ? (
+                  <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-zinc-400">Loading price data…</p>
                 ) : null}
-              </div>
-            ) : insightsLoading ? (
-              <div
-                className="flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/40"
-                style={{ height: chartHeight(selectedIndicators) }}
-              >
-                <p className="text-sm text-zinc-500">Loading price data…</p>
+                {showForecast && predictionSeries.length > 0 && forecastPoints.length === 0 ? (
+                  <p className="mt-2 text-xs text-zinc-400">The forecast is made from daily prices, so it is not drawn on this chart.</p>
+                ) : null}
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-zinc-700 bg-zinc-950/40 p-6 text-sm text-zinc-500">
