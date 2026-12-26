@@ -42,6 +42,7 @@ MAX_MISSING = 0.05
 QUOTE_DELAY = timedelta(minutes=20)  # some exchanges reach Yahoo 15 minutes late
 NEWS_WINDOW = timedelta(days=7)
 MIN_HEADLINES = 3
+FETCH_SECONDS = 300  # for all prices, and again for all headlines; a healthy run needs about half a second a symbol
 
 TABLE_KEYS = {
     'model_forecasts': 'symbol,as_of,model',
@@ -320,6 +321,22 @@ class Database:
 
 # The job
 
+def fetch_all(symbols, url, parse, now):
+    """({symbol: parsed answer}, {symbol: what went wrong}). A slow host cannot use up the workflow's 30 minutes."""
+    found, failed = {}, {}
+    deadline = time.monotonic() + FETCH_SECONDS
+    for symbol in symbols:
+        if time.monotonic() >= deadline:
+            failed[symbol] = 'not tried, out of time'
+            continue
+        try:
+            found[symbol] = parse(request(url.format(quote(symbol, safe=''))), now)
+        except Exception as error:
+            failed[symbol] = explain(error)
+        time.sleep(0.3)
+    return found, failed
+
+
 def run_job(raw_symbols, database, now):
     """Forecast and score every symbol. Returns the exit code. Without a database it is a dry run."""
     groups = group_symbols(raw_symbols)
@@ -328,19 +345,6 @@ def run_job(raw_symbols, database, now):
         return 1
     print(f'{len(groups)} symbols to work on.')
     healthy = True
-    prices, headlines, failed = {}, {}, {'Forecasts': {}, 'News scores': {}}
-
-    for symbol in groups:
-        try:
-            prices[symbol] = parse_chart(request(CHART_URL.format(quote(symbol, safe=''))), now)
-        except Exception as error:
-            failed['Forecasts'][symbol] = failed['News scores'][symbol] = f'prices: {explain(error)}'
-            continue
-        try:
-            headlines[symbol] = parse_headlines(request(NEWS_URL.format(quote(symbol, safe=''))), now)
-        except Exception as error:
-            failed['News scores'][symbol] = f'news: {explain(error)}'
-        time.sleep(0.3)
 
     def save(table, rows):
         nonlocal healthy
@@ -353,7 +357,9 @@ def run_job(raw_symbols, database, now):
             healthy = False
             print(f'{table}: not saved ({explain(error)}). HTTP 404 means the table has not been created; see backend/sql.')
 
-    # Forecasts are saved before the news model loads, so trouble with one does not lose the other.
+    # Forecasts are saved before any headline is fetched, so trouble with the news cannot lose them.
+    prices, problems = fetch_all(groups, CHART_URL, parse_chart, now)
+    failed = {kind: {symbol: f'prices: {reason}' for symbol, reason in problems.items()} for kind in ('Forecasts', 'News scores')}
     ready = [symbol for symbol in prices if len(prices[symbol].closes) >= MIN_CLOSES]
     forecasts = {}
     if ready:
@@ -370,6 +376,8 @@ def run_job(raw_symbols, database, now):
     save('model_forecasts', [model_row for model_row, _ in pairs])
     save('forecast_log', [log_row for _, log_row in pairs])
 
+    headlines, problems = fetch_all(prices, NEWS_URL, parse_headlines, now)
+    failed['News scores'].update({symbol: f'news: {reason}' for symbol, reason in problems.items()})
     news = {}
     try:
         titles = sorted({title for found in headlines.values() for title in found})

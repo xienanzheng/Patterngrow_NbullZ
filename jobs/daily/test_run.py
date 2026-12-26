@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import math
+import re
 import shutil
 import subprocess
 import unittest
@@ -394,6 +395,56 @@ class WholeJob(unittest.TestCase):
         self.assertEqual((code, saved), (0, {}))
         for text in ('AAPL', '150.00', '2026-12-24', '+0.50', 'NOPE'):
             self.assertIn(text, out)
+
+
+class SlowHosts(unittest.TestCase):
+    """The whole job over the real request(), on a clock that moves only while something waits."""
+
+    def go(self, count, stalls):
+        """`stalls(host, nth symbol)` says which requests time out. Returns what happened, as (minute, event)."""
+        clock, events, body = [0.0], [], chart(sessions(date(2026, 12, 24), 200), [150.0] * 200)
+
+        def wait(seconds):
+            clock[0] += seconds
+
+        def answer(message, timeout):
+            host, nth = re.search(r'(chart/|s=)S(\d+)', message.full_url).groups()
+            host = {'chart/': 'prices', 's=': 'news'}[host]
+            events.append((clock[0] / 60, f'{host} asked'))
+            if stalls(host, int(nth)):
+                wait(timeout)
+                raise TimeoutError
+            return io.BytesIO(body if host == 'prices' else feed(('A headline', rfc(EVENING))))
+
+        database, out = FakeDatabase([]), io.StringIO()
+        save = database.save
+        database.save = lambda table, rows: (events.append((clock[0] / 60, f'{table} saved')), save(table, rows))
+        with mock.patch.object(run.OPENER, 'open', answer), mock.patch.object(run.time, 'sleep', wait), \
+                mock.patch.object(run.time, 'monotonic', lambda: clock[0]), \
+                mock.patch.object(run, 'load_timesfm', lambda: drift_model), \
+                mock.patch.object(run, 'load_news_model', lambda: lambda batch: [0.5] * len(batch)), \
+                contextlib.redirect_stdout(out):
+            code = run.run_job([f'S{nth:03}' for nth in range(count)], database, EVENING)
+        return code, database.saved, events, clock[0] / 60, out.getvalue()
+
+    def test_forecasts_are_saved_before_a_dead_news_feed_is_asked(self):
+        code, saved, events, minutes, out = self.go(60, lambda host, nth: host == 'news')
+        order = [event for _, event in events]
+        self.assertEqual((len(saved['model_forecasts']), len(saved['forecast_log'])), (60, 60))
+        self.assertLess(order.index('forecast_log saved'), order.index('news asked'))
+        self.assertLess(minutes, 10)
+        self.assertEqual(code, 1)  # no news score at all is still a failure
+        self.assertIn('not tried', out)
+
+    def test_a_price_host_that_stalls_part_way_keeps_what_arrived(self):
+        code, saved, _, minutes, _ = self.go(200, lambda host, nth: host == 'prices' and nth >= 10)
+        self.assertEqual([len(saved[table]) for table in ('model_forecasts', 'forecast_log', 'news_sentiment')], [10, 10, 10])
+        self.assertLess(minutes, 10)
+        self.assertEqual(code, 1)
+
+    def test_a_short_outage_costs_only_the_symbols_it_hit(self):
+        code, saved, *_ = self.go(60, lambda host, nth: host == 'prices' and nth in (3, 4, 5))
+        self.assertEqual((code, len(saved['model_forecasts'])), (0, 57))
 
 
 class CommandLine(unittest.TestCase):
