@@ -137,6 +137,10 @@ describe('read-only recorded history', () => {
     expect(JSON.stringify(result)).not.toContain('secret-value');
   });
 
+  it('reads a share class under the name it is recorded with', async () => {
+    expect((await createRecordedHistoryReader({ client: fakeClient() })({ symbol: 'brk.b' })).symbol).toBe('BRK-B');
+  });
+
   it.each([{}, { symbol: ['AAPL'] }, { symbol: 'https://example.com' }, { symbol: 'A'.repeat(21) }, { symbol: 'AAPL', limit: 100 }, { symbol: { value: 'AAPL' } }, null])('rejects ambiguous or unsupported input before database reads: %j', async (query) => {
     const client = fakeClient();
     await expect(createRecordedHistoryReader({ client })(query)).rejects.toMatchObject({ code: 'INVALID_RECORDED_HISTORY_QUERY' });

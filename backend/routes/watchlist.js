@@ -15,20 +15,30 @@ router.use(requireAuth);
 const SYMBOL_CAP = 60;
 const REQUESTS_AT_ONCE = 6;
 
-async function watchlistSymbols(userId) {
+/** A user's rows, newest first. Tickers saved before they were normalised (BRK.B) read as BRK-B. */
+async function savedRows(userId) {
   const { data, error } = await supabaseAdmin
     .from('watchlists')
-    .select('symbol')
-    .eq('user_id', userId);
+    .select('id, symbol, inserted_at')
+    .eq('user_id', userId)
+    .order('inserted_at', { ascending: false })
+    .order('id');
   if (error) throw error;
-  return [...new Set((data ?? []).map((row) => row.symbol))].slice(0, SYMBOL_CAP);
+  return (data ?? []).map((row) => ({ ...row, symbol: normalizeSymbol(row.symbol) }));
+}
+
+/** The first tickers of a watchlist, up to the cap, and how many that leaves out. */
+async function watchlistSymbols(userId) {
+  const all = [...new Set((await savedRows(userId)).map((row) => row.symbol))];
+  const symbols = all.slice(0, SYMBOL_CAP);
+  return { symbols, omitted: all.length - symbols.length };
 }
 
 router.get('/quotes', quotesLimiter, async (req, res) => {
   try {
-    const symbols = await watchlistSymbols(req.user.id);
+    const { symbols, omitted } = await watchlistSymbols(req.user.id);
     const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, getWatchlistQuote);
-    res.json({ fetchedAt: new Date().toISOString(), rows });
+    res.json({ fetchedAt: new Date().toISOString(), rows, omitted });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -36,7 +46,7 @@ router.get('/quotes', quotesLimiter, async (req, res) => {
 
 router.get('/scan', scanLimiter, async (req, res) => {
   try {
-    const symbols = await watchlistSymbols(req.user.id);
+    const { symbols, omitted } = await watchlistSymbols(req.user.id);
     const notFound = [];
     const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, async (symbol) => {
       try {
@@ -70,6 +80,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
       scannedAt: new Date().toISOString(),
       notFound,
       skipped: symbols.length - ranked.length - notFound.length,
+      omitted,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -78,14 +89,8 @@ router.get('/scan', scanLimiter, async (req, res) => {
 
 router.get('/', async (req, res) => {
   try {
-    const { data, error } = await supabaseAdmin
-      .from('watchlists')
-      .select('id, symbol, inserted_at')
-      .eq('user_id', req.user.id)
-      .order('inserted_at', { ascending: false });
-
-    if (error) throw error;
-    res.json({ rows: data ?? [] });
+    const rows = await savedRows(req.user.id);
+    res.json({ rows: rows.filter((row, i) => rows.findIndex((other) => other.symbol === row.symbol) === i) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -99,15 +104,7 @@ router.post('/', async (req, res) => {
     }
     const symbol = normalizeSymbol(symbolRaw);
 
-    const { data: existing, error: lookupError } = await supabaseAdmin
-      .from('watchlists')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .eq('symbol', symbol)
-      .maybeSingle();
-
-    if (lookupError) throw lookupError;
-    if (existing) {
+    if ((await savedRows(req.user.id)).some((row) => row.symbol === symbol)) {
       return res.status(409).json({ error: `${symbol} is already on your watchlist.` });
     }
 
@@ -139,13 +136,17 @@ router.delete('/:id', async (req, res) => {
     if (!id) {
       return res.status(400).json({ error: 'Watchlist id required.' });
     }
-    const { error } = await supabaseAdmin
-      .from('watchlists')
-      .delete()
-      .eq('id', id)
-      .eq('user_id', req.user.id);
-
-    if (error) throw error;
+    const rows = await savedRows(req.user.id);
+    const symbol = rows.find((row) => String(row.id) === id)?.symbol;
+    if (symbol) {
+      // The list shows a ticker once, so removing it removes every spelling of it.
+      const { error } = await supabaseAdmin
+        .from('watchlists')
+        .delete()
+        .eq('user_id', req.user.id)
+        .in('id', rows.filter((row) => row.symbol === symbol).map((row) => row.id));
+      if (error) throw error;
+    }
     res.status(204).send();
   } catch (error) {
     res.status(500).json({ error: error.message });

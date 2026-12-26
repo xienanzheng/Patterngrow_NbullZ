@@ -1,3 +1,4 @@
+import { normalizeSymbol } from './marketData.js';
 import { supabaseAdmin } from './supabaseClient.js';
 
 export const RECORDED_HISTORY_LIMIT = 60;
@@ -16,7 +17,7 @@ export function validateRecordedHistoryQuery(query = {}) {
     error.code = 'INVALID_RECORDED_HISTORY_QUERY';
     throw error;
   }
-  return query.symbol.trim().toUpperCase();
+  return normalizeSymbol(query.symbol);
 }
 
 function finiteNumber(value) {

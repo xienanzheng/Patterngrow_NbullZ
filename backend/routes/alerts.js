@@ -261,7 +261,7 @@ const runDailySummary = async (req, res) => {
     const { data: wl, error: wlError } = await supabaseAdmin.from('watchlists').select('symbol');
     if (wlError) throw wlError;
 
-    const symbols = [...new Set((wl ?? []).map((r) => r.symbol.toUpperCase()))].slice(0, SUMMARY_SYMBOL_CAP);
+    const symbols = [...new Set((wl ?? []).map((r) => normalizeSymbol(r.symbol)))].sort().slice(0, SUMMARY_SYMBOL_CAP);
     if (!symbols.length) return res.json({ sent: false, reason: 'watchlist is empty' });
 
     const rows = await Promise.all(

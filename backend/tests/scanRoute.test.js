@@ -20,6 +20,15 @@ const { computeSignals } = await import('../utils/computeSignals.js');
 const { fetchYahooHistory, SymbolNotFoundError } = await import('../utils/marketData.js');
 const { supabaseAdmin } = await import('../utils/supabaseClient.js');
 
+/** The saved rows of a user, in the order the database gives them. */
+const savedRows = (symbols) => {
+  const query = { then: (resolve) => resolve({ data: symbols.map((symbol) => ({ symbol })), error: null }) };
+  query.select = vi.fn(() => query);
+  query.eq = vi.fn(() => query);
+  query.order = vi.fn(() => query);
+  return query;
+};
+
 describe('GET /api/watchlist/scan', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -37,11 +46,7 @@ describe('GET /api/watchlist/scan', () => {
       data: { user: { id: 'user-1' } },
       error: null,
     });
-    vi.spyOn(supabaseAdmin, 'from').mockReturnValue({
-      select: () => ({
-        eq: async () => ({ data: [{ symbol: 'UPUP' }, { symbol: 'DOWN' }], error: null }),
-      }),
-    });
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue(savedRows(['UPUP', 'DOWN']));
     const res = await request(app)
       .get('/api/watchlist/scan')
       .set('Authorization', 'Bearer fake');
@@ -59,11 +64,11 @@ describe('GET /api/watchlist/scan', () => {
   });
 
   // Scans are limited per user, so each test signs in as someone else.
+  let saved;
   const scan = async (userId, symbols) => {
     vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: userId } }, error: null });
-    vi.spyOn(supabaseAdmin, 'from').mockReturnValue({
-      select: () => ({ eq: async () => ({ data: symbols.map((symbol) => ({ symbol })), error: null }) }),
-    });
+    saved = savedRows(symbols);
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue(saved);
     const res = await request(app).get('/api/watchlist/scan').set('Authorization', 'Bearer fake');
     expect(res.status).toBe(200);
     return res.body;
@@ -96,7 +101,10 @@ describe('GET /api/watchlist/scan', () => {
       return bars(40);
     });
     const body = await scan('user-3', Array.from({ length: 65 }, (_, i) => `SYM${i}`));
-    expect(body.rows).toHaveLength(60);
+    // All score the same, so they keep their order: the first 60 of the 65.
+    expect(body.rows.map((row) => row.symbol)).toEqual(Array.from({ length: 60 }, (_, i) => `SYM${i}`));
+    expect(body.omitted).toBe(5);
+    expect(saved.order.mock.calls).toEqual([['inserted_at', { ascending: false }], ['id']]);
     expect(most).toBe(6);
   });
 
@@ -107,6 +115,6 @@ describe('GET /api/watchlist/scan', () => {
   });
 
   it('answers the full shape for an empty watchlist', async () => {
-    expect(await scan('user-5', [])).toMatchObject({ rows: [], notFound: [], skipped: 0 });
+    expect(await scan('user-5', [])).toMatchObject({ rows: [], notFound: [], skipped: 0, omitted: 0 });
   });
 });

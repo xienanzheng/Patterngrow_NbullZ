@@ -197,6 +197,15 @@ describe('scheduled runs', () => {
     expect(priceRequests).toEqual(['AAPL 1y 1d', 'MSFT 1y 1d']);
   });
 
+  it('summarise and record a ticker once, under its normal name', async () => {
+    tables.watchlists = [{ symbol: 'MSFT' }, { symbol: 'BRK.B' }, { symbol: 'BRK-B' }];
+    expect((await run('daily-summary')).body.symbols).toBe(2);
+    expect(priceRequests).toEqual(['BRK-B 1y 1d', 'MSFT 1y 1d']);
+    const recorded = writes.map(({ table, row }) => `${table} ${[row].flat()[0].symbol}`).sort();
+    expect(recorded.filter((entry) => entry.startsWith('decision_log'))).toEqual(['decision_log BRK-B', 'decision_log MSFT']);
+    expect(recorded.join()).not.toContain('BRK.B');
+  });
+
   const priceAlert = { id: 'alert-1', user_id: 'user-1', symbol: 'AAPL', rule_type: 'price_above', threshold: 300, last_state: 'below' };
 
   it.each([
