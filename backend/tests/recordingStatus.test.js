@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected external request'));
   vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async (token) => (token === 'valid-token'
     ? { data: { user: { id: 'user-1' } }, error: null }
-    : { data: { user: null }, error: { name: 'AuthApiError', status: 403, message: 'invalid JWT' } }));
+    : { data: { user: null }, error: { name: 'AuthApiError', status: 403, code: 'bad_jwt', message: 'invalid JWT' } }));
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -82,7 +82,7 @@ describe('insights recording visibility', () => {
   it.each([
     ['cannot be reached', async () => ({ data: { user: null }, error: { name: 'AuthRetryableFetchError', status: 0, message: 'fetch failed' } })],
     ['answers with a server error', async () => ({ data: { user: null }, error: { name: 'AuthApiError', status: 500, message: 'secret detail' } })],
-    ['asks to slow down', async () => ({ data: { user: null }, error: { name: 'AuthApiError', status: 429, message: 'secret detail' } })],
+    ['asks to slow down', async () => ({ data: { user: null }, error: { name: 'AuthApiError', status: 429, code: 'over_request_rate_limit', message: 'secret detail' } })],
     ['answers with something unreadable', async () => ({ data: { user: null }, error: { name: 'AuthUnknownError', message: 'secret detail' } })],
     ['throws', async () => { throw new Error('secret detail'); }],
   ])('still shows the figures, and does not ask to sign in, when the sign-in service %s', async (_label, getUser) => {

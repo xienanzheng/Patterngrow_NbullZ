@@ -21,6 +21,7 @@ import { predictFuturePrices, resolveForecastModel } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 import { limitHistory } from './researchService.js';
+import { within } from './within.js';
 
 // The score, forecasts and direction model always read this history, whatever the chart shows,
 // so a stock has one score on every page, in alerts and in the daily summary.
@@ -240,13 +241,6 @@ async function loadWarmup(symbol, { range, interval, chart, basis }) {
   } catch {
     return []; // the chart stands without them; its indicators start later
   }
-}
-
-/** What `promise` gives, or `otherwise` when that takes longer than `ms`. */
-function within(ms, promise, otherwise) {
-  let timer;
-  const limit = new Promise((resolve) => { timer = setTimeout(resolve, ms, otherwise); });
-  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 export async function computeSignals(symbol, options = {}) {

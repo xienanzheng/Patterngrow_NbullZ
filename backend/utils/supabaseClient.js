@@ -1,4 +1,5 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isAuthSessionMissingError } from '@supabase/supabase-js';
+import { within } from './within.js';
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_KEY;
@@ -18,6 +19,8 @@ export function extractBearerToken(req) {
   return header.slice(7).trim();
 }
 
+const CHECK_TIMEOUT_MS = 5_000;
+
 /** `unavailable` marks a sign-in that could not be checked, as opposed to one that was refused. */
 export async function getUserFromRequest(req) {
   const token = extractBearerToken(req);
@@ -27,11 +30,13 @@ export async function getUserFromRequest(req) {
   if (!supabaseAdmin) {
     return { user: null, error: 'Sign-in is unavailable on this server.', unavailable: true };
   }
-  const { data, error } = await supabaseAdmin.auth.getUser(token).catch((thrown) => ({ error: thrown }));
+  const check = supabaseAdmin.auth.getUser(token).catch((thrown) => ({ error: thrown }));
+  const { data, error } = await within(CHECK_TIMEOUT_MS, check, {});
   if (data?.user && !error) return { user: data.user, token };
-  // A bad or expired token is refused with a 4xx.
-  if (error?.status >= 400 && error.status < 500 && error.status !== 429) {
-    return { user: null, error: error.message };
-  }
+  // The sign-in service refuses a bad or expired token with a 4xx and a code of its own, which the library
+  // turns into its own error for a session that has ended. A 4xx without one is about this server's access.
+  const refused = isAuthSessionMissingError(error)
+    || (error?.code && error.status >= 400 && error.status < 500 && error.status !== 429);
+  if (refused) return { user: null, error: error.message };
   return { user: null, error: 'Your sign-in could not be checked. Please try again shortly.', unavailable: true };
 }
