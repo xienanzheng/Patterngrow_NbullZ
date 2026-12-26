@@ -12,6 +12,20 @@ import {
 
 const getClose = (row) => Number(row.close);
 
+// A blank close is a gap in the feed, not a price of $0 (Number(null) is 0).
+export const hasClose = (row) => Number.isFinite(Number(row?.close)) && Number(row.close) > 0;
+
+// Where a stands against b: 1 above, -1 below, 0 level. The average of an unchanged
+// price can differ from it in the last binary digit; that is level, not a move.
+const side = (a, b, scale) => (Math.abs(a - b) <= scale * 1e-9 ? 0 : Math.sign(a - b));
+
+// Standard crossover: level counts as the near side, so a move away from level is a cross.
+function crossing(previousSide, currentSide) {
+  if (previousSide <= 0 && currentSide > 0) return 1;
+  if (previousSide >= 0 && currentSide < 0) return -1;
+  return 0;
+}
+
 export const DEFAULT_ENSEMBLE_WEIGHTS = { sma: 0.2, rsi: 0.2, macd: 0.2, bollinger: 0.15, stochastic: 0.15, adx: 0.1 };
 
 // Remove binary floating-point noise before evaluating score thresholds. This
@@ -88,10 +102,10 @@ export function computeEnsembleScoreSeries(points, weights) {
     // 30; the latest-snapshot function separately requires 30 valid closes.
     if (i < ENSEMBLE_WARMUP_BARS) return 0;
     const close = closes[i];
-    const validClose = close != null && close > 0;
+    const validClose = hasClose(points[i]);
     const macdDiv = macd[i] == null || signal[i] == null ? null : macd[i] - signal[i];
     const votes = {
-      sma: sma[i] != null && validClose ? (close > sma[i] ? 1 : -1) : 0,
+      sma: sma[i] != null && validClose ? side(close, sma[i], close) : 0,
       rsi: rsiSmoothed[i] == null ? 0 : rsiSmoothed[i] < 30 ? 1 : rsiSmoothed[i] > 70 ? -1 : 0,
       macd: macdDiv == null || macdDiv === 0 ? 0 : macdDiv > 0 ? 1 : -1,
       bollinger: bands.upper[i] == null || !validClose ? 0
@@ -103,7 +117,24 @@ export function computeEnsembleScoreSeries(points, weights) {
   });
 }
 
+// Signals come back one per input row. Rows without a close are left out of the
+// calculation and marked 'hold', so signals[i] always belongs to points[i].
 export function backtestStrategy(points, indicator, options = {}) {
+  const rows = points.filter(hasClose);
+  const result = strategySignals(rows, indicator, options);
+  if (rows.length === points.length) return result;
+  let used = 0;
+  const source = points.map((row) => (hasClose(row) ? used++ : null));
+  const align = (series, blank) => source.map((index) => (index == null ? blank() : series[index]));
+  return {
+    signals: align(result.signals, () => ({ signal: 'hold', numericSignal: 0 })),
+    context: Object.fromEntries(
+      Object.entries(result.context).map(([name, series]) => [name, align(series, () => null)]),
+    ),
+  };
+}
+
+function strategySignals(points, indicator, options) {
   const signals = points.map(() => ({ signal: 'hold', numericSignal: 0 }));
   const closes = points.map(getClose);
 
@@ -128,13 +159,14 @@ export function backtestStrategy(points, indicator, options = {}) {
     const sma = calculateSMA(points);
     for (let i = 1; i < points.length; i += 1) {
       if (sma[i - 1] == null || sma[i] == null) continue;
-      if (sma[i - 1] < closes[i - 1] && sma[i] >= closes[i]) {
+      const cross = crossing(side(closes[i - 1], sma[i - 1], closes[i]), side(closes[i], sma[i], closes[i]));
+      if (cross < 0) {
         const diff = sma[i] - closes[i];
         let label = 'sell_weak';
         if (diff > closes[i] * 0.02) label = 'sell_strong';
         else if (diff > closes[i] * 0.005) label = 'sell_medium';
         signals[i] = { signal: label, numericSignal: -1 };
-      } else if (sma[i - 1] > closes[i - 1] && sma[i] <= closes[i]) {
+      } else if (cross > 0) {
         const diff = closes[i] - sma[i];
         let label = 'buy_weak';
         if (diff > closes[i] * 0.02) label = 'buy_strong';
@@ -147,7 +179,10 @@ export function backtestStrategy(points, indicator, options = {}) {
 
   if (indicator === 'rsi') {
     const rsi = calculateRSI(points);
-    for (let i = 0; i < points.length; i += 1) {
+    // With no gain and no loss RSI is undefined, so a price that has never moved gives no signal.
+    const firstMove = closes.findIndex((close) => close !== closes[0]);
+    if (firstMove === -1) return { signals, context: { rsi } };
+    for (let i = firstMove; i < points.length; i += 1) {
       const value = rsi[i];
       if (value == null) continue;
       if (value < 30) {
@@ -172,13 +207,14 @@ export function backtestStrategy(points, indicator, options = {}) {
     for (let i = 1; i < points.length; i += 1) {
       if (macd[i - 1] == null || signal[i - 1] == null || macd[i] == null || signal[i] == null) continue;
 
-      if (macd[i - 1] < signal[i - 1] && macd[i] >= signal[i]) {
+      const cross = crossing(side(macd[i - 1], signal[i - 1], closes[i]), side(macd[i], signal[i], closes[i]));
+      if (cross > 0) {
         const diff = macd[i] - signal[i];
         let label = 'buy_weak';
         if (diff > closes[i] * 0.001) label = 'buy_strong';
         else if (diff > closes[i] * 0.0002) label = 'buy_medium';
         signals[i] = { signal: label, numericSignal: 1 };
-      } else if (macd[i - 1] > signal[i - 1] && macd[i] <= signal[i]) {
+      } else if (cross < 0) {
         const diff = signal[i] - macd[i];
         let label = 'sell_weak';
         if (diff > closes[i] * 0.001) label = 'sell_strong';
@@ -222,13 +258,14 @@ export function backtestStrategy(points, indicator, options = {}) {
       const currD = percentD[i];
       if (prevK == null || prevD == null || currK == null || currD == null) continue;
 
-      if (prevK < prevD && currK >= currD && currK < 20) {
+      const cross = crossing(side(prevK, prevD, 100), side(currK, currD, 100));
+      if (cross > 0 && currK < 20) {
         const diff = 20 - currK;
         let label = 'buy_weak';
         if (diff > 10) label = 'buy_strong';
         else if (diff > 5) label = 'buy_medium';
         signals[i] = { signal: label, numericSignal: 1 };
-      } else if (prevK > prevD && currK <= currD && currK > 80) {
+      } else if (cross < 0 && currK > 80) {
         const diff = currK - 80;
         let label = 'sell_weak';
         if (diff > 10) label = 'sell_strong';
@@ -258,7 +295,8 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
   let position = 0;
   let entryPrice = null;
   let costsPaid = 0;
-  let lastValidPrice = null;
+  let value = initialCapital;
+  let pendingSignal = null;
 
   // Round-trip P&L net of commissions: cost basis includes the buy fee,
   // proceeds are net of the sell fee — so winRate can't count fee-losing trades as wins.
@@ -270,20 +308,22 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
   };
 
   points.forEach((row, index) => {
+    // A gap in the feed: nothing trades, and the account keeps its last value so
+    // a bad data bar cannot fabricate a crash in the equity curve.
+    if (!hasClose(row)) {
+      portfolio.push({ date: row.date, value });
+      return;
+    }
     const closePrice = getClose(row);
-    const validClose = Number.isFinite(closePrice) && closePrice > 0;
-    if (validClose) lastValidPrice = closePrice;
-
     const openPrice = Number(row.open);
-    const signalExecPrice = Number.isFinite(openPrice) && openPrice > 0
-      ? openPrice
-      : validClose ? closePrice : null;
+    const signalExecPrice = Number.isFinite(openPrice) && openPrice > 0 ? openPrice : closePrice;
 
-    // A signal derived from bar i can only be acted on at bar i+1. Prefer the
-    // next open because that is the first executable price after a close-based
-    // signal; histories without opens fall back to the next close.
-    const signal = index > 0 ? signals[index - 1]?.signal ?? 'hold' : 'hold';
-    if (signalExecPrice != null && signal.startsWith('buy') && position === 0) {
+    // A signal derived from bar i can only be acted on at the next bar. Prefer
+    // its open because that is the first executable price after a close-based
+    // signal; histories without opens fall back to that bar's close.
+    const signal = pendingSignal?.signal ?? 'hold';
+    pendingSignal = signals[index];
+    if (signal.startsWith('buy') && position === 0) {
       const toInvest = cash * signalWeight(signal);
       const execPrice = signalExecPrice * (1 + slippagePct);
       const fee = toInvest * transactionCostPct;
@@ -296,7 +336,7 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
         position = 1;
         trades.push({ type: 'buy', date: row.date, price: execPrice });
       }
-    } else if (signalExecPrice != null && signal.startsWith('sell') && position === 1) {
+    } else if (signal.startsWith('sell') && position === 1) {
       const toSell = shares * signalWeight(signal);
       const execPrice = signalExecPrice * (1 - slippagePct);
       const proceeds = toSell * execPrice;
@@ -319,7 +359,7 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
 
     // Price-based exits are evaluated at the current close, after any pending
     // prior-bar signal has executed at this bar's open.
-    if (validClose && stopLossPct != null && position === 1 && entryPrice != null
+    if (stopLossPct != null && position === 1 && entryPrice != null
         && closePrice <= entryPrice * (1 - stopLossPct)) {
       const execPrice = closePrice * (1 - slippagePct);
       const proceeds = shares * execPrice;
@@ -332,7 +372,7 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
       entryPrice = null;
     }
 
-    if (validClose && takeProfitPct != null && position === 1 && entryPrice != null
+    if (takeProfitPct != null && position === 1 && entryPrice != null
         && closePrice >= entryPrice * (1 + takeProfitPct)) {
       const execPrice = closePrice * (1 - slippagePct);
       const proceeds = shares * execPrice;
@@ -345,9 +385,8 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
       entryPrice = null;
     }
 
-    // Mark open positions at the last valid close so a bad data bar doesn't
-    // fabricate a crash in the equity curve.
-    portfolio.push({ date: row.date, value: cash + shares * (lastValidPrice ?? signalExecPrice ?? 0) });
+    value = cash + shares * closePrice;
+    portfolio.push({ date: row.date, value });
   });
 
   return { portfolio, trades, costsPaid };
@@ -357,33 +396,23 @@ export function runBuyAndHoldSimulationDetailed(points, initialCapital, options 
   const { transactionCostPct = 0.001, slippagePct = 0.0005 } = options;
   const portfolio = [];
   const trades = [];
-  let cash = initialCapital;
   let shares = 0;
   let costsPaid = 0;
-  let lastValidPrice = null;
-  let invested = false;
+  let value = initialCapital;
 
   points.forEach((row) => {
-    const close = getClose(row);
-    const validClose = Number.isFinite(close) && close > 0;
-    if (validClose) lastValidPrice = close;
-
-    if (!invested) {
-      const open = Number(row.open);
-      const basePrice = Number.isFinite(open) && open > 0 ? open : validClose ? close : null;
-      if (basePrice != null) {
-        const execPrice = basePrice * (1 + slippagePct);
-        const fee = cash * transactionCostPct;
-        shares = (cash - fee) / execPrice;
-        cash = 0;
-        if (lastValidPrice == null) lastValidPrice = basePrice;
-        costsPaid += fee;
-        invested = true;
+    if (hasClose(row)) {
+      const close = getClose(row);
+      if (shares === 0) {
+        const open = Number(row.open);
+        const execPrice = (Number.isFinite(open) && open > 0 ? open : close) * (1 + slippagePct);
+        costsPaid = initialCapital * transactionCostPct;
+        shares = (initialCapital - costsPaid) / execPrice;
         trades.push({ type: 'buy', date: row.date, price: execPrice });
       }
+      value = shares * close;
     }
-
-    portfolio.push({ date: row.date, value: cash + shares * (lastValidPrice ?? 0) });
+    portfolio.push({ date: row.date, value });
   });
 
   return { portfolio, trades, costsPaid };
