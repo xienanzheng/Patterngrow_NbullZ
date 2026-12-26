@@ -94,7 +94,8 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
     const restated = (value) => (value == null ? null : Number(value) / ratio);
     const [lastClose, base, lower, upper] = [snap.last_close, snap.base, snap.lower, snap.upper].map(restated);
     const actual = closes.get(actualDate);
-    const actualDirection = Math.sign(actual - lastClose);
+    // A forecast equal to the last price makes no direction call, and an unchanged price has none to compare.
+    const [called, moved] = [Math.sign(base - lastClose), Math.sign(actual - lastClose)];
 
     rows.push({
       snapshotDate: priceDate,
@@ -108,7 +109,7 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
       upper,
       actual,
       inBand: lower != null && upper != null ? actual >= lower && actual <= upper : null,
-      directionHit: actualDirection === 0 ? null : Math.sign(base - lastClose) === actualDirection,
+      directionHit: called && moved ? called === moved : null,
       convictionLabel: snap.conviction_label ?? null,
       probUp: snap.prob_up != null ? Number(snap.prob_up) : null,
     });

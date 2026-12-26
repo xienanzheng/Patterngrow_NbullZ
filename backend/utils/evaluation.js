@@ -47,10 +47,11 @@ export function forecastMetrics(predicted, actual, lastTrainClose) {
       pctSum += Math.abs(err / actual[i]);
       pctCount += 1;
     }
-    const actDir = Math.sign(actual[i] - lastTrainClose);
-    if (actDir !== 0) {
+    // A forecast equal to the last price makes no direction call, and an unchanged price has none to compare.
+    const [called, moved] = [Math.sign(predicted[i] - lastTrainClose), Math.sign(actual[i] - lastTrainClose)];
+    if (called && moved) {
       dirCount += 1;
-      if (Math.sign(predicted[i] - lastTrainClose) === actDir) dirHits += 1;
+      if (called === moved) dirHits += 1;
     }
   }
   return {

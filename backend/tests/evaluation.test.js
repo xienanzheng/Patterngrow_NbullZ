@@ -45,6 +45,12 @@ describe('forecastMetrics', () => {
     // day1 actual == origin (no direction, skipped); day2 both up → 1/1
     expect(m.directionalAccuracy).toBe(1);
   });
+
+  it('counts the size of the miss, but no direction, for a forecast equal to the last price', () => {
+    // Misses of 2 and 1. Only the second day has a direction call, up, and the price rose.
+    expect(forecastMetrics([10, 12], [12, 11], 10)).toMatchObject({ mae: 1.5, directionalAccuracy: 1 });
+    expect(forecastMetrics([10, 10], [12, 11], 10)).toMatchObject({ mae: 1.5, directionalAccuracy: null });
+  });
 });
 
 describe('evaluateForecastModel', () => {

@@ -58,6 +58,23 @@ describe('gradeSnapshots', () => {
     });
   });
 
+  it('makes no direction call for a forecast that keeps the last price', () => {
+    // The 12th is at 108, up 8% and inside the range; the 13th is at 90, below it.
+    const history = daily('2026-01-02', '2026-01-30', { '2026-01-12': 108, '2026-01-13': 90 });
+    const flat = { forecast_model: 'steady', base: 100 };
+    const { rows, models } = gradeSnapshots([saved('2026-01-06', flat), saved('2026-01-05', flat), saved('2026-01-05')], history, LATER);
+    expect(rows.map((row) => [row.model, row.actual, row.inBand, row.directionHit])).toEqual([
+      ['steady', 90, false, null], ['steady', 108, true, null], ['drift', 108, true, true],
+    ]);
+    expect(models.steady).toEqual({ graded: 2, bandHitRate: 1 / 2, directionHitRate: null, upShare: null });
+  });
+
+  it('leaves that forecast out of the direction rate of a model that usually makes a call', () => {
+    const history = daily('2026-01-02', '2026-01-30', { '2026-01-12': 108, '2026-01-13': 90 });
+    const { models } = gradeSnapshots([saved('2026-01-06', { base: 100 }), saved('2026-01-05')], history, LATER);
+    expect(models.drift).toEqual({ graded: 2, bandHitRate: 1 / 2, directionHitRate: 1, upShare: 1 });
+  });
+
   it('lists the newest forecast first, whatever the order of the models', () => {
     const { rows } = gradeSnapshots([
       saved('2026-01-07'), saved('2026-01-05'), saved('2026-01-08', { forecast_model: 'ar' }), saved('2026-01-06', { forecast_model: 'ar' }),
