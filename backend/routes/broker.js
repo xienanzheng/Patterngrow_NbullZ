@@ -71,6 +71,17 @@ router.put('/connect', async (req, res) => {
   res.json({ connected: true, isPaper: Boolean(isPaper) });
 });
 
+// A list Alpaca did not deliver is null, so it cannot be mistaken for an empty one.
+async function fetchList(url, headers) {
+  try {
+    const response = await fetch(url, { headers });
+    const list = response.ok ? await response.json() : null;
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
 // Fetch Alpaca account, positions, and recent orders in parallel
 router.get('/portfolio', async (req, res) => {
   try {
@@ -79,10 +90,10 @@ router.get('/portfolio', async (req, res) => {
 
     const base = alpacaBase(conn.is_paper);
     const hdrs = alpacaHeaders(conn.key_id, conn.secret_key);
-    const [accountRes, positionsRes, ordersRes] = await Promise.all([
+    const [accountRes, positions, orders] = await Promise.all([
       fetch(`${base}/v2/account`, { headers: hdrs }),
-      fetch(`${base}/v2/positions`, { headers: hdrs }),
-      fetch(`${base}/v2/orders?status=all&limit=25&direction=desc`, { headers: hdrs }),
+      fetchList(`${base}/v2/positions`, hdrs),
+      fetchList(`${base}/v2/orders?status=all&limit=25&direction=desc`, hdrs),
     ]);
 
     if (!accountRes.ok) {
@@ -90,18 +101,10 @@ router.get('/portfolio', async (req, res) => {
       return res.status(400).json({ error: body.message ?? 'Alpaca account fetch failed.' });
     }
 
-    const [account, positions, orders] = await Promise.all([
-      accountRes.json(),
-      positionsRes.json(),
-      ordersRes.json(),
-    ]);
-
-    res.json({
-      account,
-      positions: Array.isArray(positions) ? positions : [],
-      orders: Array.isArray(orders) ? orders : [],
-      isPaper: conn.is_paper,
-    });
+    const errors = {};
+    if (!positions) errors.positions = 'Could not load positions from Alpaca.';
+    if (!orders) errors.orders = 'Could not load orders from Alpaca.';
+    res.json({ account: await accountRes.json(), positions, orders, isPaper: conn.is_paper, errors });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
