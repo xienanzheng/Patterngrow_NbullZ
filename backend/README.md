@@ -24,7 +24,7 @@ Use Node.js 24 LTS. Public research and the MCP server work without Supabase. Se
 
 `SEC_CONTACT` turns on company figures from SEC filings (`utils/secFundamentals.js`); see the [main README](../README.md#1-environment-variables).
 
-Historical data defaults to Yahoo Finance. Set `MARKET_DATA_PROVIDER=twelvedata` and `TWELVE_DATA_API_KEY` to select Twelve Data, with an isolated Yahoo fallback. The returned source always identifies the actual provider. Currency, feed latency, missingness and session completeness are not inferred from configuration.
+Historical data defaults to Yahoo Finance. Set `MARKET_DATA_PROVIDER=twelvedata` and `TWELVE_DATA_API_KEY` to select Twelve Data, with an isolated Yahoo fallback. The returned source always identifies the actual provider. Currency, feed latency, missingness and session completeness are not inferred from configuration. A history has one bar per session, week or month: the separate row Yahoo sends for the latest session is joined to the bar it belongs to. For `range=max` Yahoo is asked for 100 years, because with `max` it chooses its own bar size. From Twelve Data `1d` and `5d` are the last 1 and 5 exchange sessions. A price of 0 is read as missing. A Yahoo history also carries `splits: [{ date, ratio }]`; without it the splits are unknown, not absent.
 
 `METADATA_ADMIN_USER_IDS` is a comma-separated allowlist of verified user IDs allowed to edit shared ticker metadata. Trusted `app_metadata.role=admin` also grants this specific permission. Without either, metadata writes are denied even to signed-in users.
 
