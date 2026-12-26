@@ -389,6 +389,12 @@ class WholeJob(unittest.TestCase):
         for name in ('AAPL', 'BRK', 'NOPE', 'NEWCO'):
             self.assertNotIn(name, out)
         self.assertIn('4 symbols', out)
+        self.assertNotIn('Left out', out)
+
+    def test_entries_that_cannot_be_tickers_are_counted_not_named(self):
+        _, _, out = self.go(['AAPL', 'not a ticker', None])
+        self.assertIn('Left out 2 watchlist entries', out)
+        self.assertNotIn('not a ticker', out)
 
     def test_a_dry_run_prints_the_result_and_saves_nothing(self):
         code, saved, out = self.go(['AAPL', 'NOPE'], bad=['NOPE'], dry=True)
@@ -439,12 +445,12 @@ class SlowHosts(unittest.TestCase):
     def test_a_price_host_that_stalls_part_way_keeps_what_arrived(self):
         code, saved, _, minutes, _ = self.go(200, lambda host, nth: host == 'prices' and nth >= 10)
         self.assertEqual([len(saved[table]) for table in ('model_forecasts', 'forecast_log', 'news_sentiment')], [10, 10, 10])
-        self.assertLess(minutes, 10)
+        self.assertLess(minutes, 12)
         self.assertEqual(code, 1)
 
     def test_a_short_outage_costs_only_the_symbols_it_hit(self):
-        code, saved, *_ = self.go(60, lambda host, nth: host == 'prices' and nth in (3, 4, 5))
-        self.assertEqual((code, len(saved['model_forecasts'])), (0, 57))
+        code, saved, *_ = self.go(60, lambda host, nth: host == 'prices' and nth in range(3, 8))
+        self.assertEqual((code, len(saved['model_forecasts'])), (0, 55))
 
 
 class CommandLine(unittest.TestCase):

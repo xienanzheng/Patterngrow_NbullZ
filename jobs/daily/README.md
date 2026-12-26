@@ -10,7 +10,7 @@ The website only reads these tables. The daily read also keeps the Supabase proj
 
 ## Set up
 
-1. Run `backend/sql/features.sql` and `backend/sql/model_outputs.sql` in the Supabase SQL editor.
+1. Run `backend/sql/features.sql`, `backend/sql/forecast_log_model_unique.sql` and `backend/sql/model_outputs.sql`, in that order, in the Supabase SQL editor. Each is safe to run again.
 2. The repository needs two Actions secrets: `SUPABASE_URL` (a plain `https://` address with nothing after the host) and `SUPABASE_SERVICE_ROLE_KEY`.
 3. Start it once by hand: Actions, Daily models, Run workflow.
 
@@ -39,7 +39,7 @@ python -m unittest discover -s jobs/daily
 - **Crypto.** Weekend and US holiday bars are left out, so one step is one trading day, as in the dates.
 - **News score.** The average of P(positive) − P(negative) over distinct headlines, from −1 to +1. With fewer than 3 headlines the score is empty and only the count is saved.
 - **Failures.** One bad symbol does not stop the rest. The run fails if more than half the symbols fail, a table cannot be written, a model cannot load, or the watchlist comes back empty.
-- **Slow hosts.** Prices get five minutes in total, and so do headlines. Symbols not reached by then count as failed. Forecasts are saved before any headline is fetched.
+- **Slow hosts.** Prices get ten minutes in total and headlines five. Symbols not reached by then count as failed. Forecasts are saved before any headline is fetched.
 - **Logs are public.** Outside `--dry-run`, print counts and fixed messages only: no tickers, addresses, keys or response bodies.
 
 ## Limits

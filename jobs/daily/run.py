@@ -42,7 +42,8 @@ MAX_MISSING = 0.05
 QUOTE_DELAY = timedelta(minutes=20)  # some exchanges reach Yahoo 15 minutes late
 NEWS_WINDOW = timedelta(days=7)
 MIN_HEADLINES = 3
-FETCH_SECONDS = 300  # for all prices, and again for all headlines; a healthy run needs about half a second a symbol
+PRICE_SECONDS = 600  # for all symbols together; a healthy run needs about half a second each
+NEWS_SECONDS = 300
 
 TABLE_KEYS = {
     'model_forecasts': 'symbol,as_of,model',
@@ -321,10 +322,10 @@ class Database:
 
 # The job
 
-def fetch_all(symbols, url, parse, now):
+def fetch_all(symbols, url, parse, now, seconds):
     """({symbol: parsed answer}, {symbol: what went wrong}). A slow host cannot use up the workflow's 30 minutes."""
     found, failed = {}, {}
-    deadline = time.monotonic() + FETCH_SECONDS
+    deadline = time.monotonic() + seconds
     for symbol in symbols:
         if time.monotonic() >= deadline:
             failed[symbol] = 'not tried, out of time'
@@ -344,6 +345,9 @@ def run_job(raw_symbols, database, now):
         print('No symbols to work on. If the watchlist has some, check that SUPABASE_SERVICE_ROLE_KEY is the service key.')
         return 1
     print(f'{len(groups)} symbols to work on.')
+    invalid = sum(not group_symbols([raw]) for raw in set(raw_symbols))
+    if invalid:
+        print(f'Left out {invalid} watchlist entries that cannot be tickers.')
     healthy = True
 
     def save(table, rows):
@@ -355,10 +359,10 @@ def run_job(raw_symbols, database, now):
             print(f'{table}: {len(rows)} rows saved.')
         except Exception as error:
             healthy = False
-            print(f'{table}: not saved ({explain(error)}). HTTP 404 means the table has not been created; see backend/sql.')
+            print(f'{table}: not saved ({explain(error)}). HTTP 404 means the table has not been created and HTTP 400 that it is an older version; see jobs/daily/README.md.')
 
     # Forecasts are saved before any headline is fetched, so trouble with the news cannot lose them.
-    prices, problems = fetch_all(groups, CHART_URL, parse_chart, now)
+    prices, problems = fetch_all(groups, CHART_URL, parse_chart, now, PRICE_SECONDS)
     failed = {kind: {symbol: f'prices: {reason}' for symbol, reason in problems.items()} for kind in ('Forecasts', 'News scores')}
     ready = [symbol for symbol in prices if len(prices[symbol].closes) >= MIN_CLOSES]
     forecasts = {}
@@ -376,7 +380,7 @@ def run_job(raw_symbols, database, now):
     save('model_forecasts', [model_row for model_row, _ in pairs])
     save('forecast_log', [log_row for _, log_row in pairs])
 
-    headlines, problems = fetch_all(prices, NEWS_URL, parse_headlines, now)
+    headlines, problems = fetch_all(prices, NEWS_URL, parse_headlines, now, NEWS_SECONDS)
     failed['News scores'].update({symbol: f'news: {reason}' for symbol, reason in problems.items()})
     news = {}
     try:

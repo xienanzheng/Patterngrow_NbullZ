@@ -59,3 +59,6 @@ out/
 !/frontend/.env.example
 /.claude
 /.claude
+
+# Python caches hold local paths
+__pycache__/
