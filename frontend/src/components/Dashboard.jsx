@@ -1,22 +1,25 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { FoldedCard } from './Card';
 import ForecastCard from './ForecastCard';
 import FundamentalsCard from './FundamentalsCard';
+import LoadFailure from './LoadFailure';
 import MarketResearchPanel from './MarketResearchPanel';
 import NewsPanel from './NewsPanel';
 import NotFound from './NotFound';
 import OnDemand from './OnDemand';
+import PageHeader from './PageHeader';
 import PriceChart from './PriceChart';
+import PriceHeading from './PriceHeading';
 import RatingAuditPanel from './RatingAuditPanel';
 import RegimePanel from './RegimePanel';
 import ScoreCard from './ScoreCard';
-import SectionTabs, { SectionPanel } from './SectionTabs';
+import SectionTabs, { PLAIN_TAB, SectionPanel, TAB } from './SectionTabs';
 import SettingsDrawer from './SettingsDrawer';
-import SymbolSearch from './SymbolSearch';
 import ToggleButton from './ToggleButton';
 import TrackRecordPanel from './TrackRecordPanel';
 import WatchlistTable from './WatchlistTable';
+import { useRecents } from '../hooks/useRecents';
 import { useUserPreferences } from '../hooks/useUserPreferences';
 import { useWatchlist } from '../hooks/useWatchlist';
 import { createLatestRequestGate, getAccountability, getHistory, getInsights, getNews } from '../services/api';
@@ -44,10 +47,9 @@ import {
   shouldSavePreferences,
 } from '../utils/dashboardState';
 import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
-import { formatChange, formatPrice, formatSigned, priceDecimals } from '../utils/format';
+import { formatChange } from '../utils/format';
 import { newsView } from '../utils/news';
-import { addRecent, loadRecents, saveRecents } from '../utils/symbolSearch';
-import { BUTTON, directionColor, FOCUS, PANEL } from '../utils/ui';
+import { BUTTON, FOCUS, PANEL } from '../utils/ui';
 
 // Downloaded when they are first shown.
 const AdvancedBacktest = lazy(() => import('./AdvancedBacktest'));
@@ -61,31 +63,6 @@ const SimulationPanel = lazy(() => import('./SimulationPanel'));
 const NO_ROWS = [];
 // Sections that are only hidden after they were opened, so results, filters and typed text survive a tab switch.
 const KEPT_TABS = ['metadata', 'advanced', 'assistant'];
-
-/** Symbol, company, price and its change since the previous close. `headingRef` can take the focus. */
-function PriceHeading({ symbol, name, quote, currency, loading, headingRef, className = '' }) {
-  const price = quote?.regularMarketPrice ?? null;
-  const previous = quote?.regularMarketPreviousClose ?? null;
-  const change = price != null && previous != null ? price - previous : null;
-  return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-      <h1 ref={headingRef} tabIndex={-1} className={`min-w-0 text-xl font-semibold text-zinc-50 ${FOCUS}`}>
-        {symbol}{name ? <span className="ml-1 text-base font-normal text-zinc-300"> {name}</span> : null}
-      </h1>
-      <p className={`flex flex-wrap items-baseline gap-x-2 ${className}`}>
-        <span className="text-2xl font-semibold text-zinc-50">{formatPrice(price, currency)}</span>
-        {change != null ? (
-          <>
-            <span className={`text-sm font-medium ${directionColor(change)}`}>
-              {formatSigned(change, priceDecimals(price))} ({formatChange((change / previous) * 100)})
-            </span>
-            <span className="text-xs text-zinc-400">since the previous close</span>
-          </>
-        ) : <span className="text-sm text-zinc-400">{loading ? 'Loading…' : price != null ? 'Change not available' : 'Price not available'}</span>}
-      </p>
-    </div>
-  );
-}
 
 export default function Dashboard({ user, session, onSignOut }) {
   const accessToken = session?.access_token;
@@ -259,17 +236,9 @@ export default function Dashboard({ user, session, onSignOut }) {
     savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, forecastModel, initialCapital });
   }, [prefsLoaded, ready, loadedSymbol, range, selectedIndicators, forecastModel, initialCapital, savePreferences]);
 
-  const [recents, setRecents] = useState(loadRecents);
   const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
-  useEffect(() => {
-    if (!loadedSymbol) return;
-    setRecents((list) => {
-      const next = addRecent(list, { symbol: loadedSymbol, name: loadedName });
-      if (next !== list) saveRecents(next);
-      return next;
-    });
-  }, [loadedSymbol, loadedName]);
-  const otherRecents = useMemo(() => recents.filter((item) => item.symbol !== symbol), [recents, symbol]);
+  const recents = useRecents(loadedSymbol, loadedName);
+  const otherRecents = useMemo(() => recents.without(symbol), [recents, symbol]);
 
   // Labels next to a number come from the answer it arrived with, not from the
   // controls, which may already be set to something else.
@@ -476,17 +445,16 @@ export default function Dashboard({ user, session, onSignOut }) {
       <PriceHeading
         symbol={symbol}
         headingRef={headingRef}
-        name={companyName(payload) ?? (picked?.symbol === symbol ? picked.name : recents.find((item) => item.symbol === symbol)?.name)}
+        name={companyName(payload) ?? (picked?.symbol === symbol ? picked.name : recents.nameOf(symbol))}
         quote={payload?.quote}
         currency={payload?.quote?.currency ?? currency}
         loading={waiting}
         className={dimClass}
       />
       {insightsError ? (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-100">
-          <p>{payload ? 'The figures could not be refreshed.' : `Prices for ${symbol} could not be loaded.`} {loadProblem(insightsError)}{payload ? ' The dimmed ones are from the last time it worked.' : ''}</p>
-          <button type="button" onClick={() => { headingRef.current.focus({ preventScroll: true }); refresh(); }} className={BUTTON}>Try again</button>
-        </div>
+        <LoadFailure onRetry={() => { headingRef.current.focus({ preventScroll: true }); refresh(); }}>
+          {payload ? 'The figures could not be refreshed.' : `Prices for ${symbol} could not be loaded.`} {loadProblem(insightsError)}{payload ? ' The dimmed ones are from the last time it worked.' : ''}
+        </LoadFailure>
       ) : null}
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:grid-rows-[auto_1fr] lg:items-start">
@@ -553,19 +521,20 @@ export default function Dashboard({ user, session, onSignOut }) {
 
   return (
     <div className="min-h-screen bg-zinc-950 pb-12">
-      <header className="z-20 border-b border-zinc-800 bg-zinc-950 sm:sticky sm:top-0">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
-          <p className="text-base font-semibold text-zinc-100">Patterngrow</p>
-          <div className="order-last w-full sm:order-none sm:w-auto sm:max-w-md sm:flex-1">
-            <SymbolSearch shortcut recents={otherRecents} onSelect={showSymbol} />
-          </div>
-          <div className="ml-auto flex min-w-0 items-center gap-3">
+      <PageHeader
+        recents={otherRecents}
+        onSelect={showSymbol}
+        actions={(
+          <>
             {user ? <p className="hidden max-w-56 truncate text-sm text-zinc-300 md:block">{user.user_metadata?.full_name ?? user.email}</p> : null}
             <button type="button" onClick={onSignOut} className={BUTTON}>Sign out</button>
-          </div>
-        </div>
-        <SectionTabs tabs={DASHBOARD_TABS} active={activeTab} onChange={(tab) => goTo({ tab })} />
-      </header>
+          </>
+        )}
+      >
+        <SectionTabs tabs={DASHBOARD_TABS} active={activeTab} onChange={(tab) => goTo({ tab })}>
+          <Link to="/research" className={`${TAB} ${PLAIN_TAB}`}>Research</Link>
+        </SectionTabs>
+      </PageHeader>
 
       <main className="mx-auto max-w-7xl px-4 pt-4">
         {!ready ? <p role="status" className="text-sm text-zinc-300">Loading your settings…</p> : null}
