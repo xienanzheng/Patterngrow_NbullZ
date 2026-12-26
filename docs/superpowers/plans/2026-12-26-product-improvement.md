@@ -82,6 +82,7 @@
 - [ ] Test: ADX uses Wilder smoothing (1/n), checked against a hand-computed 14-period series in the test. Existing behaviour on short or flat input (no crash, nulls) stays.
 - [ ] Scan, alerts and the daily summary use `MODEL_BASIS`, so one stock has one score everywhere.
 - [ ] Holt is retired: `FORECAST_MODEL_IDS` is `['drift', 'ar']`; `holt` and `prophet` map to `drift` in `LEGACY_MODEL_MAP`; a saved `holt` preference reads back as `drift`. Graded history rows with model `holt` still display.
+- [ ] Monte Carlo drift: `meanReturn` is already the mean log return, so `predictions.js` must not subtract `0.5 * dailyVol ** 2` again. Test: with a seeded or stubbed random source and many paths, the median at day 60 is within 1% of `last * exp(60 * meanLogReturn)` for a series with 4% daily volatility (today it is about 5% too low).
 - [ ] `directional` is `null` only when one year of daily history is genuinely too short.
 - [ ] Implement, run tests, commit.
 
@@ -197,6 +198,6 @@
 
 **Files:** Modify `PriceChart.jsx` wiring, `ForecastCard.jsx`, `ScoreCard.jsx`, `api.js`. Create `frontend/src/utils/newsAdjustment.js`. Test `backend/tests/frontendNewsAdjustment.test.js`.
 
-- [ ] "Second opinion (TimesFM)" toggle on the chart, off by default, remembered in this browser. The card says it did not beat the built-in models in testing.
+- [ ] "Second opinion (TimesFM)" toggle on the chart, off by default, remembered in this browser. The card says: "In testing it was about level with the built-in models, and no model beat assuming the price stays put."
 - [ ] `withNews(score, sentiment)` = `clamp(score + 0.10 * sentiment, -1, 1)`, rounded to 3 places; `null` unless status is `ok`. Shown under the main score as "With news: +0.27 (news +0.04, 8 headlines)". The main score, alerts and backtests never use it.
 - [ ] Commit.
