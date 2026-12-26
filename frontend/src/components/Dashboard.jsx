@@ -134,6 +134,11 @@ export default function Dashboard({ user, session, onSignOut }) {
     return ticker;
   }, [goTo]);
 
+  // The search and the watchlist can be used far down the page, where a new stock would not show.
+  const showSymbol = (raw, next = { tab: 'overview' }) => {
+    if (selectSymbol(raw, next)) window.scrollTo({ top: 0 });
+  };
+
   // Completes or corrects the address without adding a step to the browser history.
   // Not when the saved settings failed to load: after a refresh, the defaults in the
   // address would beat the saved values and then be stored over them.
@@ -345,7 +350,8 @@ export default function Dashboard({ user, session, onSignOut }) {
       user={session?.user ?? user}
       accessToken={accessToken}
       activeSymbol={symbol}
-      onSelectSymbol={(ticker) => selectSymbol(ticker)}
+      // Keeps the tab: a ticker can finish being added after another tab was opened.
+      onSelectSymbol={(ticker) => showSymbol(ticker, {})}
     />
   );
   const past = trackRecord(shownRecord.answer, payload?.forecastModel);
@@ -443,7 +449,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const failed = !payload && !insightsLoading;
   const overview = notFound ? (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
-      <NotFound symbol={symbol} message={insightsError.message} onSelect={selectSymbol} />
+      <NotFound symbol={symbol} message={insightsError.message} onSelect={showSymbol} />
       {watchlist}
     </div>
   ) : (
@@ -520,7 +526,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
           <p className="text-base font-semibold text-zinc-100">Patterngrow</p>
           <div className="order-last w-full sm:order-none sm:w-auto sm:max-w-md sm:flex-1">
-            <SymbolSearch shortcut recents={otherRecents} onSelect={(next) => selectSymbol(next, { tab: 'overview' })} />
+            <SymbolSearch shortcut recents={otherRecents} onSelect={showSymbol} />
           </div>
           <div className="ml-auto flex min-w-0 items-center gap-3">
             {user ? <p className="hidden max-w-56 truncate text-sm text-zinc-300 md:block">{user.user_metadata?.full_name ?? user.email}</p> : null}
@@ -566,7 +572,7 @@ export default function Dashboard({ user, session, onSignOut }) {
               user={session?.user ?? user}
               accessToken={accessToken}
               activeSymbol={symbol}
-              onSelectSymbol={(ticker) => selectSymbol(ticker, { tab: 'overview' })}
+              onSelectSymbol={showSymbol}
             />
           </div>
         ) : null}
