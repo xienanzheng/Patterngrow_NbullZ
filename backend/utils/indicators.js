@@ -1,4 +1,5 @@
-// Technical indicator helpers translated from the Python implementation.
+// Technical indicators for the score, signals and text. frontend/src/lib/indicators.js holds the ones
+// the chart draws, with the same code; tests/indicators.test.js checks that both give the same readings.
 
 const toNumber = (value) => {
   // Number(null) === 0, which would silently turn data gaps into price 0
@@ -70,6 +71,16 @@ const rolling = (values, window, reducer) => {
   return result;
 };
 
+// Puts a series worked out from the prices alone back on every row. A row without a price
+// repeats the reading before it.
+const overGaps = (series, prices) => {
+  let used = 0;
+  return prices.map((price) => {
+    if (price != null) used += 1;
+    return used ? series[used - 1] : null;
+  });
+};
+
 export const calculateSMA = (points, window = 20) => {
   const closes = points.map(getClose);
   // Null closes are excluded from the mean rather than coerced to 0,
@@ -83,52 +94,32 @@ export const calculateSMA = (points, window = 20) => {
 
 export const calculateRSI = (points, window = 14) => {
   const closes = points.map(getClose);
-  const result = new Array(points.length).fill(null);
+  const prices = closes.filter((close) => close != null);
   let gainAvg = 0;
   let lossAvg = 0;
 
-  for (let i = 1; i < closes.length; i += 1) {
-    if (closes[i] == null || closes[i - 1] == null) {
-      // Data gap: carry the previous reading instead of coercing null to 0,
-      // which would register a phantom crash and skew the averages.
-      result[i] = result[i - 1];
-      continue;
-    }
-    const change = closes[i] - closes[i - 1];
-    const gain = change > 0 ? change : 0;
-    const loss = change < 0 ? -change : 0;
-
-    if (i <= window) {
-      gainAvg += gain;
-      lossAvg += loss;
-      if (i === window) {
-        gainAvg /= window;
-        lossAvg /= window;
-        const rs = lossAvg === 0 ? 100 : gainAvg / lossAvg;
-        result[i] = 100 - 100 / (1 + rs);
-      }
-      continue;
-    }
-
-    gainAvg = (gainAvg * (window - 1) + gain) / window;
-    lossAvg = (lossAvg * (window - 1) + loss) / window;
-    const rs = lossAvg === 0 ? 100 : gainAvg / lossAvg;
-    result[i] = 100 - 100 / (1 + rs);
-  }
-
-  return result;
+  const rsi = prices.map((price, i) => {
+    if (i === 0) return null;
+    const change = price - prices[i - 1];
+    // Wilder: the plain average of the first `window` changes, then each moves it by 1/window.
+    const weight = Math.min(i, window);
+    gainAvg += (Math.max(change, 0) - gainAvg) / weight;
+    lossAvg += (Math.max(-change, 0) - lossAvg) / weight;
+    // A price that has never moved has neither gains nor losses to compare.
+    return i < window || gainAvg + lossAvg === 0 ? null : 100 * (gainAvg / (gainAvg + lossAvg));
+  });
+  return overGaps(rsi, closes);
 };
 
 export const calculateMACD = (points, shortWindow = 12, longWindow = 26, signalWindow = 9) => {
   const closes = points.map(getClose);
-  const expShort = ema(closes, shortWindow);
-  const expLong = ema(closes, longWindow);
-  const macd = expShort.map((value, index) => {
-    if (value == null || expLong[index] == null) return null;
-    return value - expLong[index];
-  });
-  const signal = ema(macd, signalWindow);
-  return { macd, signal };
+  const prices = closes.filter((close) => close != null);
+  const expShort = ema(prices, shortWindow);
+  const expLong = ema(prices, longWindow);
+  // Blank until each average has seen as many bars as its name says.
+  const macd = prices.map((_, i) => (i + 1 < longWindow ? null : expShort[i] - expLong[i]));
+  const signal = ema(macd, signalWindow).map((value, i) => (i + 1 < longWindow + signalWindow - 1 ? null : value));
+  return { macd: overGaps(macd, closes), signal: overGaps(signal, closes) };
 };
 
 export const calculateBollingerBands = (points, window = 20, numStdDev = 2) => {
@@ -165,45 +156,38 @@ export const calculateStochasticOscillator = (points, kWindow = 14, dWindow = 3)
     if (!windowHighs.length || !windowLows.length || close == null) continue;
     const rangeHigh = Math.max(...windowHighs);
     const rangeLow = Math.min(...windowLows);
-    if (rangeHigh === rangeLow) {
-      percentK[i] = 0;
-    } else {
-      percentK[i] = ((close - rangeLow) / (rangeHigh - rangeLow)) * 100;
-    }
+    if (rangeHigh === rangeLow) continue; // no range to be high or low in
+    percentK[i] = ((close - rangeLow) / (rangeHigh - rangeLow)) * 100;
   }
 
-  const percentD = rolling(percentK, dWindow, (slice) => {
-    const valid = slice.filter((value) => value != null);
-    if (!valid.length) return null;
-    return valid.reduce((acc, value) => acc + value, 0) / valid.length;
-  });
+  const percentD = rolling(percentK, dWindow, (slice) => (
+    slice.includes(null) ? null : slice.reduce((acc, value) => acc + value, 0) / slice.length
+  ));
   return { percentK, percentD };
 };
 
-export const calculateVWAP = (points, window = 14) => {
-  // True VWAP resets each trading session, which cumulative-since-history VWAP
-  // does not respect for multi-day daily data. Use a rolling window (default 14
-  // bars) as the standard substitute for single-session VWAP on daily charts.
-  const result = new Array(points.length).fill(null);
-
-  points.forEach((_, index) => {
-    const slice = points.slice(Math.max(0, index - (window - 1)), index + 1);
-    let sumPV = 0;
-    let sumV = 0;
-    slice.forEach((row) => {
-      const volume = getVolume(row);
-      const high = getHigh(row);
-      const low = getLow(row);
-      const close = getClose(row);
-      if (!volume || high == null || low == null || close == null) return;
-      const typicalPrice = (high + low + close) / 3;
-      sumPV += typicalPrice * volume;
-      sumV += volume;
-    });
-    result[index] = sumV > 0 ? sumPV / sumV : null;
+/**
+ * Volume-weighted average price. Intraday bars give `sessions`, the exchange day of each bar, and
+ * the average starts again with every session. Without it the bars are days or longer, where no
+ * single session exists, and it is a rolling average of `window` bars.
+ */
+export const calculateVWAP = (points, sessions = null, window = 14) => {
+  const trades = points.map((row) => {
+    const [volume, high, low, close] = [getVolume(row), getHigh(row), getLow(row), getClose(row)];
+    if (!volume || high == null || low == null || close == null) return { volume: 0, amount: 0 };
+    return { volume, amount: ((high + low + close) / 3) * volume };
   });
+  const average = (slice) => {
+    const volume = slice.reduce((sum, trade) => sum + trade.volume, 0);
+    return volume > 0 ? slice.reduce((sum, trade) => sum + trade.amount, 0) / volume : null;
+  };
+  if (!sessions) return rolling(trades, window, average);
 
-  return result;
+  let start = 0;
+  return trades.map((_, i) => {
+    if (sessions[i] !== sessions[start]) start = i;
+    return average(trades.slice(start, i + 1));
+  });
 };
 
 export const calculateADX = (points, period = 14) => {
@@ -264,43 +248,4 @@ export const calculateBollingerBandwidth = (points, window = 20, numStdDev = 2) 
     const bandwidth = ((upperBand - lower[index]) / middle[index]) * 100;
     return Number.isFinite(bandwidth) ? bandwidth : null;
   });
-};
-
-export const calculateIchimoku = (points) => {
-  const highs = points.map(getHigh);
-  const lows = points.map(getLow);
-  const closes = points.map(getClose);
-
-  const conversionLine = rolling(closes, 9, (_slice, index) => {
-    const high = Math.max(...highs.slice(index - 8, index + 1));
-    const low = Math.min(...lows.slice(index - 8, index + 1));
-    return (high + low) / 2;
-  });
-
-  const baseLine = rolling(closes, 26, (_slice, index) => {
-    const high = Math.max(...highs.slice(index - 25, index + 1));
-    const low = Math.min(...lows.slice(index - 25, index + 1));
-    return (high + low) / 2;
-  });
-
-  const leadingSpanA = conversionLine.map((value, index) => {
-    if (value == null || baseLine[index] == null) return null;
-    return { index: index + 26, value: (value + baseLine[index]) / 2 };
-  });
-
-  const leadingSpanB = rolling(closes, 52, (_slice, index) => {
-    const high = Math.max(...highs.slice(index - 51, index + 1));
-    const low = Math.min(...lows.slice(index - 51, index + 1));
-    return (high + low) / 2;
-  }).map((value, index) => ({ index: index + 26, value }));
-
-  const laggingSpan = closes.map((close, index) => ({ index: index - 26, value: close }));
-
-  return {
-    conversionLine,
-    baseLine,
-    leadingSpanA,
-    leadingSpanB,
-    laggingSpan,
-  };
 };
