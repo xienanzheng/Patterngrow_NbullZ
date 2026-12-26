@@ -147,7 +147,11 @@ function onePerPeriod(rows, interval) {
     const earlier = bars.get(period);
     if (!earlier) bars.set(period, row);
     else if (interval !== '1d') bars.set(period, joinBars(earlier, row));
-    else if (row.close != null) bars.set(period, row); // both rows are the whole day so far
+    else if (row.close != null) {
+      // Both rows are the whole day so far, but for some indices the later one has a volume of 0.
+      const volume = Math.max(row.volume ?? 0, earlier.volume ?? 0) || (row.volume ?? earlier.volume);
+      bars.set(period, { ...row, volume });
+    }
   }
   return [...bars.values()];
 }
@@ -270,16 +274,16 @@ async function fetchTwelveQuote(symbol) {
     shortName: data.name ?? null,
     fullExchangeName: data.exchange ?? null,
     regularMarketPrice: finiteNumber(data.close),
-    regularMarketOpen: finiteNumber(data.open),
-    regularMarketDayHigh: finiteNumber(data.high),
-    regularMarketDayLow: finiteNumber(data.low),
+    regularMarketOpen: priceOrNull(data.open),
+    regularMarketDayHigh: priceOrNull(data.high),
+    regularMarketDayLow: priceOrNull(data.low),
     regularMarketPreviousClose: priceOrNull(data.previous_close),
     regularMarketChange: finiteNumber(data.change),
     regularMarketChangePercent: finiteNumber(data.percent_change),
     regularMarketVolume: finiteNumber(data.volume),
     averageDailyVolume10Day: finiteNumber(data.average_volume),
-    fiftyTwoWeekHigh: finiteNumber(data.fifty_two_week?.high),
-    fiftyTwoWeekLow: finiteNumber(data.fifty_two_week?.low),
+    fiftyTwoWeekHigh: priceOrNull(data.fifty_two_week?.high),
+    fiftyTwoWeekLow: priceOrNull(data.fifty_two_week?.low),
     marketCap: null,
     source: 'twelvedata',
     // timestamp is the daily candle's opening time, not quote freshness.

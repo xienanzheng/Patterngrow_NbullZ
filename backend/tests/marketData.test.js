@@ -453,6 +453,17 @@ describe('market data fallbacks', () => {
       expect((await load('1d', NY, [...day, later(null)])).at(-1)).toEqual(['2026-12-24', 100, 110, 95, 105, 1000]);
     });
 
+    // Yahoo sent ^AXJO twice for 24 December 2026, the same prices with volume 299,900 and then 0.
+    // Nobody can untrade shares, so of two volumes for one day the larger is the fuller count.
+    it.each([[299_900, 0, 299_900], [0, 299_900, 299_900], [299_900, null, 299_900], [null, 0, 0], [null, null, null]])(
+      'of volumes %s and then %s for one day keeps %s', async (first, second, kept) => {
+        expect(await load('1d', 'Australia/Sydney', [
+          ['2026-12-23T23:00:00Z', 100, 110, 95, 105, first],
+          ['2026-12-24T03:10:00Z', 100, 110, 95, 105, second],
+        ])).toEqual([['2026-12-24', 100, 110, 95, 105, kept]]);
+      },
+    );
+
     it('keeps every intraday bar', async () => {
       expect(await load('5m', NY, [
         ['2026-12-24T17:55:00Z', 100, 110, 95, 105, 1000],
@@ -502,6 +513,20 @@ describe('market data fallbacks', () => {
         .mockResolvedValueOnce(new Response(JSON.stringify({ close: '0.00' })))
         .mockResolvedValueOnce(new Response(JSON.stringify({ quoteResponse: { result: [{ regularMarketPrice: 101 }] } })));
       await expect(fetchQuote('AAPL')).resolves.toMatchObject({ regularMarketPrice: 101, source: 'yahoo' });
+    });
+
+    it('is missing in every price of a Twelve Data quote', async () => {
+      vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+      vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+        close: '101', previous_close: '0.00', open: '0', high: '103', low: '0', volume: '0', change: '0',
+        fifty_two_week: { low: '0.0000', high: '150' },
+      })));
+      await expect(fetchQuote('AAPL')).resolves.toMatchObject({
+        regularMarketPrice: 101, regularMarketPreviousClose: null, regularMarketOpen: null,
+        regularMarketDayHigh: 103, regularMarketDayLow: null, fiftyTwoWeekLow: null, fiftyTwoWeekHigh: 150,
+        regularMarketVolume: 0, regularMarketChange: 0, // no trades and no change are real figures
+      });
     });
   });
 
