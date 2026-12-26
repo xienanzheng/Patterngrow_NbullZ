@@ -7,6 +7,12 @@ describe('research workspace persistence and exports', () => {
     expect(normalizeWorkspace({ symbol: '<script>', benchmark: 'https://a', range: 'max', view: 'orders' })).toEqual({ symbol: 'AAPL', benchmark: 'SPY', range: '1y', view: 'price' });
     expect(new URLSearchParams(workspaceQuery({ symbol: '^GSPC' })).get('symbol')).toBe('^GSPC');
   });
+  it('writes a share class the way the server answers it, so the page can match the answer', () => {
+    expect(normalizeWorkspace({ symbol: 'brk.b', benchmark: 'BF.B' })).toMatchObject({ symbol: 'BRK-B', benchmark: 'BF-B' });
+    for (const symbol of ['RY.TO', '^GSPC', 'BTC-USD', 'VOD.L']) expect(normalizeWorkspace({ symbol }).symbol).toBe(symbol);
+    const saved = JSON.stringify([{ ...normalizeWorkspace({}), symbol: 'BRK.B' }]);
+    expect(readSavedViews({ getItem: () => saved })[0].symbol).toBe('BRK-B');
+  });
   it('does not crash on unavailable, malformed or oversized browser storage', () => {
     expect(readSavedViews({ getItem() { throw new Error('denied'); } })).toEqual([]);
     for (const value of ['{broken', '{}', 'x'.repeat(20_001)]) expect(readSavedViews({ getItem: () => value })).toEqual([]);

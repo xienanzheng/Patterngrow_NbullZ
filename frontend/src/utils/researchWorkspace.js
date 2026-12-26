@@ -3,9 +3,10 @@ export const RESEARCH_VIEWS = ['price', 'compare', 'fundamentals', 'sources'];
 export const WORKSPACE_STORAGE_KEY = 'patterngrow.research.views.v1';
 export const MAX_SAVED_VIEWS = 12;
 
+// Mirrors normalizeSymbol on the server, so an answer can be matched to its question.
 export function normalizeResearchSymbol(value, fallback = 'AAPL') {
   const symbol = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  return /^[A-Z0-9.^=-]{1,20}$/.test(symbol) ? symbol : fallback;
+  return /^[A-Z0-9.^=-]{1,20}$/.test(symbol) ? symbol.replace(/^([A-Z]{1,5})\.([AB])$/, '$1-$2') : fallback;
 }
 
 export function normalizeWorkspace(value = {}) {

@@ -53,10 +53,8 @@ export const DASHBOARD_DEFAULTS = {
 // Same limit as the /insights route.
 export const MAX_CAPITAL = 1_000_000_000;
 
-// Mirrors normalizeSymbol on the server, so an answer can be matched to its question.
 export function normalizeTicker(raw) {
-  const symbol = normalizeResearchSymbol(raw, null);
-  return symbol && symbol.replace(/^([A-Z]{1,5})\.([AB])$/, '$1-$2');
+  return normalizeResearchSymbol(raw, null);
 }
 
 export function intervalForRange(range) {
