@@ -3,7 +3,7 @@ import express from 'express';
 import { buildAlertContext, evaluateAlertRule, RULE_TYPES } from '../utils/alertRules.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
-import { loadModelHistory, rangeText } from '../utils/computeSignals.js';
+import { loadModelHistory, priceText, rangeText } from '../utils/computeSignals.js';
 import { normalizeSymbol } from '../utils/marketData.js';
 import { predictFuturePrices } from '../utils/predictions.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
@@ -207,12 +207,12 @@ async function persistNewSignals(symbol, history, signals, lastCommitted) {
   if (error) throw new Error('Signal history could not be recorded.');
 }
 
-function formatLastSignal(row) {
+function formatLastSignal(row, currency) {
   if (!row) return null;
   const action = row.signal.startsWith('buy') ? 'Buy' : 'Sell';
   const strength = formatSignalLabel(row.signal);
   const date = new Date(row.signal_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  return `${action} (${strength}) @ $${Number(row.price).toFixed(2)} on ${date}`;
+  return `${action} (${strength}) @ ${priceText(Number(row.price), currency)} on ${date}`;
 }
 
 // Pure function: maps the 7-tier conviction label to a 4-state recommended action.
@@ -284,10 +284,11 @@ const runDailySummary = async (req, res) => {
           const latest_committed = await getLastCommittedSignal(symbol);
           // Persist daily rating — non-blocking, best-effort.
           await writeDecisionLog(symbol, context.conviction, latest_committed);
-          const lastSignal = formatLastSignal(latest_committed);
+          const lastSignal = formatLastSignal(latest_committed, latest?.currency);
           return {
             symbol,
             close: latest?.close ?? null,
+            currency: latest?.currency,
             changePercent,
             conviction: context.conviction,
             range: rangeText(predictFuturePrices(history), latest?.currency),
@@ -307,7 +308,7 @@ const runDailySummary = async (req, res) => {
     });
 
     const lines = valid.map((r) => {
-      const price = r.close != null ? `$${r.close.toFixed(2)}` : '—';
+      const price = r.close != null ? priceText(r.close, r.currency) : '—';
       const chg = r.changePercent != null
         ? `${r.changePercent >= 0 ? '+' : ''}${r.changePercent.toFixed(2)}%`
         : '—';

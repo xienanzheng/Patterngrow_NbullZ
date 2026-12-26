@@ -136,6 +136,7 @@ describe('scheduled runs', () => {
   let writes;
   let priceRequests;
   let closes;
+  let currency;
   let telegram;
 
   beforeEach(() => {
@@ -150,6 +151,7 @@ describe('scheduled runs', () => {
     writes = [];
     priceRequests = [];
     closes = Array.from({ length: 250 }, (_, i) => 100 + i);
+    currency = 'USD';
 
     vi.spyOn(supabaseAdmin, 'from').mockImplementation((table) => {
       const write = (kind) => async (row) => { writes.push({ table, kind, row }); return { error: null }; };
@@ -157,7 +159,7 @@ describe('scheduled runs', () => {
         insert: write('insert'),
         upsert: write('upsert'),
         update: (row) => ({ eq: () => write('update')(row) }),
-        maybeSingle: async () => ({ data: null, error: null }),
+        maybeSingle: async () => ({ data: tables[table]?.[0] ?? null, error: null }),
         then: (resolve) => resolve({ data: tables[table] ?? [], error: null }),
       };
       for (const step of ['select', 'eq', 'order', 'limit']) query[step] = () => query;
@@ -174,7 +176,7 @@ describe('scheduled runs', () => {
       const lastOpen = Date.parse('2026-12-23T14:30:00Z') / 1000;
       return new Response(JSON.stringify({ chart: { result: [{
         timestamp: closes.map((_, i) => lastOpen - (closes.length - 1 - i) * 86_400),
-        meta: { currency: 'USD', exchangeTimezoneName: 'America/New_York' },
+        meta: { currency, exchangeTimezoneName: 'America/New_York' },
         indicators: { quote: [{
           open: closes, close: closes, high: closes.map((c) => c + 1), low: closes.map((c) => c - 1), volume: closes.map(() => 1000),
         }] },
@@ -248,6 +250,20 @@ describe('scheduled runs', () => {
       const [, lower, upper] = /\n {4}80% range in 60 trading days: \$(\d+\.\d\d) to \$(\d+\.\d\d)/.exec(telegram.messages[0]);
       expect(Number(lower)).toBeLessThan(349);
       expect(Number(upper)).toBeGreaterThan(349);
+    });
+
+    it.each([
+      ['USD', '\\$'],
+      ['GBp', 'GBp '],
+    ])('writes every price of a stock quoted in %s in that currency', async (quoted, unit) => {
+      currency = quoted;
+      tables.watchlist_signals = [{ signal_date: '2026-12-22', signal: 'buy_medium', price: '340.5' }];
+      await run('daily-summary');
+      const [message] = telegram.messages;
+      expect(message).toMatch(new RegExp(`<b>AAPL</b>  ${unit}349\\.00  `));
+      expect(message).toMatch(new RegExp(`trading days: ${unit}\\d+\\.\\d\\d to ${unit}\\d+\\.\\d\\d\\n`));
+      expect(message).toMatch(new RegExp(`Last signal: Buy \\(Medium Buy\\) @ ${unit}340\\.50 on `));
+      expect(message.includes('$')).toBe(quoted === 'USD');
     });
 
     it('never calls a new listing neutral', async () => {

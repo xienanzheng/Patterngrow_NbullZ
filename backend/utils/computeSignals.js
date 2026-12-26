@@ -128,13 +128,18 @@ function buildIndicatorSnapshots(rows, measurements, interval) {
 // Two decimals, and three significant digits below 1, so that a small value is not printed as 0.00.
 const formatNumber = (value) => value.toFixed(value ? Math.max(2, 2 - Math.floor(Math.log10(Math.abs(value)))) : 2);
 
+/** A price with its unit. */
+export function priceText(value, currency) {
+  // A code, not a symbol, for all but the US dollar: 'GBp' is pence and has no symbol of its own.
+  const unit = currency === 'USD' ? '$' : currency ? `${currency} ` : '';
+  return `${unit}${formatNumber(value)}`;
+}
+
 /** A forecast in words. Its middle is only the last price, so it is never named. */
 export function rangeText(forecast, currency) {
   if (!forecast.length) return 'Forecast: not enough history';
   const { lower, upper } = forecast.at(-1);
-  // A code, not a symbol, for all but the US dollar: 'GBp' is pence and has no symbol of its own.
-  const unit = currency === 'USD' ? '$' : currency ? `${currency} ` : '';
-  return `80% range in ${forecast.length} trading ${forecast.length === 1 ? 'day' : 'days'}: ${unit}${formatNumber(lower)} to ${unit}${formatNumber(upper)}`;
+  return `80% range in ${forecast.length} trading ${forecast.length === 1 ? 'day' : 'days'}: ${priceText(lower, currency)} to ${priceText(upper, currency)}`;
 }
 
 const formatScore = (score) => {
