@@ -1,386 +1,212 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-  Legend,
-  Brush,
-} from 'recharts';
+import { useEffect, useId, useState } from 'react';
+import { Brush, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Card, Figure } from './Card';
 import { getEvaluation, runBacktest } from '../services/api';
-
-const PERIOD_OPTIONS = [
-  { label: '1 Year', value: '1y' },
-  { label: '2 Years', value: '2y' },
-  { label: '5 Years', value: '5y' },
-  { label: '10 Years', value: '10y' },
-  { label: 'Max', value: 'max' },
-];
+import { BACKTEST_PERIODS, backtestView, evaluationProblem, evaluationView, readBacktest } from '../utils/backtestText';
+import { labelDecimals } from '../utils/chartData';
+import { loadProblem, STRATEGIES } from '../utils/dashboardState';
+import { formatChange, formatDay, formatNumber, formatPrice, formatShare, NO_VALUE } from '../utils/format';
+import { BUTTON, directionColor, FIELD, PRIMARY } from '../utils/ui';
 
 const BENCHMARKS = [
   { label: 'S&P 500 (SPY)', value: 'SPY' },
-  { label: 'NASDAQ 100 (QQQ)', value: 'QQQ' },
+  { label: 'Nasdaq-100 (QQQ)', value: 'QQQ' },
   { label: 'Dow Jones (DIA)', value: 'DIA' },
 ];
+const SHOWN_TRADES = 25;
+const TICK = { fontSize: 12, fill: '#a1a1aa' };
+const HEAD = 'py-2 pl-4 text-right font-medium';
+const CELL = 'py-2 pl-4 text-right';
 
-const INDICATORS = [
-  { label: 'SMA Crossover', value: 'sma' },
-  { label: 'RSI Swings', value: 'rsi' },
-  { label: 'MACD Momentum', value: 'macd' },
-  { label: 'Bollinger Bands', value: 'bollinger' },
-  { label: 'Stochastic', value: 'stochastic' },
-  { label: 'Weighted vote of all six', value: 'ensemble' },
-];
-
-function formatCurrency(value) {
-  if (value == null || Number.isNaN(value)) return '—';
-  return `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+function Field({ label, options, onChange, ...props }) {
+  const id = useId();
+  const change = (event) => onChange(event.target.value);
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1 block text-xs text-zinc-400">{label}</label>
+      {options ? (
+        <select id={id} onChange={change} className={FIELD} {...props}>
+          {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      ) : <input id={id} onChange={change} className={FIELD} {...props} />}
+    </div>
+  );
 }
 
-function formatPercent(value) {
-  if (value == null || Number.isNaN(value)) return '—';
-  return `${value.toFixed(2)}%`;
+function Backtest({ view }) {
+  return <Card title={view.title}>{view.missing ? <p className="text-sm text-zinc-300">{view.missing}</p> : <BacktestResult view={view} />}</Card>;
 }
 
-export default function AdvancedBacktest({ symbol = 'AAPL', accessToken = null }) {
-  const [ticker, setTicker] = useState(symbol);
-  const [benchmark, setBenchmark] = useState('SPY');
-  const [period, setPeriod] = useState('1y');
-  const [indicator, setIndicator] = useState('sma');
-  const [initialCapital, setInitialCapital] = useState(10000);
-  const [stopLoss, setStopLoss] = useState(5);
-  const [takeProfit, setTakeProfit] = useState(10);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [result, setResult] = useState(null);
-  const [evalLoading, setEvalLoading] = useState(false);
-  const [evalError, setEvalError] = useState(null);
-  const [evaluation, setEvaluation] = useState(null);
+function BacktestResult({ view }) {
+  const values = view.rows.flatMap((row) => [row.strategy, row.benchmark]).filter((value) => value != null);
+  const decimals = labelDecimals(Math.min(...values), Math.max(...values));
+  const [allTrades, setAllTrades] = useState(false);
+  const trades = allTrades ? view.trades : view.trades.slice(0, SHOWN_TRADES);
+  const held = `${view.benchmark}, bought and held`;
+  // Amounts have no currency: the account is imaginary and holds whatever the stock trades in.
+  return (
+    <>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+        <Figure label="End value" value={formatPrice(view.finalValue)} />
+        <Figure label="Return" value={formatChange(view.totalReturn)} className={directionColor(view.totalReturn)} />
+        <Figure label={held} value={formatChange(view.benchmarkReturn)} className={directionColor(view.benchmarkReturn)} />
+        <Figure label="Largest fall from a peak" value={formatChange(view.maxDrawdown)} />
+      </dl>
+      <div className="mt-4 h-72" role="img" aria-label={`Account value over time: the strategy ended at ${formatChange(view.totalReturn)}, ${held}, at ${formatChange(view.benchmarkReturn)}.`}>
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <LineChart data={view.rows} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+            <CartesianGrid stroke="#27272a" vertical={false} />
+            <XAxis dataKey="date" tickFormatter={formatDay} minTickGap={48} tick={TICK} stroke="#3f3f46" />
+            <YAxis domain={['auto', 'auto']} width="auto" tickFormatter={(value) => formatNumber(value, decimals)} tick={TICK} stroke="#3f3f46" />
+            <Tooltip
+              formatter={(value, name) => [formatPrice(value), name]}
+              labelFormatter={formatDay}
+              contentStyle={{ backgroundColor: '#18181b', borderColor: '#3f3f46', borderRadius: 6, fontSize: 12 }}
+            />
+            <Legend verticalAlign="top" align="left" height={28} itemSorter={null} wrapperStyle={{ fontSize: 12 }} />
+            <Brush dataKey="date" tickFormatter={formatDay} travellerWidth={12} height={24} stroke="#71717a" fill="#18181b" />
+            <Line type="linear" dataKey="strategy" name="Strategy" stroke="#fbbf24" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="linear" dataKey="benchmark" name={held} stroke="#d4d4d8" strokeWidth={1.5} strokeDasharray="5 3" dot={false} connectNulls isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-zinc-400">{view.rules} Returns are after simulated trading costs, from price changes only, and exclude dividends.</p>
 
-  useEffect(() => {
-    if (symbol) setTicker(symbol.toUpperCase());
-  }, [symbol]);
+      <h3 className="mt-5 text-sm font-semibold text-zinc-100">Trades</h3>
+      {view.trades.length ? (
+        <div className="mt-1 max-h-96 overflow-y-auto">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-zinc-900 text-xs text-zinc-400">
+              <tr>
+                <th scope="col" className="py-2 text-left font-medium">Date</th>
+                <th scope="col" className="py-2 pl-4 text-left font-medium">Trade</th>
+                <th scope="col" className={HEAD}>Price</th>
+                <th scope="col" className={HEAD}>Gain on it</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800 text-zinc-100">
+              {trades.map((trade, index) => (
+                <tr key={`${trade.date}-${index}`}>
+                  <td className="py-2 text-zinc-300">{formatDay(trade.date)}</td>
+                  <td className="py-2 pl-4">{trade.what}</td>
+                  <td className={CELL}>{formatPrice(trade.price)}</td>
+                  <td className={`${CELL} ${directionColor(trade.change)}`}>{trade.change == null ? '' : formatChange(trade.change)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {view.trades.length > trades.length ? <button type="button" onClick={() => setAllTrades(true)} className={`mt-2 ${BUTTON}`}>Show all {view.trades.length}</button> : null}
+        </div>
+      ) : <p className="mt-1 text-sm text-zinc-300">This strategy made no trade in this period.</p>}
+    </>
+  );
+}
 
-  const handleEvaluate = async () => {
-    setEvalLoading(true);
-    setEvalError(null);
+function Evaluation({ view }) {
+  const { strategy, direction } = view;
+  return (
+    <Card title={`Model check: ${view.title}`}>
+      <table className="w-full text-sm">
+        <thead className="border-b border-zinc-800 text-xs text-zinc-400">
+          <tr>
+            <th scope="col" className="py-2 text-left font-medium">Forecast</th>
+            <th scope="col" className={HEAD}>Average miss</th>
+            <th scope="col" className={HEAD}>Miss in %</th>
+            <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Miss, large ones weigh more (RMSE)</th>
+            <th scope="col" className={HEAD}>Direction right</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-800 text-zinc-100">
+          {view.rows.map((row) => (
+            <tr key={row.name}>
+              <th scope="row" className="py-2 text-left font-medium">{row.name}</th>
+              <td className={CELL}>{formatPrice(row.miss)}</td>
+              <td className={CELL}>{row.missPercent == null ? NO_VALUE : `${formatNumber(row.missPercent, 1, { fixed: true })}%`}</td>
+              <td className={`${CELL} hidden sm:table-cell`}>{formatPrice(row.rmse)}</td>
+              <td className={CELL}>{formatShare(row.direction)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-2 text-xs leading-relaxed text-zinc-400">{view.note}</p>
+
+      <h3 className="mt-5 text-sm font-semibold text-zinc-100">Next {direction?.horizon ?? 5} trading days</h3>
+      {direction ? (
+        <>
+          <p className="mt-1 text-sm text-zinc-200">{formatShare(direction.probUp)} chance of a rise, by a separate direction model.</p>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">{direction.record}{direction.better === false ? ' It has not beaten that simple guess.' : ''}</p>
+        </>
+      ) : <p className="mt-1 text-sm text-zinc-300">Not enough history for the direction model.</p>}
+
+      <h3 className="mt-5 text-sm font-semibold text-zinc-100">{strategy.title}</h3>
+      <p className="mt-1 text-xs text-zinc-400">The strategy on the last 30% of the period, without a stop loss or take profit.</p>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+        <Figure label="Return" value={formatChange(strategy.result)} className={directionColor(strategy.result)} />
+        <Figure label="Same stock, bought and held" value={formatChange(strategy.hold)} className={directionColor(strategy.hold)} />
+        <Figure label="Trades that made money" value={strategy.winners} />
+        <Figure label="Largest fall from a peak" value={formatChange(strategy.maxDrawdown)} />
+      </dl>
+      <p className="mt-3 text-xs leading-relaxed text-zinc-400">{strategy.sizing} Returns exclude dividends.</p>
+    </Card>
+  );
+}
+
+const IDLE = { status: 'idle' }; // then 'loading', 'done' with `view`, or 'failed' with `message`
+
+export default function AdvancedBacktest({ symbol, accessToken = null }) {
+  const [form, setForm] = useState({ symbol, benchmark: 'SPY', period: '1y', strategy: 'sma', capital: '10000', stopLoss: '5', takeProfit: '10' });
+  const set = (key) => (value) => setForm((prev) => ({ ...prev, [key]: value }));
+  useEffect(() => { setForm((prev) => ({ ...prev, symbol })); }, [symbol]);
+
+  const [problem, setProblem] = useState('');
+  const [backtest, setBacktest] = useState(IDLE);
+  const [evaluation, setEvaluation] = useState(IDLE);
+
+  // Both keep the request they were made with, so a result never changes with the form.
+  const start = async (current, setState, ask, explain = loadProblem) => {
+    if (current.status === 'loading') return;
+    const { run, problem: wrong } = readBacktest(form);
+    setProblem(wrong ?? '');
+    if (!run) return;
+    setState({ status: 'loading' });
     try {
-      setEvaluation(await getEvaluation(ticker, { range: period, indicator }));
+      setState({ status: 'done', view: await ask(run) });
     } catch (err) {
-      setEvalError(err instanceof Error ? err.message : 'Evaluation failed.');
-    } finally {
-      setEvalLoading(false);
+      setState({ status: 'failed', message: explain(err) });
     }
   };
-
-  const handleRun = async () => {
-    setLoading(true);
-    setError(null);
-    setResult(null);
-    try {
-      const capital = Math.max(Number(initialCapital) || 0, 0);
-      if (capital <= 0) throw new Error('Initial capital must be greater than zero.');
-
-      const data = await runBacktest({
-        symbol: ticker,
-        benchmark,
-        period,
-        strategy: indicator,
-        initialCapital: capital,
-        stopLossPct: Number(stopLoss) || 0,
-        takeProfitPct: Number(takeProfit) || 0,
-      }, accessToken);
-
-      const toDateKey = (d) => (d ? String(d).slice(0, 10) : '');
-      const benchEquityMap = new Map(data.benchmark.equity.map((r) => [toDateKey(r.date), r.value]));
-      setResult({
-        trades: data.target.trades,
-        metrics: {
-          finalValue: data.target.metrics.finalValue,
-          benchmarkFinal: data.benchmark.metrics.finalValue,
-          totalReturn: data.target.metrics.totalReturn,
-          benchmarkReturn: data.benchmark.metrics.totalReturn,
-          maxDrawdown: data.target.metrics.maxDrawdown,
-        },
-        chart: data.target.equity.map((row) => ({
-          date: row.date,
-          strategy: row.value,
-          benchmark: benchEquityMap.get(toDateKey(row.date)) ?? null,
-        })),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to run backtest.');
-    } finally {
-      setLoading(false);
-    }
+  const runTest = (event) => {
+    event.preventDefault();
+    start(backtest, setBacktest, async (run) => backtestView(await runBacktest(run, accessToken), run));
   };
-
-  const chartData = useMemo(() => result?.chart ?? [], [result]);
+  const checkModels = () => start(evaluation, setEvaluation, async (run) => (
+    evaluationView(await getEvaluation(run.symbol, { range: run.period, indicator: run.strategy }))), evaluationProblem);
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <div className="grid gap-4 md:grid-cols-4">
-          <div>
-            <label className="text-xs font-medium text-zinc-500">Ticker</label>
-            <input
-              value={ticker}
-              onChange={(event) => setTicker(event.target.value.toUpperCase())}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            />
+    <div className="space-y-4">
+      <Card title="Backtest a strategy">
+        <form onSubmit={runTest}>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Field label="Ticker" value={form.symbol} onChange={(value) => set('symbol')(value.toUpperCase())} autoComplete="off" spellCheck="false" />
+            <Field label="Compare with" value={form.benchmark} onChange={set('benchmark')} options={BENCHMARKS} />
+            <Field label="Period" value={form.period} onChange={set('period')} options={BACKTEST_PERIODS} />
+            <Field label="Strategy" value={form.strategy} onChange={set('strategy')} options={STRATEGIES} />
+            <Field label="Starting amount" value={form.capital} onChange={set('capital')} type="number" inputMode="decimal" min="1" step="any" />
+            <Field label="Stop loss, % (0 for none)" value={form.stopLoss} onChange={set('stopLoss')} type="number" inputMode="decimal" min="0" max="99" step="any" />
+            <Field label="Take profit, % (0 for none)" value={form.takeProfit} onChange={set('takeProfit')} type="number" inputMode="decimal" min="0" max="99" step="any" />
           </div>
-          <div>
-            <label className="text-xs font-medium text-zinc-500">Benchmark</label>
-            <select
-              value={benchmark}
-              onChange={(event) => setBenchmark(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            >
-              {BENCHMARKS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
+          <p className="mt-2 text-xs text-zinc-400">{STRATEGIES.find((item) => item.value === form.strategy).rule}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="submit" aria-disabled={backtest.status === 'loading'} className={PRIMARY}>{backtest.status === 'loading' ? 'Running…' : 'Run backtest'}</button>
+            <button type="button" aria-disabled={evaluation.status === 'loading'} onClick={checkModels} className={BUTTON}>{evaluation.status === 'loading' ? 'Checking…' : 'Check the forecast models'}</button>
           </div>
-          <div>
-            <label className="text-xs font-medium text-zinc-500">Period</label>
-            <select
-              value={period}
-              onChange={(event) => setPeriod(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            >
-              {PERIOD_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs font-medium text-zinc-500">Signal Engine</label>
-            <select
-              value={indicator}
-              onChange={(event) => setIndicator(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            >
-              {INDICATORS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </div>
+        </form>
+        <div role="alert" className="text-sm text-red-300">
+          {[...new Set([problem, backtest.message, evaluation.message])].filter(Boolean).map((text) => <p key={text} className="mt-3">{text}</p>)}
         </div>
-
-        <div className="mt-4 grid gap-4 md:grid-cols-4">
-          <label className="text-xs font-medium text-zinc-500">
-            Initial Capital ($)
-            <input
-              type="number"
-              min="1000"
-              step="100"
-              value={initialCapital}
-              onChange={(event) => setInitialCapital(Number(event.target.value))}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            />
-          </label>
-          <label className="text-xs font-medium text-zinc-500">
-            Stop Loss (%)
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              value={stopLoss}
-              onChange={(event) => setStopLoss(Number(event.target.value))}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            />
-          </label>
-          <label className="text-xs font-medium text-zinc-500">
-            Take Profit (%)
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              value={takeProfit}
-              onChange={(event) => setTakeProfit(Number(event.target.value))}
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            />
-          </label>
-          <div className="flex flex-col justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleRun}
-              disabled={loading}
-              className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {loading ? 'Running…' : 'Run Advanced Backtest'}
-            </button>
-            <button
-              type="button"
-              onClick={handleEvaluate}
-              disabled={evalLoading}
-              className="w-full rounded-lg border border-amber-400/50 bg-amber-400/10 px-4 py-2 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {evalLoading ? 'Evaluating…' : 'Evaluate Models (walk-forward)'}
-            </button>
-          </div>
-        </div>
-        {error ? <p className="mt-3 text-sm text-red-400">{error}</p> : null}
-        {evalError ? <p className="mt-3 text-sm text-red-400">{evalError}</p> : null}
-      </section>
-
-      {evaluation ? (
-        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-          <h3 className="text-lg font-semibold text-white">Walk-Forward Model Evaluation</h3>
-          <p className="mt-1 text-xs text-zinc-400">
-            {evaluation.folds} folds · {evaluation.horizon}-day horizon · out-of-sample. Lower MAE/RMSE/MAPE is better; directional accuracy above the naive row means the model adds signal.
-          </p>
-          <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-800">
-            <table className="min-w-full divide-y divide-zinc-800 text-sm text-zinc-200">
-              <thead className="bg-zinc-900/60 text-xs uppercase tracking-wide text-zinc-400">
-                <tr>
-                  <th className="px-4 py-2 text-left">Model</th>
-                  <th className="px-4 py-2 text-right">MAE</th>
-                  <th className="px-4 py-2 text-right">RMSE</th>
-                  <th className="px-4 py-2 text-right">MAPE</th>
-                  <th className="px-4 py-2 text-right">Direction</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800">
-                {[...evaluation.forecasts, evaluation.baseline].map((row) => (
-                  <tr key={row.model}>
-                    <td className="px-4 py-2 font-semibold text-white">{row.model}</td>
-                    <td className="px-4 py-2 text-right">{row.mae != null ? row.mae.toFixed(2) : '—'}</td>
-                    <td className="px-4 py-2 text-right">{row.rmse != null ? row.rmse.toFixed(2) : '—'}</td>
-                    <td className="px-4 py-2 text-right">{row.mape != null ? `${row.mape.toFixed(1)}%` : '—'}</td>
-                    <td className="px-4 py-2 text-right">
-                      {row.directionalAccuracy != null ? `${(row.directionalAccuracy * 100).toFixed(0)}%` : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="mt-4 grid gap-4 md:grid-cols-4">
-            <div>
-              <p className="text-xs uppercase tracking-wide text-zinc-400">Strategy (OOS)</p>
-              <p className="mt-1 text-lg font-semibold text-white">{evaluation.strategy.strategyReturn.toFixed(2)}%</p>
-            </div>
-            <div>
-              <p className="text-xs uppercase tracking-wide text-zinc-400">Buy &amp; Hold (OOS)</p>
-              <p className="mt-1 text-lg font-semibold text-white">
-                {evaluation.strategy.buyHoldReturn != null ? `${evaluation.strategy.buyHoldReturn.toFixed(2)}%` : '—'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs uppercase tracking-wide text-zinc-400">Win Rate</p>
-              <p className="mt-1 text-lg font-semibold text-white">
-                {evaluation.strategy.winRate != null ? `${(evaluation.strategy.winRate * 100).toFixed(0)}%` : '—'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs uppercase tracking-wide text-zinc-400">Max Drawdown</p>
-              <p className="mt-1 text-lg font-semibold text-red-400">{evaluation.strategy.maxDrawdown.toFixed(2)}%</p>
-            </div>
-          </div>
-          {evaluation.directional ? (
-            <p className="mt-4 text-xs text-zinc-400">
-              Direction classifier: {(evaluation.directional.probUp * 100).toFixed(0)}% up over next {evaluation.directional.horizon} days ·
-              holdout accuracy {(evaluation.directional.accuracy * 100).toFixed(0)}% vs {(evaluation.directional.baselineUpShare * 100).toFixed(0)}% always-up baseline.
-            </p>
-          ) : null}
-        </section>
-      ) : null}
-
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        {result ? (
-          <>
-            <div className="grid gap-4 md:grid-cols-4">
-              <div>
-                <p className="text-xs uppercase tracking-wide text-zinc-400">Final Value</p>
-                <p className="mt-1 text-lg font-semibold text-white">{formatCurrency(result.metrics.finalValue)}</p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wide text-zinc-400">Strategy Return</p>
-                <p className={`mt-1 text-lg font-semibold ${result.metrics.totalReturn >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {formatPercent(result.metrics.totalReturn)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wide text-zinc-400">Benchmark Buy &amp; Hold</p>
-                <p className={`mt-1 text-lg font-semibold ${result.metrics.benchmarkReturn >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {formatPercent(result.metrics.benchmarkReturn)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wide text-zinc-400">Max Drawdown</p>
-                <p className="mt-1 text-lg font-semibold text-red-400">{formatPercent(result.metrics.maxDrawdown)}</p>
-              </div>
-            </div>
-
-            <div className="mt-6 h-72">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData}>
-                  <CartesianGrid stroke="#27272a" strokeDasharray="3 3" />
-                  <XAxis dataKey="date" minTickGap={24} tickFormatter={(value) => new Date(value).toLocaleDateString()} />
-                  <YAxis tickFormatter={(value) => `$${(value / 1000).toFixed(1)}k`} stroke="#52525b" />
-                  <Tooltip
-                    contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '0.75rem' }}
-                    labelFormatter={(value) => new Date(value).toLocaleString()}
-                    formatter={(value, name) => [formatCurrency(value), name === 'strategy' ? 'Strategy' : 'Benchmark']}
-                  />
-                  <Legend verticalAlign="top" />
-                  <Brush dataKey="date" travellerWidth={12} stroke="#52525b" height={24} />
-                  <Line type="monotone" dataKey="strategy" stroke="#fbbf24" strokeWidth={2} dot={false} name="Strategy" />
-                  <Line type="monotone" dataKey="benchmark" stroke="#a1a1aa" strokeWidth={2} dot={false} name="Benchmark (buy & hold)" />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-
-            <div className="mt-6">
-              <h3 className="text-sm font-semibold text-zinc-400">
-                {result.trades.length > 25
-                  ? `Recent 25 of ${result.trades.length} Trades`
-                  : `All Trades (${result.trades.length})`}
-              </h3>
-              {result.trades.length === 0 ? (
-                <p className="mt-2 text-sm text-zinc-500">No trades were generated for the chosen configuration.</p>
-              ) : (
-                <div className="mt-3 max-h-56 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/60">
-                  <table className="w-full text-left text-sm text-zinc-300">
-                    <thead className="sticky top-0 bg-zinc-900 text-xs uppercase tracking-wide text-zinc-400">
-                      <tr>
-                        <th className="px-4 py-2">Date</th>
-                        <th className="px-4 py-2">Type</th>
-                        <th className="px-4 py-2">Price</th>
-                        <th className="px-4 py-2">Change</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.trades.slice(-25).reverse().map((trade, index) => (
-                        <tr key={`${trade.date}-${index}`} className="border-t border-zinc-800/60">
-                          <td className="px-4 py-2 text-zinc-400">{new Date(trade.date).toLocaleString()}</td>
-                          <td className="px-4 py-2 font-semibold text-white">{trade.type}</td>
-                          <td className="px-4 py-2">{formatCurrency(trade.price)}</td>
-                          <td className="px-4 py-2">
-                            {trade.changePct != null ? (
-                              <span className={trade.changePct >= 0 ? 'text-emerald-400' : 'text-red-400'}>
-                                {trade.changePct.toFixed(2)}%
-                              </span>
-                            ) : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-zinc-700 bg-zinc-950/40">
-            <p className="text-sm text-zinc-500">Configure parameters and run the advanced backtest to see performance analytics.</p>
-          </div>
-        )}
-      </section>
+      </Card>
+      {backtest.status === 'done' ? <Backtest key={backtest.view.title} view={backtest.view} /> : null}
+      {evaluation.status === 'done' ? <Evaluation view={evaluation.view} /> : null}
     </div>
   );
 }
