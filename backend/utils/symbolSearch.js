@@ -5,7 +5,7 @@ const MAX_RESULTS = 8;
 const CACHE_TTL_MS = 10 * 60_000;
 const TYPES = { EQUITY: 'Stock', ETF: 'ETF', INDEX: 'Index', CRYPTOCURRENCY: 'Crypto' };
 // The characters the price routes accept; anything else could be found but not opened.
-const LOADABLE_SYMBOL = /^[A-Z0-9.^=-]{1,20}$/;
+export const LOADABLE_SYMBOL = /^[A-Z0-9.^=-]{1,20}$/;
 
 const cached = createRequestCache();
 const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);

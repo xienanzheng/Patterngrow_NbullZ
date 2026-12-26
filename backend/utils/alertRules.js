@@ -3,6 +3,7 @@
 
 import { confirmedState, computeConvictionScore } from './computeSignals.js';
 import { calculateRSI, ema } from './indicators.js';
+import { isFinishedSession } from './tradingDays.js';
 
 export const RULE_TYPES = ['price_above', 'price_below', 'rsi_overbought', 'rsi_oversold', 'conviction_flip'];
 
@@ -14,9 +15,10 @@ function convictionPolarity(label) {
 }
 
 export function buildAlertContext(history) {
-  const closes = history.map((r) => Number(r.close)).filter((v) => Number.isFinite(v) && v > 0);
+  const latest = history.findLast((row) => Number(row.close) > 0);
   return {
-    close: closes.at(-1) ?? null,
+    close: latest ? Number(latest.close) : null,
+    sessionFinished: Boolean(latest) && isFinishedSession(latest),
     rsiSeries: ema(calculateRSI(history), 3),
     conviction: computeConvictionScore(history),
   };
@@ -26,7 +28,8 @@ export function buildAlertContext(history) {
 // Level rules are edge-triggered against last_state: a standing condition fires
 // once on entry, not one event per cron run forever.
 export function evaluateAlertRule(alert, context) {
-  const { close, rsiSeries, conviction } = context;
+  const { close, sessionFinished, rsiSeries, conviction } = context;
+  const priceText = () => `${alert.symbol} ${sessionFinished ? 'closed at' : 'last price'} ${close.toFixed(2)}`;
   const threshold = alert.threshold != null ? Number(alert.threshold) : null;
   const lastState = alert.last_state ?? null;
 
@@ -41,14 +44,14 @@ export function evaluateAlertRule(alert, context) {
       if (close == null || threshold == null) return { triggered: false };
       return edge(
         close > threshold, 'above', 'below',
-        `${alert.symbol} closed at ${close.toFixed(2)}, above your ${threshold.toFixed(2)} level.`,
+        `${priceText()}, above your ${threshold.toFixed(2)} level.`,
       );
     }
     case 'price_below': {
       if (close == null || threshold == null) return { triggered: false };
       return edge(
         close < threshold, 'below', 'above',
-        `${alert.symbol} closed at ${close.toFixed(2)}, below your ${threshold.toFixed(2)} level.`,
+        `${priceText()}, below your ${threshold.toFixed(2)} level.`,
       );
     }
     case 'rsi_overbought': {
@@ -69,10 +72,12 @@ export function evaluateAlertRule(alert, context) {
       const current = convictionPolarity(conviction.label);
       const flipped = (previous === 'bullish' && current === 'bearish')
         || (previous === 'bearish' && current === 'bullish');
+      const score = `${conviction.score >= 0 ? '+' : ''}${conviction.score.toFixed(2)}`;
       return {
         triggered: flipped,
-        message: `${alert.symbol} ensemble conviction flipped ${previous} → ${current} (${conviction.label}, score ${conviction.score}).`,
-        newState: current,
+        message: `${alert.symbol} signal score turned from ${current === 'bearish' ? 'buy to sell' : 'sell to buy'}: ${score} (${conviction.label}).`,
+        // A neutral spell keeps the last side, so buy, neutral, sell is still a turn.
+        newState: current === 'neutral' ? previous : current,
       };
     }
     default:

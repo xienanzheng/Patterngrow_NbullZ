@@ -4,6 +4,7 @@ import { buildAlertContext, evaluateAlertRule, RULE_TYPES } from '../utils/alert
 import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
 import { loadModelHistory } from '../utils/computeSignals.js';
+import { normalizeSymbol } from '../utils/marketData.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -19,18 +20,23 @@ function verifyCronSecret(req) {
   return secret && headerBuf.length === expectedBuf.length && crypto.timingSafeEqual(headerBuf, expectedBuf);
 }
 
+/** Resolves to whether Telegram accepted the message. Never rejects. */
 async function sendTelegram(text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return;
+  if (!token || !chatId) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' }),
+      signal: AbortSignal.timeout(10_000),
     });
+    if (!response.ok) console.warn('Telegram refused the message: HTTP', response.status);
+    return response.ok;
   } catch (err) {
     console.warn('Telegram notification failed:', err.message);
+    return false;
   }
 }
 
@@ -223,6 +229,7 @@ export function recommendedAction(convictionLabel, lastDir) {
 // ON CONFLICT DO NOTHING (ignoreDuplicates) means the first write wins if the
 // cron fires twice in a single day.
 async function writeDecisionLog(symbol, conviction, lastCommitted) {
+  if (conviction.insufficientData) return; // No score was calculated, so there is no rating to keep.
   try {
     const today = new Date().toISOString().slice(0, 10);
     const lastDir = lastCommitted?.signal?.startsWith('buy') ? 'buy'
@@ -302,19 +309,21 @@ const runDailySummary = async (req, res) => {
       const chg = r.changePercent != null
         ? `${r.changePercent >= 0 ? '+' : ''}${r.changePercent.toFixed(2)}%`
         : '—';
-      const convLabel = r.conviction?.label ?? 'Neutral';
-      const score = r.conviction?.score != null
-        ? ` (${r.conviction.score >= 0 ? '+' : ''}${r.conviction.score})`
-        : '';
-      const dot = convictionEmoji(convLabel);
+      const { label, score, insufficientData } = r.conviction;
+      const rating = insufficientData ? 'not enough history' : `<b>${label}</b> (${score >= 0 ? '+' : ''}${score})`;
+      const dot = convictionEmoji(insufficientData ? null : label);
       const lastSig = r.lastSignal ? `\n    ↳ Last signal: ${r.lastSignal}` : '';
-      return `${dot} <b>${r.symbol}</b>  ${price}  ${chg}\n    Rating: <b>${convLabel}</b>${score}${lastSig}`;
+      return `${dot} <b>${r.symbol}</b>  ${price}  ${chg}\n    Signal score: ${rating}${lastSig}`;
     });
 
     const text = `<b>📊 Daily Watchlist — ${date}</b>\n\n${lines.join('\n\n')}`;
-    await sendTelegram(text);
+    const sent = await sendTelegram(text);
 
-    res.json({ sent: true, symbols: valid.length });
+    res.json({
+      sent,
+      symbols: valid.length,
+      ...(sent ? {} : { reason: 'Telegram is not set up or did not accept the message.' }),
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -358,7 +367,7 @@ router.post('/', async (req, res) => {
       .from('alerts')
       .insert({
         user_id: req.user.id,
-        symbol: symbol.trim().toUpperCase(),
+        symbol: normalizeSymbol(symbol),
         rule_type: ruleType,
         threshold: needsThreshold ? parsedThreshold : null,
       })

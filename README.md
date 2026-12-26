@@ -167,15 +167,16 @@ The alerts, portfolio, and accountability features need two one-time steps:
    `backend/sql/decision_log.sql` defines the daily-rating archive. The archive
    reader reports missing or unreadable tables as unavailable, not empty history.
 2. **`CRON_SECRET`** — set this env var in Vercel so the weekday alerts cron
-   (`vercel.json` → `/api/alerts/run`, 20:30 UTC Mon–Fri) can authenticate. Without it
-   the run endpoint rejects everything.
+   and daily summary (`vercel.json` → `/api/alerts/run` at 22:00 and
+   `/api/alerts/daily-summary` at 22:30 UTC, Mon–Fri, after the US close all year)
+   can authenticate. Without it both endpoints reject everything.
 
 Feature map:
 - **Grounded assistant** — `/api/analytics/chat` accepts a `symbol`; the server injects live quote/indicators/conviction/forecast/news into the prompt.
-- **Watchlist scan** — `GET /api/watchlist/scan` ranks your watchlist by ensemble conviction (auth required).
-- **Forecast accountability** — eligible daily Yahoo `/insights` calls with structurally valid observations attempt to save a forecast row. The response reports `saved`, `failed`, `not_configured` or `not_eligible`. A later request can replace the same symbol/UTC-date/model row. `GET /api/analytics/accountability?symbol=` grades stored forecasts against subsequent observations; these legacy records are not a complete request history.
+- **Watchlist** — adding a ticker Yahoo does not know returns 404 with `code: "SYMBOL_NOT_FOUND"`; if Yahoo is down the ticker is still saved. `GET /api/watchlist/quotes` returns the latest price and change for up to 60 tickers, each with `status` `ok`, `not_found` or `unavailable`, cached for 5 minutes. `GET /api/watchlist/scan` ranks up to 60 tickers by signal score, lists unknown ones in `notFound`, and marks one with too little history `insufficientData`. Both need sign-in and send at most 6 requests at once.
+- **Forecast accountability** — eligible daily Yahoo `/insights` calls from signed-in users with structurally valid observations attempt to save a forecast row. The response reports `saved`, `failed`, `not_configured`, `not_eligible` or, without a valid sign-in, `sign_in_required`. A later request can replace the same symbol/UTC-date/model row. `GET /api/analytics/accountability?symbol=` grades stored forecasts against subsequent observations; these legacy records are not a complete request history.
 - **Classification audit** — the dashboard's “Explain this state” panel shows current calculation inputs and recording status. Authenticated `GET /api/analytics/recorded-history?symbol=AAPL` reads up to 60 existing daily-summary and forecast records per archive, with separate availability states and retention limitations. Daily ratings keep the first observation per symbol/UTC date; they are not written by dashboard page requests. Legacy archives lack full settings and source snapshots, so an exact past reversal cannot always be reconstructed. See the [classification audit](docs/market-research-roadmap.md#classification-consistency-and-recording-audit).
-- **Alerts** — CRUD under `/api/alerts` (auth), rules: price above/below, confirmed RSI overbought/oversold, conviction flip; events surface in the Alerts tab.
+- **Alerts** — CRUD under `/api/alerts` (auth), rules: price above/below, confirmed RSI overbought/oversold, and the signal score turning from buy to sell or back (a neutral spell in between does not reset it). Events surface in the Alerts tab and, if `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, on Telegram. The daily summary answers `sent: true` only if Telegram accepted it.
 - **Ensemble weights** — `?weights={"sma":0.3,...}` on `/insights` and `/evaluate`; `indicator=ensemble` backtests the weighted vote as a strategy (±0.3 score crossings).
 - **Portfolio** — `/api/positions` (auth) with live P&L and a same-period SPY benchmark.
 

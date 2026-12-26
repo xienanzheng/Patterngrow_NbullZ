@@ -3,11 +3,11 @@
   "crons": [
     {
       "path": "/api/alerts/run",
-      "schedule": "30 20 * * 1-5"
+      "schedule": "0 22 * * 1-5"
     },
     {
       "path": "/api/alerts/daily-summary",
-      "schedule": "0 21 * * 1-5"
+      "schedule": "30 22 * * 1-5"
     }
   ],
   "builds": [

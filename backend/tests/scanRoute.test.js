@@ -17,7 +17,7 @@ vi.mock('../utils/marketData.js', async (importOriginal) => {
 
 const app = (await import('../index.js')).default;
 const { computeSignals } = await import('../utils/computeSignals.js');
-const { fetchYahooHistory } = await import('../utils/marketData.js');
+const { fetchYahooHistory, SymbolNotFoundError } = await import('../utils/marketData.js');
 const { supabaseAdmin } = await import('../utils/supabaseClient.js');
 
 describe('GET /api/watchlist/scan', () => {
@@ -56,5 +56,57 @@ describe('GET /api/watchlist/scan', () => {
     const dashboard = await computeSignals('DOWN', { range: '3mo', interval: '1d' });
     expect(res.body.rows[1].conviction).toMatchObject({ score: dashboard.conviction.score, label: dashboard.conviction.label });
     expect(res.body.rows[1].probUp).toBe(dashboard.directional.probUp);
+  });
+
+  // Scans are limited per user, so each test signs in as someone else.
+  const scan = async (userId, symbols) => {
+    vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: userId } }, error: null });
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue({
+      select: () => ({ eq: async () => ({ data: symbols.map((symbol) => ({ symbol })), error: null }) }),
+    });
+    const res = await request(app).get('/api/watchlist/scan').set('Authorization', 'Bearer fake');
+    expect(res.status).toBe(200);
+    return res.body;
+  };
+  const bars = (length) => Array.from({ length }, (_, i) => ({
+    date: new Date(Date.UTC(2024, 0, 1 + i)).toISOString(), open: 100 + i, close: 100 + i, high: 101 + i, low: 99 + i, volume: 1000, source: 'yahoo',
+  }));
+
+  it('names unknown tickers apart from ones that failed for another reason', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchYahooHistory.mockImplementation(async (symbol) => {
+      if (symbol === 'ZZZZQ') throw new SymbolNotFoundError(symbol);
+      if (symbol === 'DOWN') throw new Error('timed out');
+      return bars(120);
+    });
+    const body = await scan('user-2', ['AAPL', 'ZZZZQ', 'DOWN']);
+    expect(body.rows.map((row) => row.symbol)).toEqual(['AAPL']);
+    expect(body.notFound).toEqual(['ZZZZQ']);
+    expect(body.skipped).toBe(1);
+  });
+
+  it('covers 60 symbols, six requests at a time', async () => {
+    let active = 0;
+    let most = 0;
+    fetchYahooHistory.mockImplementation(async () => {
+      active += 1;
+      most = Math.max(most, active);
+      await new Promise((resolve) => { setTimeout(resolve, 1); });
+      active -= 1;
+      return bars(40);
+    });
+    const body = await scan('user-3', Array.from({ length: 65 }, (_, i) => `SYM${i}`));
+    expect(body.rows).toHaveLength(60);
+    expect(most).toBe(6);
+  });
+
+  it('marks a new listing instead of scoring it neutral', async () => {
+    fetchYahooHistory.mockImplementation(async (symbol) => bars(symbol === 'NEWCO' ? 20 : 120));
+    const { rows } = await scan('user-4', ['NEWCO', 'AAPL']);
+    expect(rows.map((row) => [row.symbol, row.conviction.insufficientData])).toEqual([['AAPL', false], ['NEWCO', true]]);
+  });
+
+  it('answers the full shape for an empty watchlist', async () => {
+    expect(await scan('user-5', [])).toMatchObject({ rows: [], notFound: [], skipped: 0 });
   });
 });

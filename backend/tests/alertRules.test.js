@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import app from '../index.js';
@@ -67,6 +68,41 @@ describe('evaluateAlertRule', () => {
     expect(primed.triggered).toBe(false);
     expect(primed.newState).toBe('bullish');
   });
+
+  // Feeds each run the state the last one saved, as the cron route does.
+  const flips = (labels, lastState = null) => {
+    const alert = { symbol: 'AAPL', rule_type: 'conviction_flip', last_state: lastState };
+    return labels.map((label) => {
+      const outcome = evaluateAlertRule(alert, ctx({ conviction: { score: 0.2, label, votes: {} } }));
+      alert.last_state = outcome.newState;
+      return { fired: outcome.triggered, saved: outcome.newState };
+    });
+  };
+
+  it('remembers the last buy or sell side through a neutral spell', () => {
+    expect(flips(['Buy', 'Neutral', 'Sell'])).toEqual([
+      { fired: false, saved: 'bullish' }, { fired: false, saved: 'bullish' }, { fired: true, saved: 'bearish' },
+    ]);
+    expect(flips(['Buy', 'Neutral', 'Buy']).some((run) => run.fired)).toBe(false);
+    // A neutral start is not a side, so the first real one is remembered without an alert.
+    expect(flips(['Neutral', 'Sell', 'Neutral', 'Strong Buy']).map((run) => run.fired)).toEqual([false, false, false, true]);
+    expect(flips(['Neutral', 'Sell'], 'neutral').map((run) => run.fired)).toEqual([false, false]);
+  });
+
+  it('says what happened in plain words', () => {
+    const flipped = evaluateAlertRule(
+      { symbol: 'AAPL', rule_type: 'conviction_flip', last_state: 'bullish' },
+      ctx({ conviction: { score: -0.7, label: 'Strong Sell', votes: {} } }),
+    );
+    expect(flipped.message).toBe('AAPL signal score turned from buy to sell: -0.70 (Strong Sell).');
+
+    const above = { symbol: 'AAPL', rule_type: 'price_above', threshold: 95 };
+    const below = { symbol: 'AAPL', rule_type: 'price_below', threshold: 105 };
+    expect(evaluateAlertRule(above, ctx({ sessionFinished: true })).message).toBe('AAPL closed at 100.00, above your 95.00 level.');
+    expect(evaluateAlertRule(below, ctx({ sessionFinished: true })).message).toBe('AAPL closed at 100.00, below your 105.00 level.');
+    expect(evaluateAlertRule(above, ctx({ sessionFinished: false })).message).toBe('AAPL last price 100.00, above your 95.00 level.');
+    expect(evaluateAlertRule(below, ctx({ sessionFinished: false })).message).toBe('AAPL last price 100.00, below your 105.00 level.');
+  });
 });
 
 describe('alerts routes', () => {
@@ -100,6 +136,7 @@ describe('scheduled runs', () => {
   let writes;
   let priceRequests;
   let closes;
+  let telegram;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T22:00:00Z') }); // Wednesday, 17:00 in New York
@@ -126,8 +163,13 @@ describe('scheduled runs', () => {
       for (const step of ['select', 'eq', 'order', 'limit']) query[step] = () => query;
       return query;
     });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
+    telegram = { messages: [], answer: async () => new Response(JSON.stringify({ ok: true })) };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
       const url = new URL(target);
+      if (url.hostname === 'api.telegram.org') {
+        telegram.messages.push(JSON.parse(init.body).text);
+        return telegram.answer();
+      }
       priceRequests.push(`${url.pathname.split('/').at(-1)} ${url.searchParams.get('range')} ${url.searchParams.get('interval')}`);
       const lastOpen = Date.parse('2026-12-23T14:30:00Z') / 1000;
       return new Response(JSON.stringify({ chart: { result: [{
@@ -153,6 +195,69 @@ describe('scheduled runs', () => {
     expect((await run('run')).status).toBe(200);
     expect((await run('daily-summary')).status).toBe(200);
     expect(priceRequests).toEqual(['AAPL 1y 1d', 'MSFT 1y 1d']);
+  });
+
+  const priceAlert = { id: 'alert-1', user_id: 'user-1', symbol: 'AAPL', rule_type: 'price_above', threshold: 300, last_state: 'below' };
+
+  it.each([
+    ['after the close', '2026-12-23T22:00:00Z', 'AAPL closed at 349.00, above your 300.00 level.'],
+    ['during trading', '2026-12-23T18:00:00Z', 'AAPL last price 349.00, above your 300.00 level.'],
+  ])('describe the price correctly %s', async (_label, now, message) => {
+    vi.setSystemTime(new Date(now));
+    tables.alerts = [priceAlert];
+    expect((await run('run')).body).toMatchObject({ evaluated: 1, triggered: 1 });
+    expect(writes.find((write) => write.table === 'alert_events').row.message).toBe(message);
+    expect(writes.find((write) => write.table === 'alerts').row.last_state).toBe('above');
+  });
+
+  describe('daily summary delivery', () => {
+    beforeEach(() => {
+      vi.stubEnv('TELEGRAM_BOT_TOKEN', 'test-bot');
+      vi.stubEnv('TELEGRAM_CHAT_ID', 'test-chat');
+      tables.watchlists = [{ symbol: 'AAPL' }];
+    });
+
+    it('reports sent only when Telegram accepted the message', async () => {
+      expect((await run('daily-summary')).body).toEqual({ sent: true, symbols: 1 });
+      expect(telegram.messages).toHaveLength(1);
+      expect(telegram.messages[0]).toMatch(/<b>AAPL<\/b> {2}\$349\.00[\s\S]*Signal score: <b>/);
+    });
+
+    it.each([
+      ['refuses it', () => { telegram.answer = async () => new Response('{"ok":false}', { status: 400 }); }],
+      ['cannot be reached', () => { telegram.answer = async () => { throw new Error('offline'); }; }],
+      ['is not set up', () => { vi.stubEnv('TELEGRAM_BOT_TOKEN', ''); }],
+    ])('reports not sent when Telegram %s', async (_label, breakIt) => {
+      breakIt();
+      const response = await run('daily-summary');
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ sent: false, symbols: 1, reason: 'Telegram is not set up or did not accept the message.' });
+    });
+
+    it('never calls a new listing neutral', async () => {
+      closes = closes.slice(0, 20);
+      await run('daily-summary');
+      expect(telegram.messages[0]).toContain('Signal score: not enough history');
+      expect(telegram.messages[0]).not.toContain('Neutral');
+      expect(writes.filter((write) => write.table === 'decision_log')).toEqual([]);
+    });
+  });
+
+  it('save alerts under the normalised ticker', async () => {
+    vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+    const insert = vi.fn(() => ({ select: () => ({ single: async () => ({ data: {}, error: null }) }) }));
+    supabaseAdmin.from.mockReturnValue({ insert });
+    await request(app).post('/api/alerts').set('Authorization', 'Bearer fake')
+      .send({ symbol: ' brk.b ', ruleType: 'conviction_flip' });
+    expect(insert.mock.calls[0][0].symbol).toBe('BRK-B');
+  });
+
+  it('are timed after the US close in summer and winter', async () => {
+    const { crons } = JSON.parse(await readFile(new URL('../../vercel.json', import.meta.url), 'utf8'));
+    expect(crons).toEqual([
+      { path: '/api/alerts/run', schedule: '0 22 * * 1-5' },
+      { path: '/api/alerts/daily-summary', schedule: '30 22 * * 1-5' },
+    ]);
   });
 });
 

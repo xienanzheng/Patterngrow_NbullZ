@@ -28,7 +28,7 @@ export const chatLimiter = rateLimit({
   message: { error: 'Chat rate limit reached (20/hour). Try again later.' },
 });
 
-// GET /watchlist/scan fans out up to 20 parallel Yahoo history fetches per call —
+// GET /watchlist/scan makes up to 60 Yahoo history requests per call, six at a time —
 // cap per-user polling so one user can't exhaust the shared upstream quota.
 export const scanLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
@@ -37,6 +37,16 @@ export const scanLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? req.ip,
   message: { error: 'Scan rate limit reached (5 per 5 minutes). Try again later.' },
+});
+
+// GET /watchlist/quotes makes up to 60 requests per call, but prices are cached for 5 minutes.
+export const quotesLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip,
+  message: { error: 'Watchlist price limit reached (20/minute). Try again later.' },
 });
 
 // GET /positions fetches up to 30 quotes + 1 SPY history per call — throttle

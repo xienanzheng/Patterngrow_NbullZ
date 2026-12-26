@@ -16,6 +16,7 @@ import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits
 
 import { getResearchSnapshot, validateResearchQuery } from '../utils/researchService.js';
 import { getProviderStatus } from '../utils/providerStatus.js';
+import { getUserFromRequest } from '../utils/supabaseClient.js';
 import { searchSymbols } from '../utils/symbolSearch.js';
 
 const router = express.Router();
@@ -231,25 +232,29 @@ router.get('/insights', async (req, res) => {
     if (initialCapital != null && (!Number.isFinite(Number(initialCapital)) || Number(initialCapital) <= 0 || Number(initialCapital) > 1_000_000_000)) {
       return res.status(400).json({ error: 'Initial capital must be positive and at most 1,000,000,000.' });
     }
-    const payload = await computeSignals(query.symbol, {
-      range: query.range,
-      interval: query.interval,
-      indicator,
-      forecastModel,
-      forecastHorizon: forecastHorizon ? Number(forecastHorizon) : undefined,
-      initialCapital: initialCapital ? Number(initialCapital) : undefined,
-      weights: parseWeightsParam(req.query.weights),
-    });
+    const [payload, { user }] = await Promise.all([
+      computeSignals(query.symbol, {
+        range: query.range,
+        interval: query.interval,
+        indicator,
+        forecastModel,
+        forecastHorizon: forecastHorizon ? Number(forecastHorizon) : undefined,
+        initialCapital: initialCapital ? Number(initialCapital) : undefined,
+        weights: parseWeightsParam(req.query.weights),
+      }),
+      getUserFromRequest(req),
+    ]);
 
     const metadata = await getTickerMetadata(query.symbol);
 
     const recording = {
-      forecast: { status: 'not_eligible', mode: 'replaces_same_day_model' },
+      forecast: { status: user ? 'not_eligible' : 'sign_in_required', mode: 'replaces_same_day_model' },
       rating: { status: 'not_recorded_by_this_request', mode: 'daily_summary_first_observation' },
     };
     // Accountability: record today's forecast so it can be graded later.
-    // Only daily observations with enough verified structure can produce a daily snapshot.
-    if (interval === '1d' && payload.research?.quality?.status === 'ok' && payload.dataSource === 'yahoo' && payload.forecast?.length && payload.latestClose != null) {
+    // Only a signed-in visitor writes to the shared record, and only daily observations with
+    // enough verified structure can produce a daily snapshot.
+    if (user && interval === '1d' && payload.research?.quality?.status === 'ok' && payload.dataSource === 'yahoo' && payload.forecast?.length && payload.latestClose != null) {
       const lastPoint = payload.forecast.at(-1);
       // Awaited: on Vercel, un-awaited I/O can be frozen with the instance
       // before it completes, silently losing the snapshot.

@@ -18,6 +18,7 @@ vi.mock('../utils/rateLimits.js', () => {
 
 const { computeSignals } = await import('../utils/computeSignals.js');
 const { isForecastRecordingConfigured, logForecastSnapshot } = await import('../utils/accountability.js');
+const { supabaseAdmin } = await import('../utils/supabaseClient.js');
 const analyticsRouter = (await import('../routes/analytics.js')).default;
 const app = express();
 app.use('/api/analytics', analyticsRouter);
@@ -33,12 +34,17 @@ beforeEach(() => {
   isForecastRecordingConfigured.mockReturnValue(true);
   logForecastSnapshot.mockResolvedValue(true);
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected external request'));
+  vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async (token) => (token === 'valid-token'
+    ? { data: { user: { id: 'user-1' } }, error: null }
+    : { data: { user: null }, error: { message: 'invalid token' } }));
 });
 afterEach(() => vi.restoreAllMocks());
 
+const signedIn = (query) => request(app).get(`/api/analytics/insights${query}`).set('Authorization', 'Bearer valid-token');
+
 describe('insights recording visibility', () => {
   it('reports a successful forecast write separately from the daily rating archive', async () => {
-    const response = await request(app).get('/api/analytics/insights?symbol=AAPL');
+    const response = await signedIn('?symbol=AAPL');
     expect(response.status).toBe(200);
     expect(response.body.recording).toEqual({
       forecast: { status: 'saved', mode: 'replaces_same_day_model' },
@@ -46,16 +52,24 @@ describe('insights recording visibility', () => {
     });
     expect(logForecastSnapshot).toHaveBeenCalledOnce();
   });
+  it.each([['no token', null], ['an invalid token', 'Bearer made-up']])('records nothing for a visitor with %s', async (_label, header) => {
+    const pending = request(app).get('/api/analytics/insights?symbol=AAPL');
+    const response = await (header ? pending.set('Authorization', header) : pending);
+    expect(response.status).toBe(200);
+    expect(response.body.latestClose).toBe(100);
+    expect(response.body.recording.forecast.status).toBe('sign_in_required');
+    expect(logForecastSnapshot).not.toHaveBeenCalled();
+  });
   it('does not present a best-effort write failure as a saved record', async () => {
     logForecastSnapshot.mockResolvedValue(false);
-    const response = await request(app).get('/api/analytics/insights?symbol=AAPL');
+    const response = await signedIn('?symbol=AAPL');
     expect(response.status).toBe(200);
     expect(response.body.recording.forecast.status).toBe('failed');
     expect(response.body.latestClose).toBe(100);
   });
   it('makes missing database configuration explicit without attempting a write', async () => {
     isForecastRecordingConfigured.mockReturnValue(false);
-    const response = await request(app).get('/api/analytics/insights?symbol=AAPL');
+    const response = await signedIn('?symbol=AAPL');
     expect(response.body.recording.forecast.status).toBe('not_configured');
     expect(logForecastSnapshot).not.toHaveBeenCalled();
   });
@@ -67,7 +81,7 @@ describe('insights recording visibility', () => {
     ['?symbol=AAPL', { latestClose: null }],
   ])('reports ineligible observations without claiming a saved snapshot: %s %j', async (query, changes) => {
     computeSignals.mockResolvedValue({ ...payload(), ...changes });
-    const response = await request(app).get(`/api/analytics/insights${query}`);
+    const response = await signedIn(query);
     expect(response.body.recording.forecast.status).toBe('not_eligible');
     expect(logForecastSnapshot).not.toHaveBeenCalled();
   });
