@@ -1,24 +1,35 @@
 import express from 'express';
 import {
   backtestStrategy,
+  hasClose,
+  POSITION_SIZING,
   runBuyAndHoldSimulationDetailed,
   runTradingSimulationDetailed,
+  sessionDate,
 } from '../utils/backtesting.js';
+import { maxDrawdownPct } from '../utils/evaluation.js';
 import { fetchYahooHistory } from '../utils/marketData.js';
 import { evaluateLimiter } from '../utils/rateLimits.js';
 
 const router = express.Router();
 
-function maxDrawdown(series) {
-  let peak = -Infinity;
-  let maxDd = 0;
-  for (const row of series) {
-    if (row.value > peak) peak = row.value;
-    if (!Number.isFinite(peak) || peak === 0) continue;
-    const dd = (row.value - peak) / peak;
-    if (dd < maxDd) maxDd = dd;
-  }
-  return maxDd;
+// Each period loads the next longer range, so the indicators have settled before it starts.
+// Yahoo answers `max` with monthly bars even when daily ones are asked for, so the two
+// longest ask for a number of years instead.
+const RANGE_TO_LOAD = {
+  '1mo': '3mo', '3mo': '6mo', '6mo': '1y', '1y': '2y', '2y': '5y', '5y': '10y', '10y': '11y', max: '100y',
+};
+
+// First calendar date of a period that ends on `lastDate`.
+function periodStart(lastDate, period) {
+  if (period === 'max') return '';
+  const months = parseInt(period, 10) * (period.endsWith('y') ? 12 : 1);
+  const start = new Date(`${lastDate}T00:00:00Z`);
+  const day = start.getUTCDate();
+  start.setUTCMonth(start.getUTCMonth() - months);
+  // 31 March less one month is the end of February, not 3 March.
+  if (start.getUTCDate() !== day) start.setUTCDate(0);
+  return start.toISOString().slice(0, 10);
 }
 
 function normalizeTrades(trades) {
@@ -39,7 +50,7 @@ function buildResult(sim, capital) {
     metrics: {
       finalValue,
       totalReturn: ((finalValue / capital) - 1) * 100,
-      maxDrawdown: maxDrawdown(equity) * 100,
+      maxDrawdown: maxDrawdownPct(equity, capital),
     },
   };
 }
@@ -71,6 +82,9 @@ router.post('/run', evaluateLimiter, async (req, res) => {
     if (!VALID_STRATEGIES.includes(strategy)) {
       return res.status(400).json({ error: `strategy must be one of: ${VALID_STRATEGIES.join(', ')}` });
     }
+    if (!Object.hasOwn(RANGE_TO_LOAD, period)) {
+      return res.status(400).json({ error: `period must be one of: ${Object.keys(RANGE_TO_LOAD).join(', ')}` });
+    }
 
     const simOpts = {
       stopLossPct: Number(stopLossPct) > 0 ? Number(stopLossPct) / 100 : null,
@@ -80,24 +94,48 @@ router.post('/run', evaluateLimiter, async (req, res) => {
       return res.status(400).json({ error: 'stopLossPct and takeProfitPct must be less than 100' });
     }
 
-    const [targetHistory, benchHistory] = await Promise.all([
-      fetchYahooHistory(symbol.toUpperCase(), period, '1d'),
-      fetchYahooHistory(benchmark.toUpperCase(), period, '1d'),
-    ]);
+    const [target, bench] = (await Promise.all([
+      fetchYahooHistory(symbol.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
+      fetchYahooHistory(benchmark.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
+    ])).map((history) => history.filter(hasClose));
 
-    if (!targetHistory.length) {
+    if (!target.length) {
       return res.status(422).json({ error: `No price data found for ${symbol}` });
     }
-    if (!benchHistory.length) {
+    if (!bench.length) {
       return res.status(422).json({ error: `No price data found for benchmark ${benchmark}` });
     }
 
-    const { signals: targetSignals } = backtestStrategy(targetHistory, strategy);
+    // Both start and end on a day when both have a price.
+    const targetDates = target.map(sessionDate);
+    const benchDates = bench.map(sessionDate);
+    const inBench = new Set(benchDates);
+    const common = targetDates.filter((date) => inBench.has(date));
+    if (!common.length) {
+      return res.status(422).json({ error: `${symbol} and ${benchmark} have no dates in common.` });
+    }
+    const to = common.at(-1);
+    const firstDate = periodStart(to, period);
+    const from = common.find((date) => date >= firstDate);
 
-    const targetSim = runTradingSimulationDetailed(targetHistory, targetSignals, capital, simOpts);
-    const benchSim = runBuyAndHoldSimulationDetailed(benchHistory, capital);
+    const { signals } = backtestStrategy(target, strategy);
+    const start = targetDates.indexOf(from);
+    const end = targetDates.lastIndexOf(to) + 1;
+    const targetSim = runTradingSimulationDetailed(
+      target.slice(start, end), signals.slice(start, end), capital, { ...simOpts, priorSignal: signals[start - 1] },
+    );
+    const benchSim = runBuyAndHoldSimulationDetailed(
+      bench.slice(benchDates.indexOf(from), benchDates.lastIndexOf(to) + 1), capital,
+    );
 
     res.json({
+      symbol: symbol.toUpperCase(),
+      benchmarkSymbol: benchmark.toUpperCase(),
+      strategy,
+      period,
+      from,
+      to,
+      sizing: POSITION_SIZING,
       target: buildResult(targetSim, capital),
       benchmark: buildResult(benchSim, capital),
     });
