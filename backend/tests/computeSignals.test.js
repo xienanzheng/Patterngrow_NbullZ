@@ -373,8 +373,8 @@ describe('bars before the chart', () => {
       price = (age) => ({ close: 1000 - age });
       const { technicalSummary } = await computeSignals('AAPL', { range, interval });
       expect(technicalSummary).toContain(`from the previous ${name}.`);
-      expect(technicalSummary).toContain(`RSI has been at or above 70 for 2+ ${name}s (3-bar average 100.00, latest 100.00).`);
-      expect(technicalSummary).toContain(`ADX has been at or above 25 for 2+ ${name}s`);
+      expect(technicalSummary).toContain(`RSI has been at 70 or more for at least two ${name}s (3-bar average 100.00, latest 100.00).`);
+      expect(technicalSummary).toContain(`ADX has been at 25 or more for at least two ${name}s`);
       if (interval !== '1d') expect(technicalSummary).not.toContain('session');
     },
   );
@@ -405,9 +405,9 @@ describe('technical summary', () => {
   });
 
   it('prints the RSI value it tested beside the latest one', () => {
-    expect(summary({ rsi14: 67, rsiSmoothed3: 72.9 })).toBe(`RSI has been at or above 70 for 2+ sessions (3-bar average 72.90, latest 67.00). ${SCORE}`);
-    expect(summary({ rsi14: 31, rsiSmoothed3: 28 })).toBe(`RSI has been at or below 30 for 2+ sessions (3-bar average 28.00, latest 31.00). ${SCORE}`);
-    expect(summary({ rsi14: 71, rsiSmoothed3: 65 })).toBe(`RSI has not stayed at or above 70, or at or below 30, for 2 sessions (3-bar average 65.00, latest 71.00). ${SCORE}`);
+    expect(summary({ rsi14: 67, rsiSmoothed3: 72.9 })).toBe(`RSI has been at 70 or more for at least two sessions (3-bar average 72.90, latest 67.00). ${SCORE}`);
+    expect(summary({ rsi14: 31, rsiSmoothed3: 28 })).toBe(`RSI has been at 30 or less for at least two sessions (3-bar average 28.00, latest 31.00). ${SCORE}`);
+    expect(summary({ rsi14: 71, rsiSmoothed3: 65 })).toBe(`RSI has not held at 70 or more, or 30 or less, for two sessions (3-bar average 65.00, latest 71.00). ${SCORE}`);
   });
 
   it.each([
@@ -421,9 +421,9 @@ describe('technical summary', () => {
 
   it('confirms a trend only when it lasted, and favours nobody on a tie', () => {
     expect(summary({ adx14: 31.2, plusDI: 30, minusDI: 12.5 }))
-      .toBe(`ADX has been at or above 25 for 2+ sessions (now 31.20), a confirmed trend. Upward movement is the stronger (+DI 30.00, −DI 12.50). ${SCORE}`);
+      .toBe(`ADX has been at 25 or more for at least two sessions (now 31.20), a confirmed trend. Upward movement is the stronger (+DI 30.00, −DI 12.50). ${SCORE}`);
     expect(summary({ adx14: 18, plusDI: 12.5, minusDI: 30 }))
-      .toBe(`ADX is 18.00; a trend is confirmed at 25 or more for 2 sessions. Downward movement is the stronger (+DI 12.50, −DI 30.00). ${SCORE}`);
+      .toBe(`ADX is 18.00; a trend is confirmed at 25 or more for two sessions. Downward movement is the stronger (+DI 12.50, −DI 30.00). ${SCORE}`);
     expect(summary({ adx14: 18, plusDI: 20, minusDI: 20 }))
       .toContain('Upward and downward movement are equal (+DI 20.00, −DI 20.00).');
   });

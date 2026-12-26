@@ -154,9 +154,9 @@ export function buildTechnicalSummary({
   if (rsi14 != null) {
     const smoothed = measurements.map((row) => row.rsiSmoothed3);
     const values = `(3-bar average ${formatNumber(rsiSmoothed3)}, latest ${formatNumber(rsi14)})`;
-    if (confirmedState(smoothed, (v) => v >= 70)) parts.push(`RSI has been at or above 70 for 2+ ${bar}s ${values}.`);
-    else if (confirmedState(smoothed, (v) => v <= 30)) parts.push(`RSI has been at or below 30 for 2+ ${bar}s ${values}.`);
-    else parts.push(`RSI has not stayed at or above 70, or at or below 30, for 2 ${bar}s ${values}.`);
+    if (confirmedState(smoothed, (v) => v >= 70)) parts.push(`RSI has been at 70 or more for at least two ${bar}s ${values}.`);
+    else if (confirmedState(smoothed, (v) => v <= 30)) parts.push(`RSI has been at 30 or less for at least two ${bar}s ${values}.`);
+    else parts.push(`RSI has not held at 70 or more, or 30 or less, for two ${bar}s ${values}.`);
   }
 
   if (macdDivergence != null) {
@@ -168,8 +168,8 @@ export function buildTechnicalSummary({
 
   if (adx14 != null) {
     parts.push(trendConfirmed(measurements)
-      ? `ADX has been at or above 25 for 2+ ${bar}s (now ${formatNumber(adx14)}), a confirmed trend.`
-      : `ADX is ${formatNumber(adx14)}; a trend is confirmed at 25 or more for 2 ${bar}s.`);
+      ? `ADX has been at 25 or more for at least two ${bar}s (now ${formatNumber(adx14)}), a confirmed trend.`
+      : `ADX is ${formatNumber(adx14)}; a trend is confirmed at 25 or more for two ${bar}s.`);
     const stronger = side(plusDI, minusDI, 100);
     parts.push(`${stronger === 0
       ? 'Upward and downward movement are equal'
