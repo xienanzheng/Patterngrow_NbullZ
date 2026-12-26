@@ -281,3 +281,42 @@ Done with F3 and F4, which own these files.
 - [ ] Left from F2: on 1D and 5D, headlines from before the open mark the first bar; an extended line whose ends fall on one bar is hidden on that range with a note; the legend keeps a fixed height while hovering; axis decimals follow the visible prices.
 - [ ] Left from B4: signed-out visitors are told that recording needs sign-in; scan rows with `insufficientData` say "Not enough history".
 - [ ] The news score says how many headlines it covers and their dates, because Yahoo returns at most 20, which can be a single day.
+
+---
+
+## Part 6, the more accurate forecast
+
+Chosen by a test whose rules were written first. Methods were developed on 112 stocks up to 2021 and scored once on 112 other stocks, 6,720 forecasts from January 2022 to September 2026.
+
+| Method | Average miss, 5 / 20 / 60 days | Price inside the 80% range |
+|---|---|---|
+| One-year trend continued (the site before) | 4.25% / 8.81% / 16.42% | 83 / 83 / 82% |
+| Half of the four-year trend | 4.20% / 8.54% / 15.06% | 83 / 83 / 81% |
+| Last price kept, new range (chosen) | 4.19% / 8.50% / 14.90% | 79 / 79 / 79% |
+
+The gain over the old method is beyond chance for the price and for the range. Nothing beat "the price stays put", so the site gives a range and makes no claim about direction.
+
+### A1: Server
+
+**Files:** `predictions.js`, `computeSignals.js`, `evaluation.js`, `accountability.js`, `recordedHistory.js`, `assistantContext.js`, `backend/routes/{analytics,watchlist,alerts,preferences}.js`, `backend/mcp/` where they name a model, README files, tests. Create `docs/forecast-test.md`.
+
+- [ ] Model `steady` is the default and the only one offered, recorded and scanned. For h = 1..60, `value` is the last price and the 80% range is `value * exp(-/+ w(h))`, with
+      `w(h) = max(0.001, 0.87 * sqrt(h) * sum(g_j * x_j) / sum(g_j))`, `g_j = 1 / (j + h)^2`, j = 1 for the newest day, then a running maximum over h.
+      `x_j = ln(max(high, previous close, close, low) / min(high, previous close, close, low)) - 0.5 * ln(close / previous close)`; with no usable high or low, `x_j = 1.75 * |ln(close / previous close)| - 0.5 * ln(close / previous close)`.
+      The 68 and 95% ranges scale `w` by 0.994 / 1.282 and 1.960 / 1.282.
+- [ ] Rows without a close above 0 are dropped first. An unfinished session sets the last price but is not one of the days x_j. Fewer than 126 finished days gives no forecast, with the "not enough history" reason.
+- [ ] Tests compare with fixed numbers from the reference Python version to 1e-9, on a calm, a volatile, a gapped and a flat series, one with missing highs, and one after a 90% fall. Every range is finite, above 0, ordered and never narrows with h.
+- [ ] Saved settings and links that say drift, ar, montecarlo, simple, arima, holt or prophet read as `steady`. Old rows in the record keep their names and still display and grade.
+- [ ] Monte Carlo and its cloud are deleted. Drift and AR stay only as comparisons in `/evaluate`, labelled "One-year trend (old method)" and "Autoregression (old method)", next to `steady`.
+- [ ] A forecast whose value equals the last price makes no direction call: its direction result is `null` and is left out of the direction rate. Range hits and size of miss are graded as before.
+- [ ] No text, summary, scan row, alert or assistant context calls the middle of the range a target or gives a 60-day return of 0%. They give the range: "80% range in 60 trading days: $90 to $112".
+- [ ] `docs/forecast-test.md` states the rules, both stock lists, the results above, and the limits: the stocks are ones still listed today; the 60-day range held 74 to 85% of prices depending on the year; no price-only method sees a crash coming.
+
+### A2: Page
+
+**Files:** `PriceChart.jsx`, `ForecastCard.jsx`, `SettingsDrawer.jsx`, `WatchlistTable.jsx`, `AdvancedBacktest.jsx`, `Dashboard.jsx`, `dashboardState.js`, text helpers, tests.
+
+- [ ] The forecast-model choice is gone from the settings. The chart shades the 80% range around a level line at the last price, labelled "80% range".
+- [ ] ForecastCard leads with the range: "In 60 trading days: $90 to $112", "8 times in 10, based on how much this stock has been moving", then the measured record. One line says: "This is a range, not a direction. In our test of 112 stocks, no method beat assuming the price stays put."
+- [ ] The scan shows the range as minus and plus percentages instead of a 60-day return.
+- [ ] The second-opinion text reads: "TimesFM, an AI model from Google. In testing it missed by slightly more than the main forecast (12.8% against 12.1% at 60 days)."
