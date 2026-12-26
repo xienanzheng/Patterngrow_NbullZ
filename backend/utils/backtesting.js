@@ -15,6 +15,25 @@ const getClose = (row) => Number(row.close);
 // A blank close is a gap in the feed, not a price of $0 (Number(null) is 0).
 export const hasClose = (row) => Number.isFinite(Number(row?.close)) && Number(row.close) > 0;
 
+const dateFormats = new Map();
+
+// The exchange's own calendar date for a bar. A Sydney session starts on the UTC day before.
+export function sessionDate(row) {
+  const zone = row.datePrecision === 'timestamp' ? row.exchangeTimezone : null;
+  if (!zone) return String(row.date).slice(0, 10);
+  if (!dateFormats.has(zone)) {
+    let format = null;
+    try {
+      // Swedish dates are written YYYY-MM-DD.
+      format = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    } catch {
+      // An unknown zone name falls back to the UTC date.
+    }
+    dateFormats.set(zone, format);
+  }
+  return dateFormats.get(zone)?.format(new Date(row.date)) ?? String(row.date).slice(0, 10);
+}
+
 // Where a stands against b: 1 above, -1 below, 0 level. The average of an unchanged
 // price can differ from it in the last binary digit; that is level, not a move.
 const side = (a, b, scale) => (Math.abs(a - b) <= scale * 1e-9 ? 0 : Math.sign(a - b));

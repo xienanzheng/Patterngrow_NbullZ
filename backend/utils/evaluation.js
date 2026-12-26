@@ -1,10 +1,19 @@
 // Walk-forward evaluation. Everything here is deliberately out-of-sample:
 // a fold's model only ever sees that fold's train slice.
 
-import { backtestStrategy, runTradingSimulationDetailed } from './backtesting.js';
+import {
+  backtestStrategy,
+  hasClose,
+  POSITION_SIZING,
+  runBuyAndHoldSimulationDetailed,
+  runTradingSimulationDetailed,
+  sessionDate,
+} from './backtesting.js';
 import { predictFuturePrices } from './predictions.js';
 
-export function walkForwardSplits(history, { folds = 4, horizon = 10, minTrain = 60 } = {}) {
+// Rows without a close are dropped here, so no fold ever reads one as a price of $0.
+export function walkForwardSplits(rows, { folds = 4, horizon = 10, minTrain = 60 } = {}) {
+  const history = rows.filter(hasClose);
   const n = history.length;
   const required = minTrain + folds * horizon;
   if (n < required) {
@@ -100,8 +109,9 @@ export function evaluateNaiveBaseline(history, { folds = 4, horizon = 10, minTra
   return { model: 'naive', folds: contributing, horizon, ...averageMetrics(perFold) };
 }
 
-export function maxDrawdownPct(portfolio) {
-  let peak = -Infinity;
+// `startingValue` is the capital before the first row, so a loss on day one counts.
+export function maxDrawdownPct(portfolio, startingValue = -Infinity) {
+  let peak = startingValue;
   let maxDd = 0;
   portfolio.forEach(({ value }) => {
     if (value > peak) peak = value;
@@ -110,7 +120,7 @@ export function maxDrawdownPct(portfolio) {
   return maxDd * 100;
 }
 
-export function evaluateStrategy(history, indicator, {
+export function evaluateStrategy(rows, indicator, {
   initialCapital = 10000,
   trainFraction = 0.7,
   transactionCostPct = 0.001,
@@ -118,6 +128,7 @@ export function evaluateStrategy(history, indicator, {
   stopLossPct = null,
   weights = null,
 } = {}) {
+  const history = rows.filter(hasClose);
   if (history.length < 40) throw new Error('Need at least 40 bars to evaluate a strategy.');
   const splitIdx = Math.floor(history.length * trainFraction);
   // Indicators in this codebase are strictly backward-looking, so computing
@@ -125,31 +136,31 @@ export function evaluateStrategy(history, indicator, {
   // held-out window is simulated.
   const { signals } = backtestStrategy(history, indicator, { weights });
   const testHistory = history.slice(splitIdx);
-  // Include the final training bar so its close-derived signal can execute at
-  // the first held-out bar. Drop that seed bar from the returned equity curve.
-  const simulationHistory = history.slice(splitIdx - 1);
-  const simulationSignals = signals.slice(splitIdx - 1);
-  const simulation = runTradingSimulationDetailed(
-    simulationHistory,
-    simulationSignals,
+  const costs = { transactionCostPct, slippagePct };
+  // The signal of the final training bar can execute at the first held-out open,
+  // which is also where buy and hold starts.
+  const { portfolio, trades, costsPaid, roundTrips } = runTradingSimulationDetailed(
+    testHistory,
+    signals.slice(splitIdx),
     initialCapital,
-    { transactionCostPct, slippagePct, stopLossPct },
+    { ...costs, stopLossPct, priorSignal: signals[splitIdx - 1] },
   );
-  const portfolio = simulation.portfolio.slice(1);
-  const { trades, costsPaid } = simulation;
-  const finalValue = portfolio.at(-1)?.value ?? initialCapital;
-  const firstClose = Number(testHistory[0].close);
-  const lastClose = Number(testHistory.at(-1).close);
-  const exits = trades.filter((t) => t.type === 'sell' || t.type === 'stop');
-  const wins = exits.filter((t) => (t.pnlPct ?? 0) > 0).length;
+  const buyHold = runBuyAndHoldSimulationDetailed(testHistory, initialCapital, costs);
+  const returnPct = (values) => ((values.at(-1).value - initialCapital) / initialCapital) * 100;
+  const wins = roundTrips.filter((trip) => trip.proceeds > trip.cost).length;
   return {
     indicator,
+    from: sessionDate(testHistory[0]),
+    to: sessionDate(testHistory.at(-1)),
     testBars: testHistory.length,
-    strategyReturn: ((finalValue - initialCapital) / initialCapital) * 100,
-    buyHoldReturn: firstClose ? ((lastClose - firstClose) / firstClose) * 100 : null,
-    winRate: exits.length ? wins / exits.length : null,
-    maxDrawdown: maxDrawdownPct(portfolio),
+    strategyReturn: returnPct(portfolio),
+    buyHoldReturn: returnPct(buyHold.portfolio),
+    // A completed trade runs from the first buy until nothing is held.
+    completedTrades: roundTrips.length,
+    winRate: roundTrips.length ? wins / roundTrips.length : null,
+    maxDrawdown: maxDrawdownPct(portfolio, initialCapital),
     trades: trades.length,
     costsPaid,
+    sizing: POSITION_SIZING,
   };
 }

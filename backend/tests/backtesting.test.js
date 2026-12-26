@@ -8,6 +8,7 @@ import {
   CONVICTION_THRESHOLDS,
   ENSEMBLE_SIGNAL_THRESHOLDS,
   POSITION_SIZING,
+  sessionDate,
   SIGNAL_POSITION_FRACS,
 } from '../utils/backtesting.js';
 
@@ -437,5 +438,20 @@ describe('stops and targets inside a bar (BT-E6)', () => {
     expect(trades.map((t) => [t.type, t.price])).toEqual([['buy', 100], ['stop', 80], ['buy', 80]]);
     expect(roundTrips).toEqual([{ entryDate: '2025-01-02', exitDate: '2025-01-03', cost: 2500, proceeds: 2000, returnPct: -20 }]);
     expect(portfolio.at(-1).value).toBe(9500);
+  });
+});
+
+describe('sessionDate', () => {
+  it.each([
+    // 14:30 UTC is 09:30 in New York on the same day.
+    ['2026-12-24T14:30:00.000Z', 'America/New_York', 'timestamp', '2026-12-24'],
+    // 23:00 UTC is 10:00 the next morning in Sydney.
+    ['2026-12-23T23:00:00.000Z', 'Australia/Sydney', 'timestamp', '2026-12-24'],
+    // The backup provider sends the session date itself, encoded as midnight UTC.
+    ['2026-12-24T00:00:00.000Z', 'America/New_York', 'date', '2026-12-24'],
+    ['2026-12-24T14:30:00.000Z', 'Not/AZone', 'timestamp', '2026-12-24'],
+    ['2026-12-24', undefined, undefined, '2026-12-24'],
+  ])('%s in %s (%s) is %s', (date, exchangeTimezone, datePrecision, expected) => {
+    expect(sessionDate({ date, exchangeTimezone, datePrecision })).toBe(expected);
   });
 });
