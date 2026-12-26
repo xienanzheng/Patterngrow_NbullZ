@@ -19,7 +19,11 @@ const CONTRACT_REVENUE = [
 const NET_INCOME = ['NetIncomeLoss', 'NetIncomeLossAvailableToCommonStockholdersBasic', 'ProfitLoss'];
 
 // Companies that file 10-K reports while their US ticker is a depositary share for several ordinary shares.
-// Filings count ordinary shares and the SEC data does not mark these tickers. Checked in December 2026.
+// Filings count ordinary shares and the SEC data does not mark these tickers, so the list is kept by hand.
+// To repeat it: search EDGAR full text for this year's 10-K filings with "each ADS represents", "per ADS" or
+// "each representing ... ordinary shares", and add every company whose 10-K cover gives a ratio other than 1.
+// Last done in December 2026. One ordinary share each, so left out: ARM, AUTL, BCYC, BRNS, CMPS, CNTA, EDAP,
+// IMCR, NNDM, TEVA. CRTO has listed its ordinary shares directly since July 2026.
 const DEPOSITARY_SHARE_CIKS = new Set([
   1651308, // ONC
   1704292, // ZLAB
@@ -29,6 +33,8 @@ const DEPOSITARY_SHARE_CIKS = new Set([
   1613780, // DBVT
   1541157, // AKTX
   1671502, // QNRX
+  1888886, // GPCR
+  1494558, // AMBO
 ]);
 // Others show up when price x shares is far above the value of the shares the public holds. Not lower: one
 // owner may hold most of the shares, and the stated value can be over a year and a half old.

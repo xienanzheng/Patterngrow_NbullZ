@@ -355,9 +355,20 @@ describe('getSecFundamentals', () => {
       expect(result.reasons).toEqual(ALL_BLANK);
     });
 
+    // The tickers and company numbers of ZLAB, GPCR and AMBO are real; the figures are made up.
     it.each([
-      // The only real ticker and company number here; the figures are made up.
-      ['the company is known to trade as depositary shares', 'ZLAB', 1704292, 8000],
+      ['ZLAB', 1704292],
+      ['GPCR', 1888886],
+      ['AMBO', 1494558],
+    ])('leaves per-share figures blank for %s, known depositary shares, though the price fits the public\'s holding', async (symbol, cik) => {
+      answers['www.sec.gov'] = () => json(tickers([symbol, cik]));
+      const result = await get(symbol);
+      expect(result).toMatchObject(PER_SHARE_BLANK);
+      expect(result.reasons).toEqual(ALL_BLANK);
+    });
+
+    it.each([
+      ['the company is known to trade as depositary shares', 'AMBO', 1494558, 8000],
       ['the public holds none of its shares', 'EXMP', CIK, 0],
     ])('leaves earnings per share blank without a share count to check when %s', async (_label, symbol, cik, float) => {
       answers['www.sec.gov'] = () => json(tickers([symbol, cik]));
