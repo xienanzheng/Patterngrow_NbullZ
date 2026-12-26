@@ -349,11 +349,11 @@ const FILED_FIGURES = ['trailingEps', 'totalRevenue', 'netIncome'];
 
 async function chartAndFilingFundamentals(symbol, history) {
   const chart = chartDerivedFundamentals(history);
-  // One currency labels every figure, and the filed ones are in US dollars.
-  const filed = chart.currency === 'USD' ? await getSecFundamentals(symbol, {
+  const filed = await getSecFundamentals(symbol, {
     price: history.findLast((row) => row.close != null).close,
+    currency: chart.currency,
     splits: history.splits,
-  }) : null;
+  });
   const { filing = null, reasons = {}, ...figures } = filed ?? {};
   const currencies = filing ? { financialCurrency: 'USD', marketCapCurrency: 'USD' } : {};
   const fundamentals = { ...chart, ...figures, ...currencies };

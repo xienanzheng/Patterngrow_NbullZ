@@ -68,7 +68,7 @@ let sec;
 let answers;
 let fetchMock;
 const callsTo = (host) => fetchMock.mock.calls.filter(([url]) => new URL(url).hostname === host);
-const get = (symbol = 'EXMP', options = {}) => sec.getSecFundamentals(symbol, { price: 94, splits: [], ...options });
+const get = (symbol = 'EXMP', options = {}) => sec.getSecFundamentals(symbol, { price: 94, currency: 'USD', splits: [], ...options });
 
 beforeEach(async () => {
   // Each test gets its own empty caches.
@@ -405,18 +405,56 @@ describe('getSecFundamentals', () => {
       answers['www.sec.gov'] = () => json(tickers(['EXMP'], ['EXMP-PA'], ['EXNT']));
       await expect(get()).resolves.toMatchObject({ marketCap: 9400, trailingEps: 4.7 });
     });
+
+    // Real tickers in the order the SEC listed them. The company numbers and figures are made up.
+    const oneClass = [{ ...COVER, val: 100 }];
+    const severalClasses = []; // company facts leave out a count that is given per class
+    it.each([
+      ['MAA', ['MAAI', 'MAA', 'MAA-PI'], oneClass, ['MAA']], // MAAI is a preferred share
+      ['NS', ['NS-PB', 'NS-PA', 'NS', 'NS-PC', 'NSS'], oneClass, ['NS']], // NSS is a note
+      ['JPM', ['JPM', 'JPM-PC', 'JPM-PD', 'AMJB'], oneClass, ['JPM']],
+      ['CMCSA', ['CMCSA', 'CCZ'], severalClasses, ['CMCSA']],
+      ['KMI', ['KMI', 'EP-PC'], oneClass, ['KMI']], // the preferred share of a company it bought
+      ['ELIQ', ['ELIQQ', 'ELIQ'], oneClass, ['ELIQ']],
+      ['GOOGL', ['GOOGL', 'GOOG'], severalClasses, ['GOOGL']],
+      ['no ticker of Athene, whose own share is not listed', ['ATH-PA', 'ATHS', 'ATH-PB'], oneClass, []],
+      ['no ticker of Biglari, whose classes earn different amounts', ['BH-A', 'BH'], oneClass, []],
+    ])('takes %s as the main share', async (_label, listed, shares, main) => {
+      answers['www.sec.gov'] = () => json(tickers(...listed.map((ticker) => [ticker])));
+      answers['data.sec.gov'] = () => json(companyFacts({ shares }));
+      const shown = [];
+      for (const ticker of listed) if ((await get(ticker)).trailingEps != null) shown.push(ticker);
+      expect(shown).toEqual(main);
+    });
   });
 
-  it.each([
-    ['is not on the SEC list', () => { answers['www.sec.gov'] = () => json(tickers(['OTHER'])); }],
-    ['has no reported figures, as a fund does', () => { answers['data.sec.gov'] = () => new Response('', { status: 404 }); }],
-    ['files foreign reports only', () => {
-      const foreign = (facts) => facts.map((fact) => ({ ...fact, form: '20-F' }));
-      answers['data.sec.gov'] = () => json(companyFacts({ eps: foreign(EPS), netIncome: foreign(NET_INCOME), revenue: { Revenues: foreign(REVENUE) } }));
-    }],
-  ])('returns null for a ticker that %s', async (_label, arrange) => {
-    arrange();
-    await expect(get()).resolves.toBeNull();
+  describe('a ticker the filings do not cover', () => {
+    const everyFigure = (reason) => ({
+      marketCap: reason, trailingEps: reason, trailingPE: reason, totalRevenue: reason, netIncome: reason,
+    });
+    const blank = everyFigure(null);
+
+    it.each([
+      ['is not on the SEC list', () => { answers['www.sec.gov'] = () => json(tickers(['OTHER'])); }],
+      ['has no reported figures, as a fund does', () => { answers['data.sec.gov'] = () => new Response('', { status: 404 }); }],
+      ['files foreign reports only', () => {
+        const foreign = (facts) => facts.map((fact) => ({ ...fact, form: '20-F' }));
+        answers['data.sec.gov'] = () => json(companyFacts({ eps: foreign(EPS), netIncome: foreign(NET_INCOME), revenue: { Revenues: foreign(REVENUE) } }));
+      }],
+    ])('says why every figure is blank when it %s', async (_label, arrange) => {
+      arrange();
+      await expect(get()).resolves.toEqual({
+        ...blank, filing: null,
+        reasons: everyFigure('This ticker has no US company report (10-K or 10-Q). Funds and most foreign companies do not file them.'),
+      });
+    });
+
+    it.each(['CAD', null])('says so when the price is in %s, without asking the SEC', async (currency) => {
+      await expect(get('EXMP', { currency })).resolves.toEqual({
+        ...blank, filing: null, reasons: everyFigure('Company reports are matched only with prices in US dollars.'),
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('when the SEC cannot be read', () => {
@@ -529,7 +567,10 @@ describe('GET /api/analytics/fundamentals', () => {
     const yahoo = answers['query1.finance.yahoo.com'];
     answers['query1.finance.yahoo.com'] = (url) => (url.pathname.startsWith('/v8/') ? json(chart({ currency: currency ?? null })) : yahoo(url));
     const { fundamentals: result } = await fundamentals('EXMP');
-    expect(result).toMatchObject({ marketCap: null, totalRevenue: null, filing: null });
+    expect(result).toMatchObject({
+      marketCap: null, totalRevenue: null, filing: null, financialCurrency: null, reasons: { marketCap: expect.stringMatching(/US dollars/) },
+    });
+    expect(result.sources).not.toHaveProperty('marketCap');
     expect(callsTo('www.sec.gov')).toHaveLength(0);
   });
 

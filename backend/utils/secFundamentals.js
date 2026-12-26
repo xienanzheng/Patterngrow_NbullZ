@@ -41,6 +41,8 @@ const DEPOSITARY_SHARE_CIKS = new Set([
 const MAX_FLOAT_MULTIPLE = 5;
 
 const REASONS = {
+  notDollars: 'Company reports are matched only with prices in US dollars.',
+  noReport: 'This ticker has no US company report (10-K or 10-Q). Funds and most foreign companies do not file them.',
   unavailable: 'SEC filings are unavailable right now.',
   stale: 'The latest filing is too old.',
   notFound: 'We could not find a full twelve months of this in the latest filings.',
@@ -105,17 +107,33 @@ async function secJson(url, { missing } = {}) {
   return response.json();
 }
 
+/** Every ticker with its company number and all of that company's tickers, in the SEC's order. */
 async function loadCompanies() {
   const companies = new Map();
-  const seen = new Set();
+  const tickersOf = new Map();
   Object.values(await secJson(TICKERS_URL)).forEach(({ cik_str: cik, ticker }) => {
-    // A company's common stock comes first; its other classes, preferred shares and notes follow.
-    // BRK-A and BRK-B report one set of per-share figures, so a class suffix never counts as the main share.
-    if (!companies.has(ticker)) companies.set(ticker, { cik, mainShare: !seen.has(cik) && !ticker.includes('-') });
-    seen.add(cik);
+    if (!tickersOf.has(cik)) tickersOf.set(cik, []);
+    tickersOf.get(cik).push(ticker);
+    if (!companies.has(ticker)) companies.set(ticker, { cik, tickers: tickersOf.get(cik) });
   });
   if (!companies.size) throw new Error('Empty ticker list');
   return companies;
+}
+
+/**
+ * The ticker of a company's ordinary share, or `null` when that is not clear. The SEC lists it first, but not
+ * always (MAAI before MAA, NS-PB before NS). Preferred shares, notes and units add letters to the ordinary ticker,
+ * so the names have to agree with the order.
+ */
+function mainShare(tickers, hasOneClass) {
+  const first = tickers.find((ticker) => !ticker.includes('-P'));
+  // BRK-A and BRK-B report one set of per-share figures, so a class suffix never counts as the main share.
+  if (!first || first.includes('-')) return null;
+  const extendedByFirst = (ticker) => ticker !== first && first.startsWith(ticker);
+  const withPreferred = tickers.filter((ticker) => ticker.includes('-P')).map((ticker) => ticker.split('-')[0]).find(extendedByFirst);
+  if (withPreferred) return tickers.includes(withPreferred) ? withPreferred : null;
+  // GOOGL and GOOG are two classes of share; MAAI and MAA are not.
+  return (hasOneClass && tickers.find(extendedByFirst)) || first;
 }
 
 /** Only what the page needs: the raw answer is several megabytes. `null` without a 10-K or 10-Q. */
@@ -184,24 +202,30 @@ function splitProblem(filed, today, splits) {
   return splits.some(({ date }) => date.slice(0, 10) >= filed) && REASONS.split;
 }
 
+const everyFigure = (value) => ({
+  marketCap: value, trailingEps: value, trailingPE: value, totalRevenue: value, netIncome: value,
+});
+const notCovered = (reason) => ({ ...everyFigure(null), filing: null, reasons: everyFigure(reason) });
+
 /**
- * Figures from a company's own 10-K and 10-Q reports, in US dollars. Expects a normalised symbol and the
- * splits of the past year. Never rejects. `null` when SEC_CONTACT is unset or the SEC has no such report
- * for the ticker; otherwise a blank figure has its cause in `reasons`.
+ * Figures from a company's own 10-K and 10-Q reports, in US dollars. Expects a normalised symbol, the currency of
+ * its price and the splits of the past year. Never rejects. `null` when SEC_CONTACT is unset; otherwise a blank
+ * figure has its cause in `reasons`.
  */
-export async function getSecFundamentals(symbol, { price, splits }) {
+export async function getSecFundamentals(symbol, { price, currency, splits }) {
   if (!process.env.SEC_CONTACT?.trim()) return null;
+  if (currency !== 'USD') return notCovered(REASONS.notDollars);
   const companies = await load(companyCache, 'tickers', loadCompanies, 24 * HOUR_MS);
   const company = companies?.get(symbol);
-  if (companies && !company) return null;
+  if (companies && !company) return notCovered(REASONS.noReport);
   const report = company && await load(reportCache, company.cik, () => loadReport(company.cik), 12 * HOUR_MS);
-  if (report === null) return null;
+  if (report === null) return notCovered(REASONS.noReport);
 
   const { earningsPerShare: eps, netIncome, revenue, shares, publicFloat, filing = null } = report ?? {};
   const today = new Date().toISOString().slice(0, 10);
   const problem = (!report && REASONS.unavailable)
     || (days(filing.periodEnd, today) > MAX_PERIOD_AGE_DAYS && REASONS.stale);
-  const perShareProblem = problem || (!company.mainShare && REASONS.otherShare);
+  const perShareProblem = problem || (mainShare(company.tickers, report.shares != null) !== symbol && REASONS.otherShare);
   const noPrice = !(price > 0) && REASONS.noPrice;
 
   const notOneShare = (DEPOSITARY_SHARE_CIKS.has(company?.cik) || publicFloat === 0
