@@ -80,6 +80,17 @@ describe('POST /api/backtests/run', () => {
     expect(body.target.equity).toHaveLength(19);
   });
 
+  it('dates every row by the exchange, whose day can start on the UTC day before (FC-P5)', async () => {
+    // Sydney opens at 10:00, which is 23:00 UTC of the day before in summer.
+    const sydney = (date) => ({ ...bar(date, 40), date: new Date(Date.parse(date) - 3_600_000).toISOString(), exchangeTimezone: 'Australia/Sydney' });
+    histories['BHP.AX'] = dates('2025-01-01', '2025-02-19').map(sydney);
+    const { body } = await run({ symbol: 'BHP.AX', period: '1mo' });
+    expect(body).toMatchObject({ from: '2025-01-19', to: '2025-02-19' });
+    expect(body.target.equity.map((row) => row.date)).toEqual(dates('2025-01-19', '2025-02-19'));
+    expect(body.benchmark.equity.map((row) => row.date)).toEqual(dates('2025-01-19', '2025-02-19'));
+    expect(body.benchmark.trades[0].date).toBe('2025-01-19');
+  });
+
   it('says so when the two never traded on the same day', async () => {
     histories.SPY = dates('2024-01-01', '2024-02-19').map((d) => bar(d, 100));
     const res = await run();
@@ -99,7 +110,7 @@ describe('POST /api/backtests/run', () => {
     expect(fetchYahooHistory.mock.calls).toEqual([['AAPL', '2y', '1d'], ['SPY', '2y', '1d']]);
     expect(body).toMatchObject({ from: '2023-12-31', to: '2024-12-31' });
     expect(body.target.equity[0].date.slice(0, 10)).toBe('2023-12-31');
-    expect(body.target.trades[0]).toMatchObject({ type: 'BUY', date: '2024-01-02T14:30:00.000Z' });
+    expect(body.target.trades[0]).toMatchObject({ type: 'BUY', date: '2024-01-02' });
   });
 
   it('acts at the first open on the signal of the bar before the period', async () => {
@@ -107,7 +118,7 @@ describe('POST /api/backtests/run', () => {
     histories.AAPL = dates('2022-12-31', '2024-12-31').map((d) => bar(d, 100, d === '2023-12-30' ? 110 : 100));
     histories.SPY = dates('2022-12-31', '2024-12-31').map((d) => bar(d, 100));
     const { body } = await run({ period: '1y' });
-    expect(body.target.trades[0]).toMatchObject({ type: 'BUY', date: '2023-12-31T14:30:00.000Z' });
+    expect(body.target.trades[0]).toMatchObject({ type: 'BUY', date: '2023-12-31' });
   });
 
   it.each([

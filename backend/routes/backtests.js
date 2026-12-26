@@ -97,7 +97,8 @@ router.post('/run', evaluateLimiter, async (req, res) => {
     const [target, bench] = (await Promise.all([
       fetchYahooHistory(symbol.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
       fetchYahooHistory(benchmark.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
-    ])).map((history) => history.filter(hasClose));
+      // Dated by the exchange's calendar, so the rows of the result agree with its `from` and `to`.
+    ])).map((history) => history.filter(hasClose).map((row) => ({ ...row, date: sessionDate(row), datePrecision: 'date' })));
 
     if (!target.length) {
       return res.status(422).json({ error: `No price data found for ${symbol}` });
