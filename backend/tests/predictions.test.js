@@ -66,6 +66,63 @@ describe('predictFuturePrices', () => {
     expect(out.every((point) => ![0, 6].includes(new Date(`${point.date}T00:00:00Z`).getUTCDay()))).toBe(true);
   });
 
+  // Bars whose log returns alternate between +size and -size, ending on 100.
+  const swinging = (returns, size) => Array.from({ length: returns + 1 }, (_, i) => ({
+    date: new Date(Date.UTC(2025, 0, 1 + i)).toISOString(), close: 100 * Math.exp(i % 2 ? size : 0),
+  }));
+
+  it.each(FORECAST_MODEL_IDS)('%s widens every range with the distance and with a short history', (model) => {
+    // T = 10 returns of +/-3% have mean 0 and variance 10 x 0.03^2 / 9 = 0.001. The forecast stays at 100 on even days.
+    // Day 10: spread = sqrt(0.001 x 10 x (1 + 10/10)) = sqrt(0.02) = 0.141421
+    //   68%: exp(0.994 x 0.141421) = exp(0.140573) = 1.150933
+    //   80%: exp(1.282 x 0.141421) = exp(0.181302) = 1.198777
+    //   95%: exp(1.960 x 0.141421) = exp(0.277186) = 1.319412
+    // Day 60: spread = sqrt(0.001 x 60 x (1 + 60/10)) = sqrt(0.42) = 0.648074, so 80%: exp(0.830831) = 2.295225
+    const out = predictFuturePrices(swinging(10, 0.03), 'sma', model, 60);
+    const day10 = out[9];
+    expect(day10.value).toBeCloseTo(100, 6);
+    expect([day10.lower68, day10.upper68].map((v) => v.toFixed(2))).toEqual(['86.89', '115.09']);
+    expect([day10.lower, day10.upper].map((v) => v.toFixed(2))).toEqual(['83.42', '119.88']);
+    expect([day10.lower95, day10.upper95].map((v) => v.toFixed(2))).toEqual(['75.79', '131.94']);
+    expect([out[59].lower, out[59].upper].map((v) => v.toFixed(2))).toEqual(['43.57', '229.52']);
+  });
+
+  it('keeps the 68% range inside the 80% one and that inside the 95% one for a very volatile stock', () => {
+    // 8% a day. With percentages added and subtracted, the lower edges crossed above about 5.2% a day.
+    for (const point of predictFuturePrices(swinging(250, 0.08), 'sma', 'drift', 60)) {
+      const edges = [point.lower95, point.lower, point.lower68, point.value, point.upper68, point.upper, point.upper95];
+      expect(edges[0]).toBeGreaterThan(0);
+      expect(edges).toEqual([...edges].sort((a, b) => a - b));
+    }
+  });
+
+  it('gives Monte Carlo the same 80% range as the other models', () => {
+    // 60 returns of +/-2%: sigma = 0.02 x sqrt(60/59) = 0.020169. Day 60: spread = sigma x sqrt(60 x (1 + 60/60)) = 0.220937,
+    // so half the 80% range is 1.282 x 0.220937 = 0.28324 in logs.
+    vi.spyOn(Math, 'random').mockImplementation(seeded(11));
+    // The average of 40 runs of 300 paths; one run alone is off by several percent by chance.
+    const widths = Array.from({ length: 40 }, () => {
+      const { lower, upper } = predictFuturePrices(swinging(60, 0.02), 'sma', 'montecarlo', 60).at(-1);
+      return Math.log(upper / lower) / 2;
+    });
+    const width = widths.reduce((sum, value) => sum + value, 0) / widths.length;
+    expect(Math.abs(width / 0.28324 - 1)).toBeLessThan(0.03);
+  });
+
+  it.each([
+    ['a US stock over Christmas', 'America/New_York', '2026-12-24T14:30:00.000Z', ['2026-12-28', '2026-12-29']],
+    ['a London stock by weekdays', 'Europe/London', '2026-12-24T08:00:00.000Z', ['2026-12-25', '2026-12-28']],
+    // A Sydney session starts at 23:00 UTC of the day before, so this bar is 22 December, a Tuesday.
+    ['a Sydney stock from its own calendar day', 'Australia/Sydney', '2026-12-21T23:00:00.000Z', ['2026-12-23', '2026-12-24']],
+  ])('dates the forecast of %s', (_label, exchangeTimezone, date, expected) => {
+    const bars = swinging(20, 0.01).map((bar) => ({ ...bar, exchangeTimezone, datePrecision: 'timestamp' }));
+    // A last bar without a price does not move the start.
+    const history = [...bars.slice(0, -1), { ...bars.at(-1), date }, { ...bars.at(-1), date: '2026-12-30T14:30:00.000Z', close: null }];
+    for (const model of ['drift', 'montecarlo']) {
+      expect(predictFuturePrices(history, 'sma', model, 2).map((point) => point.date)).toEqual(expected);
+    }
+  });
+
   it('uses true central 68%, 80%, and 95% Monte Carlo quantile bands', () => {
     const out = predictFuturePrices(points, 'sma', 'montecarlo', 5);
     const cloud = out.forecastCloud;

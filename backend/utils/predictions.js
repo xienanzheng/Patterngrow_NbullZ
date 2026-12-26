@@ -1,6 +1,7 @@
 // Forecast models operating on daily closes. No model here sees future data;
 // bands are volatility-derived, not fixed percentages.
 
+import { hasClose, sessionDate } from './backtesting.js';
 import { addTradingDays } from './tradingDays.js';
 
 // Names still found in saved settings and old links. Holt is retired.
@@ -11,9 +12,6 @@ export const FORECAST_MODEL_IDS = ['drift', 'ar'];
 // All models predictFuturePrices can produce, including the stochastic
 // Monte Carlo GBM forecast (which isn't part of walk-forward evaluation).
 export const SUPPORTED_MODEL_IDS = [...FORECAST_MODEL_IDS, 'montecarlo'];
-const Z80 = 1.2816; // 80% two-sided confidence
-
-const getClose = (row) => Number(row.close);
 
 // ---------------------------------------------------------------------------
 // Shared statistical helpers (from remote's real model implementations)
@@ -71,36 +69,31 @@ export function fitAR(series, p) {
   return { intercept: beta[0], coefficients: beta.slice(1) };
 }
 
-// ---------------------------------------------------------------------------
-// Monte Carlo helpers (from HEAD — GBM forecast with confidence bands)
-// ---------------------------------------------------------------------------
-function computeHistoricalVol(closes) {
-  if (closes.length < 2) return { dailyVol: 0, meanReturn: 0 };
-  const returns = closes.slice(1).map((c, i) => Math.log(c / closes[i]));
-  const m = returns.reduce((a, b) => a + b, 0) / returns.length;
-  const variance = returns.reduce((a, b) => a + (b - m) ** 2, 0) / returns.length;
-  return { dailyVol: Math.sqrt(variance), meanReturn: m };
-}
-
-function addBands(value, dailyVol, t) {
-  // Math.abs(value) guards against inverted bands when a forecast dips negative.
-  const spread = dailyVol * Math.sqrt(t) * Math.abs(value);
+/**
+ * The 68, 80 and 95% ranges `h` sessions ahead, in logs so that they stay above 0 and inside one another.
+ * The daily moves add up to sigma^2 * h. The average return comes from only `count` returns, and that
+ * uncertainty adds sigma^2 * h^2 / count.
+ */
+function rangesAround(value, sigma, h, count) {
+  const spread = sigma * Math.sqrt(h * (1 + h / count));
+  const edge = (z) => value * Math.exp(z * spread);
   return {
-    lower68: Math.max(0, value - spread),
-    upper68: value + spread,
-    lower95: Math.max(0, value - 2 * spread),
-    upper95: value + 2 * spread,
+    lower: edge(-1.282),
+    upper: edge(1.282),
+    lower68: edge(-0.994),
+    upper68: edge(0.994),
+    lower95: edge(-1.960),
+    upper95: edge(1.960),
   };
 }
 
+// ---------------------------------------------------------------------------
+// Monte Carlo helpers (from HEAD — GBM forecast with confidence bands)
+// ---------------------------------------------------------------------------
 function boxMullerNormal() {
   const u1 = Math.max(1e-10, Math.random());
   const u2 = Math.random();
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-}
-
-function buildDates(lastDate, days) {
-  return Array.from({ length: days }, (_, i) => addTradingDays(lastDate, i + 1));
 }
 
 function percentileAt(sorted, p) {
@@ -125,37 +118,35 @@ function withMeta(forecast, forecastCloud = null, forecastVol = null) {
 export function predictFuturePrices(points, _indicator = 'sma', model = 'drift', days = 60) {
   const resolved = resolveForecastModel(model);
 
-  const closes = points.map(getClose).filter((v) => Number.isFinite(v) && v > 0);
+  const bars = points.filter(hasClose);
+  const closes = bars.map((row) => Number(row.close));
   if (closes.length < 10 || !SUPPORTED_MODEL_IDS.includes(resolved)) return [];
 
   const horizon = Math.max(1, Math.min(365, Number(days) || 60));
 
-  // Anchor the forecast dates at the last bar with a valid close so the
-  // series doesn't jump when trailing bars carry null/zero closes.
-  let lastDate = null;
-  for (let i = points.length - 1; i >= 0; i -= 1) {
-    const c = Number(points[i].close);
-    if (Number.isFinite(c) && c > 0) {
-      lastDate = new Date(points[i].date);
-      break;
-    }
-  }
-  if (!lastDate) return [];
+  // Dates run from the exchange day of the last bar with a price. An unknown exchange counts weekdays.
+  const lastBar = bars.at(-1);
+  const dates = Array.from({ length: horizon }, (_, i) => (
+    addTradingDays(sessionDate(lastBar), i + 1, lastBar.exchangeTimezone ?? null)
+  ));
 
-  const { dailyVol, meanReturn } = computeHistoricalVol(closes);
+  const last = closes.at(-1);
+  const returns = logReturns(closes);
+  const mu = mean(returns);
+  const sigma = stdDev(returns);
 
   // Monte Carlo GBM forecast with percentile confidence cloud.
   if (resolved === 'montecarlo') {
     const N_PATHS = 300;
-    const lastPrice = closes[closes.length - 1];
-    const dates = buildDates(lastDate, horizon);
 
     const allPaths = Array.from({ length: N_PATHS }, () => {
       const path = [];
-      let price = lastPrice;
+      let price = last;
+      // Each path has its own average return, as uncertain as in rangesAround. The average is of log
+      // returns, so the usual volatility correction is already in it.
+      const pathMean = mu + (sigma / Math.sqrt(returns.length)) * boxMullerNormal();
       for (let d = 0; d < horizon; d += 1) {
-        // meanReturn is a mean of log returns, so the usual volatility correction is already in it.
-        price *= Math.exp(meanReturn + dailyVol * boxMullerNormal());
+        price *= Math.exp(pathMean + sigma * boxMullerNormal());
         path.push(price);
       }
       return path;
@@ -198,14 +189,10 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
       upper95: p97_5[i],
     }));
 
-    return withMeta(forecast, forecastCloud, dailyVol);
+    return withMeta(forecast, forecastCloud, sigma);
   }
 
   // Real statistical models: drift / ar (from remote).
-  const last = closes[closes.length - 1];
-  const returns = logReturns(closes);
-  const sigma = stdDev(returns);
-
   let forecastReturns = null;
   if (resolved === 'ar') {
     const p = Math.min(5, Math.floor(returns.length / 20) || 1);
@@ -221,10 +208,7 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
       }
     }
   }
-  if (!forecastReturns) {
-    const mu = mean(returns);
-    forecastReturns = Array.from({ length: horizon }, () => mu);
-  }
+  forecastReturns ??= Array.from({ length: horizon }, () => mu);
   const values = [];
   let price = last;
   forecastReturns.forEach((r) => {
@@ -232,17 +216,11 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
     values.push(price);
   });
 
-  const forecast = values.map((value, idx) => {
-    const h = idx + 1;
-    const band = Math.exp(Z80 * sigma * Math.sqrt(h));
-    return {
-      date: addTradingDays(lastDate, h),
-      value,
-      lower: value / band,
-      upper: value * band,
-      ...addBands(value, dailyVol, h),
-    };
-  });
+  const forecast = values.map((value, i) => ({
+    date: dates[i],
+    value,
+    ...rangesAround(value, sigma, i + 1, returns.length),
+  }));
 
-  return withMeta(forecast, null, dailyVol);
+  return withMeta(forecast, null, sigma);
 }
