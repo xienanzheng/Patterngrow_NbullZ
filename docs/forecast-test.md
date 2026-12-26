@@ -5,9 +5,10 @@ and what the test does not show. The code is in `backend/utils/predictions.js`.
 
 ## Rules
 
-They were written down on 26 December 2026, before any result was seen.
+They were written down on 26 December 2026, before any result was seen. Only the last one came later: after the methods were
+developed, but before the second group was scored.
 
-- 224 US stocks were divided at random into two groups of 112. Stocks from earlier tests were left out beforehand.
+- 224 US stocks were divided at random into two groups of 112.
 - Methods were developed on the first group only, with prices from 2006 to the end of 2021.
 - The second group was scored once, after the methods were final: one forecast per stock on every 20th trading day from
   3 January 2022 to 17 September 2026. That is 60 dates and 6,720 forecasts.
