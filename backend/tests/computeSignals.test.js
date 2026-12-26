@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import app from '../index.js';
-import { buildTechnicalSummary, computeConvictionScore, computeSignals, confirmedState, MODEL_BASIS } from '../utils/computeSignals.js';
+import { buildTechnicalSummary, computeConvictionScore, computeSignals, confirmedState, MODEL_BASIS, rangeText } from '../utils/computeSignals.js';
 import { computeEnsembleScoreSeries, DEFAULT_ENSEMBLE_WEIGHTS, normalizeEnsembleWeights, POSITION_SIZING } from '../utils/backtesting.js';
 import { calculateADX, calculateBollingerBands, calculateMACD, calculateRSI, calculateSMA, calculateStochasticOscillator, ema } from '../utils/indicators.js';
 
@@ -191,6 +191,8 @@ describe('one basis for every model', () => {
     expect(year.forecast.every((point) => point.value === daily.at(-1))).toBe(true);
     expect(year.priceTargets).toEqual({ base: daily.at(-1), conservative: year.forecast[59].lower, optimistic: year.forecast[59].upper });
     expect(year.forecastInputs).toEqual({ validCloseCount: 250, requiredCloseCount: 126 });
+    expect(year.technicalSummary).toContain(`${rangeText(year.forecast, 'USD')}.`);
+    expect(year.technicalSummary).toMatch(/ 80% range in 60 trading days: \$\d+\.\d\d to \$\d+\.\d\d\. /);
     expect(year.directional.probUp).toBeTypeOf('number');
 
     for (const [range, interval, bars] of [['1d', '5m', 78], ['3mo', '1d', 63], ['5y', '1wk', 260]]) {
@@ -221,7 +223,7 @@ describe('one basis for every model', () => {
       forecast: [], forecastInputs: { validCloseCount: 20, requiredCloseCount: 126 },
       priceTargets: null, directional: null, conviction: { insufficientData: true },
     });
-    expect(payload.technicalSummary).toContain('Signal score: not enough history.');
+    expect(payload.technicalSummary).toContain('Forecast: not enough history. Signal score: not enough history.');
     expect(payload.technicalSummary).not.toContain('Neutral');
   });
 
@@ -443,14 +445,15 @@ describe('technical summary', () => {
   const summary = (latest, extra = {}) => buildTechnicalSummary({
     // Three bars alike, so a state that needs two of them holds.
     measurements: Array(3).fill({ ...NONE, ...latest }),
-    interval: '1d', momentum: null, signalSummary: null, priceTargets: null,
+    interval: '1d', momentum: null, signalSummary: null, forecast: [], currency: 'USD',
     conviction: { score: 0.2, label: 'Buy' }, ...extra,
   });
-  const SCORE = 'Signal score: +0.20 (Buy).';
+  const END = 'Forecast: not enough history. Signal score: +0.20 (Buy).';
 
-  it('is only the score when nothing else was measured', () => {
-    expect(summary({})).toBe(SCORE);
-    expect(summary({}, { conviction: { insufficientData: true, score: 0, label: 'Not enough history' } })).toBe('Signal score: not enough history.');
+  it('is only the forecast and the score when nothing else was measured', () => {
+    expect(summary({})).toBe(END);
+    expect(summary({}, { conviction: { insufficientData: true, score: 0, label: 'Not enough history' } }))
+      .toBe('Forecast: not enough history. Signal score: not enough history.');
   });
 
   it.each([
@@ -459,13 +462,13 @@ describe('technical summary', () => {
     [0, 'Price is level with the previous session.'],
     [-0.004, 'Price is level with the previous session.'], // it would print as 0.00%
   ])('says how the price moved for %s%', (changePercent, sentence) => {
-    expect(summary({}, { momentum: { changePercent } })).toBe(`${sentence} ${SCORE}`);
+    expect(summary({}, { momentum: { changePercent } })).toBe(`${sentence} ${END}`);
   });
 
   it('prints the RSI value it tested beside the latest one', () => {
-    expect(summary({ rsi14: 67, rsiSmoothed3: 72.9 })).toBe(`RSI has been at 70 or more for at least two sessions (3-bar average 72.90, latest 67.00). ${SCORE}`);
-    expect(summary({ rsi14: 31, rsiSmoothed3: 28 })).toBe(`RSI has been at 30 or less for at least two sessions (3-bar average 28.00, latest 31.00). ${SCORE}`);
-    expect(summary({ rsi14: 71, rsiSmoothed3: 65 })).toBe(`RSI has not held at 70 or more, or 30 or less, for two sessions (3-bar average 65.00, latest 71.00). ${SCORE}`);
+    expect(summary({ rsi14: 67, rsiSmoothed3: 72.9 })).toBe(`RSI has been at 70 or more for at least two sessions (3-bar average 72.90, latest 67.00). ${END}`);
+    expect(summary({ rsi14: 31, rsiSmoothed3: 28 })).toBe(`RSI has been at 30 or less for at least two sessions (3-bar average 28.00, latest 31.00). ${END}`);
+    expect(summary({ rsi14: 71, rsiSmoothed3: 65 })).toBe(`RSI has not held at 70 or more, or 30 or less, for two sessions (3-bar average 65.00, latest 71.00). ${END}`);
   });
 
   it.each([
@@ -474,14 +477,14 @@ describe('technical summary', () => {
     [2, 2, 'MACD is level with its signal line.'],
     [0.00512, 0.001, 'MACD is above its signal line (histogram 0.00412).'], // not 0.00
   ])('reads MACD %s against %s', (macd, macdSignal, sentence) => {
-    expect(summary({ close: 3, macd, macdSignal, macdDivergence: macd - macdSignal })).toBe(`${sentence} ${SCORE}`);
+    expect(summary({ close: 3, macd, macdSignal, macdDivergence: macd - macdSignal })).toBe(`${sentence} ${END}`);
   });
 
   it('confirms a trend only when it lasted, and favours nobody on a tie', () => {
     expect(summary({ adx14: 31.2, plusDI: 30, minusDI: 12.5 }))
-      .toBe(`ADX has been at 25 or more for at least two sessions (now 31.20), a confirmed trend. Upward movement is the stronger (+DI 30.00, −DI 12.50). ${SCORE}`);
+      .toBe(`ADX has been at 25 or more for at least two sessions (now 31.20), a confirmed trend. Upward movement is the stronger (+DI 30.00, −DI 12.50). ${END}`);
     expect(summary({ adx14: 18, plusDI: 12.5, minusDI: 30 }))
-      .toBe(`ADX is 18.00; a trend is confirmed at 25 or more for two sessions. Downward movement is the stronger (+DI 12.50, −DI 30.00). ${SCORE}`);
+      .toBe(`ADX is 18.00; a trend is confirmed at 25 or more for two sessions. Downward movement is the stronger (+DI 12.50, −DI 30.00). ${END}`);
     expect(summary({ adx14: 18, plusDI: 20, minusDI: 20 }))
       .toContain('Upward and downward movement are equal (+DI 20.00, −DI 20.00).');
   });
@@ -491,17 +494,25 @@ describe('technical summary', () => {
     [75, 'Price is below its lower Bollinger band (80.00).'],
     [100, 'Price is inside its Bollinger bands (80.00 to 120.00).'],
   ])('says where a price of %s is against its bands', (close, sentence) => {
-    expect(summary({ close, bollingerUpper: 120, bollingerLower: 80 })).toBe(`${sentence} ${SCORE}`);
+    expect(summary({ close, bollingerUpper: 120, bollingerLower: 80 })).toBe(`${sentence} ${END}`);
   });
 
-  it('counts past signals without a verdict and gives the forecast its horizon', () => {
-    expect(summary({}, { signalSummary: { buy: 3, sell: 1 } })).toBe(`Past signals on this chart: 3 buy, 1 sell. ${SCORE}`);
-    expect(summary({}, { priceTargets: { base: 0.5, conservative: 0.4321, optimistic: 1234.5 }, forecastDays: 60 }))
-      .toBe(`Forecast in 60 trading days: 0.500, with an 80% range of 0.432 to 1234.50. ${SCORE}`);
+  it('counts past signals without a verdict', () => {
+    expect(summary({}, { signalSummary: { buy: 3, sell: 1 } })).toBe(`Past signals on this chart: 3 buy, 1 sell. ${END}`);
+  });
+
+  it('gives the range of the forecast with its horizon, never its middle', () => {
+    const forecast = Array(60).fill({ value: 100, lower: 90, upper: 112.346 });
+    expect(summary({}, { forecast })).toBe('80% range in 60 trading days: $90.00 to $112.35. Signal score: +0.20 (Buy).');
+    expect(rangeText(forecast.slice(0, 20), 'USD')).toBe('80% range in 20 trading days: $90.00 to $112.35');
+    // Pence have no symbol of their own, so every currency but the US dollar is named by its code.
+    expect(rangeText([{ value: 1, lower: 0.4321, upper: 1234.5 }], 'GBp')).toBe('80% range in 1 trading day: GBp 0.432 to GBp 1234.50');
+    expect(rangeText(forecast, null)).toBe('80% range in 60 trading days: 90.00 to 112.35');
+    expect(rangeText([], 'USD')).toBe('Forecast: not enough history');
   });
 
   it('never prints a signed zero', () => {
-    expect(summary({}, { conviction: { score: -0.001, label: 'Neutral' } })).toBe('Signal score: 0.00 (Neutral).');
-    expect(summary({}, { conviction: { score: -0.5, label: 'Medium Sell' } })).toBe('Signal score: -0.50 (Medium Sell).');
+    expect(summary({}, { conviction: { score: -0.001, label: 'Neutral' } })).toContain('Signal score: 0.00 (Neutral).');
+    expect(summary({}, { conviction: { score: -0.5, label: 'Medium Sell' } })).toContain('Signal score: -0.50 (Medium Sell).');
   });
 });

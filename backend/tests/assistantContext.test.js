@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../utils/computeSignals.js', () => ({ computeSignals: vi.fn() }));
+vi.mock('../utils/computeSignals.js', async (importOriginal) => ({ ...await importOriginal(), computeSignals: vi.fn() }));
 vi.mock('../utils/metadata.js', () => ({ getTickerMetadata: vi.fn().mockResolvedValue(null) }));
 vi.mock('../utils/news.js', () => ({ getNews: vi.fn() }));
 
@@ -11,7 +11,7 @@ const { getNews } = await import('../utils/news.js');
 const article = (title) => ({ title, url: null, publishedAt: '2026-12-01T14:00:00.000Z', source: 'example.com', summary: null });
 
 beforeEach(() => {
-  computeSignals.mockReset().mockResolvedValue({ dataSource: 'yahoo', generatedAt: '2026-12-01T15:00:00.000Z' });
+  computeSignals.mockReset().mockResolvedValue({ dataSource: 'yahoo', generatedAt: '2026-12-01T15:00:00.000Z', forecast: [] });
   getNews.mockReset();
 });
 
@@ -43,7 +43,7 @@ describe('assistant headlines', () => {
 describe('assistant figures', () => {
   const lines = async (insights) => {
     getNews.mockResolvedValue({ status: 'empty', news: [] });
-    computeSignals.mockResolvedValue({ dataSource: 'yahoo', generatedAt: '2026-12-01T15:00:00.000Z', ...insights });
+    computeSignals.mockResolvedValue({ dataSource: 'yahoo', generatedAt: '2026-12-01T15:00:00.000Z', forecast: [], ...insights });
     return (await buildAssistantContext('AAPL')).split('\n');
   };
 
@@ -72,6 +72,19 @@ describe('assistant figures', () => {
 
   it('says a direction was not calculated', async () => {
     expect(await lines({ directional: null })).toContain('Direction model: not calculated, not enough price history.');
+  });
+
+  it('gives the forecast as a range that names no direction', async () => {
+    const context = await lines({
+      forecastModel: 'steady', forecast: Array(60).fill({ value: 101, lower: 90, upper: 112 }), research: { metadata: { currency: 'USD' } },
+    });
+    expect(context).toContain('80% range in 60 trading days: $90.00 to $112.00. It follows from how much the price has been moving and names no direction.');
+    // The middle of the range is only the last price, not something to repeat as a forecast.
+    expect(context.join()).not.toMatch(/steady|target|101/i);
+  });
+
+  it('says a forecast was not calculated', async () => {
+    expect(await lines({ forecast: [] })).toContain('Forecast: not enough history.');
   });
 
   it('names the MACD histogram', async () => {

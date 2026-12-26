@@ -1,7 +1,7 @@
 // Builds the compact data block injected into Mini NZ Assistant prompts so the
 // LLM reasons over this app's actual numbers instead of hallucinating them.
 
-import { computeSignals } from './computeSignals.js';
+import { computeSignals, rangeText } from './computeSignals.js';
 import { getTickerMetadata } from './metadata.js';
 import { getNews } from './news.js';
 
@@ -41,7 +41,7 @@ export async function buildAssistantContext(symbol) {
     const q = insights.quote ?? {};
     const snap = insights.indicatorSnapshots ?? {};
     const conviction = insights.conviction;
-    const lastForecast = insights.forecast?.at(-1) ?? null;
+    const range = rangeText(insights.forecast, insights.research?.metadata.currency);
     const news = headlines.news.slice(0, 3);
 
     const lines = [
@@ -52,9 +52,7 @@ export async function buildAssistantContext(symbol) {
         ? 'Signal score: not calculated, not enough price history.'
         : `Signal score (-1 to +1): ${conviction.score}, ${conviction.label} (votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}).`,
       directionLine(insights.directional),
-      lastForecast
-        ? `Forecast (${insights.forecastModel}): 60-day base ${fmt(lastForecast.value)}, 80% band ${fmt(lastForecast.lower)}-${fmt(lastForecast.upper)}.`
-        : null,
+      `${range}.${insights.forecast.length ? ' It follows from how much the price has been moving and names no direction.' : ''}`,
       metadata
         ? `Profile: sector ${metadata.sector ?? 'n/a'}, region ${metadata.region ?? 'n/a'}, risk ${metadata.risk_bucket ?? 'n/a'}.`
         : null,

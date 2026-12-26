@@ -128,6 +128,15 @@ function buildIndicatorSnapshots(rows, measurements, interval) {
 // Two decimals, and three significant digits below 1, so that a small value is not printed as 0.00.
 const formatNumber = (value) => value.toFixed(value ? Math.max(2, 2 - Math.floor(Math.log10(Math.abs(value)))) : 2);
 
+/** A forecast in words. Its middle is only the last price, so it is never named. */
+export function rangeText(forecast, currency) {
+  if (!forecast.length) return 'Forecast: not enough history';
+  const { lower, upper } = forecast.at(-1);
+  // A code, not a symbol, for all but the US dollar: 'GBp' is pence and has no symbol of its own.
+  const unit = currency === 'USD' ? '$' : currency ? `${currency} ` : '';
+  return `80% range in ${forecast.length} trading ${forecast.length === 1 ? 'day' : 'days'}: ${unit}${formatNumber(lower)} to ${unit}${formatNumber(upper)}`;
+}
+
 const formatScore = (score) => {
   const rounded = Number(score.toFixed(2));
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)}`;
@@ -138,10 +147,11 @@ const barName = (interval) => BAR_NAMES[interval] ?? `${interval.replace('m', '-
 
 /**
  * Says what was measured, in the order of the cards. `measurements` are the score's readings on each bar of the
- * chart; `signalSummary` is null when the chosen indicator has no strategy. Anything missing has no sentence.
+ * chart; `signalSummary` is null when the chosen indicator has no strategy. A missing reading has no sentence; a
+ * missing forecast or score says why.
  */
 export function buildTechnicalSummary({
-  measurements, interval, momentum, signalSummary, priceTargets, forecastDays, conviction,
+  measurements, interval, momentum, signalSummary, forecast, currency, conviction,
 }) {
   const parts = [];
   const bar = barName(interval);
@@ -187,10 +197,7 @@ export function buildTechnicalSummary({
 
   if (signalSummary) parts.push(`Past signals on this chart: ${signalSummary.buy} buy, ${signalSummary.sell} sell.`);
 
-  if (priceTargets) {
-    const { base, conservative, optimistic } = priceTargets;
-    parts.push(`Forecast in ${forecastDays} trading days: ${formatNumber(base)}, with an 80% range of ${formatNumber(conservative)} to ${formatNumber(optimistic)}.`);
-  }
+  parts.push(`${rangeText(forecast, currency)}.`);
 
   parts.push(conviction.insufficientData
     ? 'Signal score: not enough history.'
@@ -328,8 +335,8 @@ export async function computeSignals(symbol, options = {}) {
     interval,
     momentum,
     signalSummary: hasStrategy ? summary : null,
-    priceTargets,
-    forecastDays: prediction.length,
+    forecast: prediction,
+    currency: research.metadata.currency,
     conviction,
   });
 
