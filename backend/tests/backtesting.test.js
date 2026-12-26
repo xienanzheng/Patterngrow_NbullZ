@@ -7,6 +7,7 @@ import {
   runBuyAndHoldSimulationDetailed,
   CONVICTION_THRESHOLDS,
   ENSEMBLE_SIGNAL_THRESHOLDS,
+  POSITION_SIZING,
   SIGNAL_POSITION_FRACS,
 } from '../utils/backtesting.js';
 
@@ -290,5 +291,151 @@ describe('level prices (BT-E16, BT-E17)', () => {
     const { signals } = backtestStrategy(points, 'stochastic');
     expect(signals[20].signal).toBe('buy_medium');
     expect(signals.slice(0, 20).every((s) => s.signal === 'hold')).toBe(true);
+  });
+});
+
+describe('position sizing (BT-E2, BT-E3)', () => {
+  const free = { transactionCostPct: 0, slippagePct: 0 };
+  const run = (closes, labels, options = free) => runTradingSimulationDetailed(
+    closes.map((c, i) => day(i, c)),
+    labels.map((signal) => ({ signal })),
+    10000,
+    options,
+  );
+
+  it('tops a holding up to the weight of a stronger signal', () => {
+    // Weak buy: 25% of 10000 = 2500 = 25 shares at 100. Price doubles: 25 x 200 + 7500 = 12500.
+    // Medium buy: 50% of 12500 = 6250, of which 5000 is held, so 1250 more = 6.25 shares.
+    // At 240: 31.25 x 240 + (7500 - 1250) = 7500 + 6250 = 13750.
+    const { portfolio, trades } = run([100, 100, 200, 240], ['buy_weak', 'buy_medium', 'hold', 'hold']);
+    expect(trades.map((t) => [t.type, t.price])).toEqual([['buy', 100], ['buy', 200]]);
+    expect(portfolio.at(-1).value).toBeCloseTo(13750, 6);
+  });
+
+  it('buys back in after partial sells instead of staying locked out', () => {
+    // Strong buy: 100 shares at 100. Weak sell: 25 shares, cash 2500, 75 shares left.
+    // Strong buy: the 2500 cash buys 25 shares again, so 100 shares at 150 = 15000.
+    const { portfolio, trades } = run(
+      [100, 100, 100, 100, 150], ['buy_strong', 'sell_weak', 'buy_strong', 'hold', 'hold'],
+    );
+    expect(trades.map((t) => t.type)).toEqual(['buy', 'sell', 'buy']);
+    expect(portfolio.at(-1).value).toBeCloseTo(15000, 6);
+  });
+
+  it('never sells on a buy signal and skips top-ups under 1% of the account', () => {
+    // Weak buy: 25 shares at 100. At 99 the account is 2475 + 7500 = 9975, a quarter is 2493.75
+    // and 2475 is held: the gap of 18.75 is 0.19% of the account, too small to trade.
+    expect(run([100, 100, 99], ['buy_weak', 'buy_weak', 'hold']).trades).toHaveLength(1);
+    // Fully invested by a strong buy: a weak buy signal changes nothing.
+    expect(run([100, 100, 100], ['buy_strong', 'buy_weak', 'hold']).trades).toHaveLength(1);
+  });
+
+  it('closes a holding once a sell would leave under 1% of the account', () => {
+    // A weak buy holds 25% (2500). Medium sells leave 1250, 625, 312.50 and 156.25 (1.56%);
+    // the fifth would leave 78.13 (0.78%), so it sells everything.
+    const { trades, roundTrips } = run(Array(8).fill(100), ['buy_weak', ...Array(5).fill('sell_medium'), 'sell_medium', 'hold']);
+    expect(trades.map((t) => t.type)).toEqual(['buy', ...Array(5).fill('sell')]);
+    expect(roundTrips).toEqual([{
+      entryDate: '2025-01-02', exitDate: '2025-01-07', cost: 2500, proceeds: 2500, returnPct: 0,
+    }]);
+  });
+
+  it('counts one round trip per entry to full exit, on total proceeds against total cost', () => {
+    // Strong buy at 100 (100 shares, cost 10000). Weak sell at 120: 25 x 120 = 3000.
+    // Strong sell at 80: 75 x 80 = 6000. Total 9000 against 10000 is a 10% loss, although the
+    // first sale made money. The second purchase of 9000 at 90 is still open, so it is not counted.
+    const { trades, roundTrips } = run(
+      [100, 100, 120, 80, 90, 95], ['buy_strong', 'sell_weak', 'sell_strong', 'buy_strong', 'hold', 'hold'],
+    );
+    expect(trades.map((t) => t.type)).toEqual(['buy', 'sell', 'sell', 'buy']);
+    expect(roundTrips).toEqual([{
+      entryDate: '2025-01-02', exitDate: '2025-01-04', cost: 10000, proceeds: 9000, returnPct: -10,
+    }]);
+  });
+
+  it('measures a sale against the average cost of the shares held', () => {
+    // 25 shares at 100, then 6.25 at 200 (see the top-up test): 3750 / 31.25 = 120 a share.
+    // Selling all at 150 gains 30 / 120 = 25%.
+    const { trades, roundTrips } = run(
+      [100, 100, 200, 150], ['buy_weak', 'buy_medium', 'sell_strong', 'hold'],
+    );
+    expect(trades.at(-1).pnlPct).toBeCloseTo(25, 9);
+    expect(roundTrips[0].returnPct).toBeCloseTo(25, 9);
+  });
+
+  it('includes both fees in a round trip', () => {
+    // 10000 spent with a 1% fee buys 99 shares at 100. Sold at 101 less 1%: 99 x 101 x 0.99 = 9899.01.
+    const { roundTrips } = run([100, 100, 101], ['buy_strong', 'sell_strong', 'hold'], {
+      transactionCostPct: 0.01, slippagePct: 0,
+    });
+    expect(roundTrips[0].cost).toBe(10000);
+    expect(roundTrips[0].proceeds).toBeCloseTo(9899.01, 6);
+  });
+
+  it('can act at the first open on a signal from the bar before', () => {
+    const { trades } = run([100, 110], ['hold', 'hold'], { ...free, priorSignal: { signal: 'buy_strong' } });
+    expect(trades).toEqual([{ type: 'buy', date: '2025-01-01', price: 100 }]);
+  });
+
+  it('describes the sizing in one sentence that matches the numbers used', () => {
+    expect(POSITION_SIZING).toMatch(/^[^.]*100%, 50% or 25%[^.]*1%[^.]*\.$/);
+  });
+});
+
+describe('stops and targets inside a bar (BT-E6)', () => {
+  const free = { transactionCostPct: 0, slippagePct: 0 };
+  const bar = (i, open, high, low, close) => ({ date: `2025-01-0${i + 1}`, open, high, low, close });
+  // Bought at the open of 100 on day 2, then one bar decides.
+  const exitOn = (last, options) => runTradingSimulationDetailed(
+    [bar(0, 100, 100, 100, 100), bar(1, 100, 101, 99, 100), last], [buy, hold, hold], 10000, { ...free, ...options },
+  ).trades.slice(1).map((t) => [t.type, ...[t.price, t.pnlPct].map((n) => Number(n.toFixed(6)))]);
+  const stop = { stopLossPct: 0.05 };
+  const target = { takeProfitPct: 0.1 };
+
+  it.each([
+    ['low touches the stop', bar(2, 99, 100, 94, 99), stop, [['stop', 95, -5]]],
+    ['closes far below the stop', bar(2, 99, 99, 86, 88), stop, [['stop', 95, -5]]],
+    ['opens below the stop', bar(2, 80, 96, 79, 95.5), stop, [['stop', 80, -20]]],
+    ['stays above the stop', bar(2, 99, 100, 95.5, 96), stop, []],
+    ['high touches the target', bar(2, 101, 112, 100, 105), target, [['target', 110, 10]]],
+    ['closes far above the target', bar(2, 101, 125, 101, 124), target, [['target', 110, 10]]],
+    ['opens above the target', bar(2, 115, 118, 112, 113), target, [['target', 115, 15]]],
+    ['touches both: the stop counts', bar(2, 100, 111, 94, 108), { ...stop, ...target }, [['stop', 95, -5]]],
+    ['has only a close', { date: '2025-01-03', close: 88 }, stop, [['stop', 88, -12]]],
+    ['has no low', { ...bar(2, 99, 100, null, 97) }, stop, []],
+  ])('%s', (_name, last, options, expected) => {
+    expect(exitOn(last, options)).toEqual(expected);
+  });
+
+  it('can stop out on the day it bought', () => {
+    const points = [bar(0, 100, 100, 100, 100), bar(1, 100, 101, 90, 92)];
+    const { trades } = runTradingSimulationDetailed(points, [buy, hold], 10000, { ...free, ...stop });
+    expect(trades.map((t) => [t.type, t.price])).toEqual([['buy', 100], ['stop', 95]]);
+  });
+
+  it('acts at a known open before judging a bar whose range is missing', () => {
+    // The sell signal leaves at the open of 102; the close of 90 comes after that.
+    const points = [bar(0, 100, 100, 100, 100), bar(1, 100, 101, 99, 100), { ...bar(2, 102, null, null, 90) }];
+    const { trades } = runTradingSimulationDetailed(points, [buy, sell, hold], 10000, { ...free, ...stop });
+    expect(trades.map((t) => [t.type, t.price])).toEqual([['buy', 100], ['sell', 102]]);
+  });
+
+  it('charges slippage on a stop but never fills a target under its limit', () => {
+    // Bought at 100 x 1.01 = 101. Stop at 95.95, sold 1% worse: 94.9905. Target 111.1, a limit order.
+    const slip = { transactionCostPct: 0, slippagePct: 0.01 };
+    expect(exitOn(bar(2, 99, 100, 90, 95), { ...stop, ...slip })[0][1]).toBeCloseTo(94.9905, 9);
+    expect(exitOn(bar(2, 101, 120, 100, 115), { ...target, ...slip })[0][1]).toBeCloseTo(111.1, 9);
+  });
+
+  it('sells a holding that gaps through its stop before acting on a buy signal', () => {
+    // Weak buy: 25 shares at 100, cash 7500. Next open 80 is under the stop of 95: 25 x 80 = 2000.
+    // The strong buy signal then puts all 9500 in at 80.
+    const points = [bar(0, 100, 100, 100, 100), bar(1, 100, 101, 99, 100), bar(2, 80, 82, 79, 80)];
+    const { trades, roundTrips, portfolio } = runTradingSimulationDetailed(
+      points, [{ signal: 'buy_weak' }, buy, hold], 10000, { ...free, ...stop },
+    );
+    expect(trades.map((t) => [t.type, t.price])).toEqual([['buy', 100], ['stop', 80], ['buy', 80]]);
+    expect(roundTrips).toEqual([{ entryDate: '2025-01-02', exitDate: '2025-01-03', cost: 2500, proceeds: 2000, returnPct: -20 }]);
+    expect(portfolio.at(-1).value).toBe(9500);
   });
 });

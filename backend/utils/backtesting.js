@@ -61,6 +61,12 @@ export const SIGNAL_POSITION_FRACS = {
   weak:   0.25,
 };
 
+// Below this share of the account a holding is closed and a top-up is skipped, so
+// partial sells cannot leave a sliver behind that still counts as being invested.
+const MIN_POSITION_FRAC = 0.01;
+
+export const POSITION_SIZING = 'A strong, medium or weak buy signal raises the holding to 100%, 50% or 25% of the account, a strong, medium or weak sell signal sells 100%, 50% or 25% of the shares held, and amounts under 1% of the account are neither bought nor kept.';
+
 export function normalizeEnsembleWeights(weights) {
   const supplied = weights && typeof weights === 'object' ? weights : {};
   const merged = {};
@@ -286,25 +292,72 @@ function signalWeight(signal) {
   return 1;
 }
 
+// The bar's own range when it is complete; otherwise only its close is known.
+function barRange(row) {
+  const close = getClose(row);
+  const [open, high, low] = [row.open, row.high, row.low].map(Number);
+  if (![open, high, low].every((price) => Number.isFinite(price) && price > 0)) {
+    return { open: null, high: close, low: close };
+  }
+  return { open, high: Math.max(open, high, close), low: Math.min(open, low, close) };
+}
+
+// `options.priorSignal` is the signal of the bar before points[0], so a run that starts
+// partway through a history can act on it at its first open.
 export function runTradingSimulationDetailed(points, signals, initialCapital, options = {}) {
-  const { transactionCostPct = 0.001, slippagePct = 0.0005, stopLossPct = null, takeProfitPct = null } = options;
+  const {
+    transactionCostPct = 0.001, slippagePct = 0.0005, stopLossPct = null, takeProfitPct = null, priorSignal = null,
+  } = options;
   const portfolio = [];
   const trades = [];
+  // One entry per completed trade, from the first buy until nothing is held.
+  const roundTrips = [];
   let cash = initialCapital;
   let shares = 0;
-  let position = 0;
-  let entryPrice = null;
+  let entryPrice = null; // average price paid per share held
+  let trip = null;
   let costsPaid = 0;
   let value = initialCapital;
-  let pendingSignal = null;
+  let pendingSignal = priorSignal;
 
-  // Round-trip P&L net of commissions: cost basis includes the buy fee,
-  // proceeds are net of the sell fee — so winRate can't count fee-losing trades as wins.
-  const netPnlPct = (sellExecPrice) => {
-    if (entryPrice == null) return null;
-    const costBasis = entryPrice / (1 - transactionCostPct);
-    const sellNet = sellExecPrice * (1 - transactionCostPct);
-    return ((sellNet - costBasis) / costBasis) * 100;
+  const buy = (date, price, weight) => {
+    const equity = cash + shares * price;
+    const toInvest = Math.min(cash, equity * weight - shares * price);
+    if (toInvest <= 0 || toInvest < equity * MIN_POSITION_FRAC) return;
+    const execPrice = price * (1 + slippagePct);
+    const fee = toInvest * transactionCostPct;
+    const purchased = (toInvest - fee) / execPrice;
+    entryPrice = ((entryPrice ?? 0) * shares + execPrice * purchased) / (shares + purchased);
+    shares += purchased;
+    cash -= toInvest;
+    costsPaid += fee;
+    trip ??= { entryDate: date, cost: 0, proceeds: 0 };
+    trip.cost += toInvest;
+    trades.push({ type: 'buy', date, price: execPrice });
+  };
+
+  const sell = (type, date, price, weight, slippage = slippagePct) => {
+    const left = shares * (1 - weight) * price;
+    const quantity = left < (cash + shares * price) * MIN_POSITION_FRAC ? shares : shares * weight;
+    const execPrice = price * (1 - slippage);
+    const fee = quantity * execPrice * transactionCostPct;
+    const proceeds = quantity * execPrice - fee;
+    // Net of both commissions, so a gain smaller than the fees is a loss.
+    const costPerShare = entryPrice / (1 - transactionCostPct);
+    const netPerShare = execPrice * (1 - transactionCostPct);
+    trades.push({ type, date, price: execPrice, pnlPct: (netPerShare / costPerShare - 1) * 100 });
+    cash += proceeds;
+    costsPaid += fee;
+    shares -= quantity;
+    trip.proceeds += proceeds;
+    if (shares === 0) {
+      const { entryDate, cost, proceeds: total } = trip;
+      roundTrips.push({
+        entryDate, exitDate: date, cost, proceeds: total, returnPct: ((total - cost) / cost) * 100,
+      });
+      entryPrice = null;
+      trip = null;
+    }
   };
 
   points.forEach((row, index) => {
@@ -315,81 +368,39 @@ export function runTradingSimulationDetailed(points, signals, initialCapital, op
       return;
     }
     const closePrice = getClose(row);
-    const openPrice = Number(row.open);
-    const signalExecPrice = Number.isFinite(openPrice) && openPrice > 0 ? openPrice : closePrice;
+    const { open, high, low } = barRange(row);
+    const stopPrice = () => (stopLossPct == null ? 0 : entryPrice * (1 - stopLossPct));
+    const targetPrice = () => (takeProfitPct == null ? Infinity : entryPrice * (1 + takeProfitPct));
+
+    // A holding that opens beyond its stop or target is sold at that open.
+    if (shares > 0 && open != null) {
+      if (open <= stopPrice()) sell('stop', row.date, open, 1);
+      else if (open >= targetPrice()) sell('target', row.date, open, 1, 0);
+    }
 
     // A signal derived from bar i can only be acted on at the next bar. Prefer
     // its open because that is the first executable price after a close-based
     // signal; histories without opens fall back to that bar's close.
     const signal = pendingSignal?.signal ?? 'hold';
     pendingSignal = signals[index];
-    if (signal.startsWith('buy') && position === 0) {
-      const toInvest = cash * signalWeight(signal);
-      const execPrice = signalExecPrice * (1 + slippagePct);
-      const fee = toInvest * transactionCostPct;
-      const purchased = (toInvest - fee) / execPrice;
-      if (purchased > 0) {
-        shares += purchased;
-        cash -= toInvest;
-        costsPaid += fee;
-        entryPrice = execPrice;
-        position = 1;
-        trades.push({ type: 'buy', date: row.date, price: execPrice });
-      }
-    } else if (signal.startsWith('sell') && position === 1) {
-      const toSell = shares * signalWeight(signal);
-      const execPrice = signalExecPrice * (1 - slippagePct);
-      const proceeds = toSell * execPrice;
-      const fee = proceeds * transactionCostPct;
-      cash += proceeds - fee;
-      costsPaid += fee;
-      trades.push({
-        type: 'sell',
-        date: row.date,
-        price: execPrice,
-        pnlPct: netPnlPct(execPrice),
-      });
-      shares -= toSell;
-      if (shares <= 1e-6) {
-        shares = 0;
-        position = 0;
-        entryPrice = null;
-      }
-    }
+    const openPrice = Number(row.open);
+    const execPrice = Number.isFinite(openPrice) && openPrice > 0 ? openPrice : closePrice;
+    if (signal.startsWith('buy')) buy(row.date, execPrice, signalWeight(signal));
+    else if (signal.startsWith('sell') && shares > 0) sell('sell', row.date, execPrice, signalWeight(signal));
 
-    // Price-based exits are evaluated at the current close, after any pending
-    // prior-bar signal has executed at this bar's open.
-    if (stopLossPct != null && position === 1 && entryPrice != null
-        && closePrice <= entryPrice * (1 - stopLossPct)) {
-      const execPrice = closePrice * (1 - slippagePct);
-      const proceeds = shares * execPrice;
-      const fee = proceeds * transactionCostPct;
-      cash += proceeds - fee;
-      costsPaid += fee;
-      trades.push({ type: 'stop', date: row.date, price: execPrice, pnlPct: netPnlPct(execPrice) });
-      shares = 0;
-      position = 0;
-      entryPrice = null;
-    }
-
-    if (takeProfitPct != null && position === 1 && entryPrice != null
-        && closePrice >= entryPrice * (1 + takeProfitPct)) {
-      const execPrice = closePrice * (1 - slippagePct);
-      const proceeds = shares * execPrice;
-      const fee = proceeds * transactionCostPct;
-      cash += proceeds - fee;
-      costsPaid += fee;
-      trades.push({ type: 'target', date: row.date, price: execPrice, pnlPct: netPnlPct(execPrice) });
-      shares = 0;
-      position = 0;
-      entryPrice = null;
+    // Later in the bar the order of the high and the low is unknown, so the stop counts
+    // first. The target is a limit order: it fills at its price, with no slippage.
+    // With only a close known, high and low are that close and so is the fill.
+    if (shares > 0) {
+      if (low <= stopPrice()) sell('stop', row.date, Math.min(stopPrice(), high), 1);
+      else if (high >= targetPrice()) sell('target', row.date, Math.max(targetPrice(), low), 1, 0);
     }
 
     value = cash + shares * closePrice;
     portfolio.push({ date: row.date, value });
   });
 
-  return { portfolio, trades, costsPaid };
+  return { portfolio, trades, costsPaid, roundTrips };
 }
 
 export function runBuyAndHoldSimulationDetailed(points, initialCapital, options = {}) {
