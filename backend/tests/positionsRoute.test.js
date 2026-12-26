@@ -212,18 +212,49 @@ describe('GET /api/positions splits (BT-E14)', () => {
     expect(rows).toEqual([expect.objectContaining({ symbol: 'AAPL', value: 2000, splitNotice: null })]);
   });
 
-  it('starts over when the holding is edited', async () => {
-    const update = vi.fn((values) => {
-      const chain = { eq: () => chain, select: () => ({ single: async () => ({ data: { id: 'NVDA', ...values }, error: null }) }) };
-      return chain;
+  it('has no notice for a split before the last edit', async () => {
+    fetchYahooHistory.mockResolvedValue(Object.defineProperty([spy('2026-12-24', 660)], 'splits', { value: NVDA_SPLITS }));
+    const { rows } = await list([
+      { ...position('NVDE', 100, 120), created_at: '2024-01-02T10:00:00Z', updated_at: '2024-06-11T10:00:00Z' },
+      { ...position('NVDF', 10, 1200), created_at: '2020-01-02T10:00:00Z', updated_at: '2024-01-02T10:00:00Z' },
+      { ...position('NVDG', 10, 1200), created_at: '2024-01-02T10:00:00Z', updated_at: null },
+    ]);
+    const tenForOne = expect.stringContaining(': 10 for 1 on 2024-06-10.');
+    expect(rows.map((row) => row.splitNotice)).toEqual([null, tenForOne, tenForOne]);
+  });
+
+  describe('when the holding is edited', () => {
+    let update;
+    const edit = async (failure) => {
+      update = vi.fn((values) => {
+        const result = failure && 'updated_at' in values
+          ? { data: null, error: failure } : { data: { id: 'NVDA', ...values }, error: null };
+        const chain = { eq: () => chain, select: () => ({ single: async () => result }) };
+        return chain;
+      });
+      supabaseAdmin.from.mockImplementation(() => ({ update }));
+      return auth(request(app).put('/api/positions/NVDA')).send({ shares: 100, costBasis: 120 });
+    };
+
+    it('records when, and leaves the day it was first saved alone', async () => {
+      const before = Date.now();
+      expect((await edit()).status).toBe(200);
+      expect(update).toHaveBeenCalledTimes(1);
+      const [{ updated_at: editedAt, ...values }] = update.mock.calls[0];
+      expect(values).toEqual({ shares: 100, cost_basis: 120 });
+      expect(Date.parse(editedAt)).toBeGreaterThanOrEqual(before);
     });
-    supabaseAdmin.from.mockImplementation(() => ({ update }));
-    const before = Date.now();
-    const res = await auth(request(app).put('/api/positions/NVDA')).send({ shares: 100, costBasis: 120 });
-    expect(res.status).toBe(200);
-    const [{ created_at: savedAt, ...values }] = update.mock.calls[0];
-    expect(values).toEqual({ shares: 100, cost_basis: 120 });
-    expect(Date.parse(savedAt)).toBeGreaterThanOrEqual(before);
+
+    it('still saves the numbers in a table without that column', async () => {
+      const res = await edit({ code: 'PGRST204', message: "Could not find the 'updated_at' column of 'positions' in the schema cache" });
+      expect(res.status).toBe(200);
+      expect(update).toHaveBeenLastCalledWith({ shares: 100, cost_basis: 120 });
+    });
+
+    it('does not try again after any other error', async () => {
+      expect((await edit({ code: '08006', message: 'connection failure' })).status).toBe(500);
+      expect(update).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

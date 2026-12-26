@@ -1,4 +1,4 @@
--- Product-suite tables. Run once in the Supabase SQL editor.
+-- Product-suite tables. Run in the Supabase SQL editor; safe to run again, which adds what is new.
 -- The backend uses the service-role key (bypasses RLS), but RLS is enabled
 -- anyway so anon/authenticated Postgrest access stays locked down.
 
@@ -76,5 +76,7 @@ create table if not exists public.positions (
   opened_at date default current_date,
   created_at timestamptz default timezone('utc', now())
 );
+-- Last edit of shares or cost; empty until the first one. Splits after it get a notice.
+alter table public.positions add column if not exists updated_at timestamptz;
 create index if not exists positions_user_idx on public.positions (user_id);
 alter table public.positions enable row level security;

@@ -46,7 +46,8 @@ const splitTerms = ({ ratio, day }) => {
 
 // Prices are adjusted for splits; a saved number of shares is not, and is never changed here.
 function splitNotice(position, splits) {
-  const since = splits.filter((split) => Date.parse(split.date) > Date.parse(position.created_at));
+  const saved = Date.parse(position.updated_at ?? position.created_at);
+  const since = splits.filter((split) => Date.parse(split.date) > saved);
   if (!since.length) return null;
   return `Split${since.length > 1 ? 's' : ''} listed after you saved this: ${since.map(splitTerms).join(', ')}. Check your shares and cost per share.`;
 }
@@ -231,14 +232,18 @@ router.put('/:id', async (req, res) => {
       return res.status(400).json({ error: 'Cost basis must be a positive price per share.' });
     }
 
-    const { data, error } = await supabaseAdmin
+    const save = (values) => supabaseAdmin
       .from('positions')
-      // The numbers are as of now, so a split notice for the old ones is over.
-      .update({ shares: parsedShares, cost_basis: parsedCost, created_at: new Date().toISOString() })
+      .update(values)
       .eq('id', req.params.id)
       .eq('user_id', req.user.id)
       .select()
       .single();
+    const numbers = { shares: parsedShares, cost_basis: parsedCost };
+    // The numbers are as of now, so a split notice for the old ones is over.
+    let { data, error } = await save({ ...numbers, updated_at: new Date().toISOString() });
+    // PGRST204: this table has no updated_at yet (backend/sql/features.sql adds it). The notice stays until it has.
+    if (error?.code === 'PGRST204') ({ data, error } = await save(numbers));
     if (error) throw error;
     if (!data) return res.status(404).json({ error: 'Position not found.' });
     res.json({ position: data });
