@@ -275,7 +275,8 @@ export async function computeSignals(symbol, options = {}) {
 
   try {
     history = await fetchYahooHistory(symbol, range, interval);
-  } catch {
+  } catch (error) {
+    if (error?.code === 'SYMBOL_NOT_FOUND') throw error;
     throw new Error('Market data is unavailable. Please try again later.');
   }
 

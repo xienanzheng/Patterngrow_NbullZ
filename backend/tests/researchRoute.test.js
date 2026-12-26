@@ -11,7 +11,7 @@ vi.mock('../utils/rateLimits.js', () => {
   return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass };
 });
 
-const { fetchYahooHistory } = await import('../utils/marketData.js');
+const { fetchYahooHistory, SymbolNotFoundError } = await import('../utils/marketData.js');
 const analyticsRouter = (await import('../routes/analytics.js')).default;
 const app = express();
 app.use('/api/analytics', analyticsRouter);
@@ -77,7 +77,9 @@ describe('GET /api/analytics/research', () => {
     fetchYahooHistory.mockRejectedValueOnce(new Error('Request https://provider.invalid?apikey=private-route-secret failed'));
     const response = await request(app).get('/api/analytics/research?symbol=ROUTEFAIL');
     expect(response.status).toBe(503);
-    expect(response.body).toEqual({ error: 'Historical market data is unavailable. Please try again shortly.' });
+    expect(response.body).toEqual({
+      error: 'Historical market data is unavailable. Please try again shortly.', code: 'PROVIDER_UNAVAILABLE',
+    });
     expect(response.text).not.toContain('private-route-secret');
     expect(response.body.history).toBeUndefined();
   });
@@ -91,6 +93,34 @@ describe('GET /api/analytics/research', () => {
     const response = await request(app).get('/api/analytics/research').query({ symbol });
     expect(response.status).toBe(503);
     expect(response.body.history).toBeUndefined();
+  });
+});
+
+describe.each(['research', 'history', 'insights'])('ticker errors on GET /api/analytics/%s', (route) => {
+  it('answers 404 for a ticker nobody knows', async () => {
+    fetchYahooHistory.mockRejectedValueOnce(new SymbolNotFoundError('ZZZZQ'));
+    const response = await request(app).get(`/api/analytics/${route}?symbol=zzzzq`);
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      error: 'No stock found for "ZZZZQ". Check the ticker or search by company name.', code: 'SYMBOL_NOT_FOUND',
+    });
+  });
+
+  it('answers 503 for provider trouble without leaking upstream text or URLs', async () => {
+    fetchYahooHistory.mockRejectedValueOnce(Object.assign(
+      new Error('Request https://provider.invalid?apikey=private-route-secret failed'), { status: 401 },
+    ));
+    const response = await request(app).get(`/api/analytics/${route}?symbol=AAPLX`);
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(response.body.error).toMatch(/try again/i);
+    expect(response.text).not.toMatch(/private-route-secret|provider\.invalid|https?:/);
+  });
+
+  it('looks up a share class under one ticker', async () => {
+    fetchYahooHistory.mockRejectedValueOnce(new Error('stop here'));
+    await request(app).get(`/api/analytics/${route}?symbol=${encodeURIComponent(' brk.b ')}`);
+    expect(fetchYahooHistory).toHaveBeenCalledWith('BRK-B', '1y', '1d');
   });
 });
 

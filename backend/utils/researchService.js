@@ -1,4 +1,4 @@
-import { fetchYahooHistory } from './marketData.js';
+import { fetchYahooHistory, normalizeSymbol } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 
 const CACHE_TTL_MS = 60_000;
@@ -24,7 +24,7 @@ export function validateResearchQuery({ symbol, range = '1y', interval = '1d' } 
     error.status = 400;
     throw error;
   }
-  return { symbol: symbol.trim().toUpperCase(), range, interval };
+  return { symbol: normalizeSymbol(symbol), range, interval };
 }
 
 export async function getResearchSnapshot(query) {

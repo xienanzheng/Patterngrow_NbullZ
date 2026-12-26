@@ -32,6 +32,8 @@ Open **http://localhost:5173/research**. Vite proxies `/api` to port 4000. Optio
 
 The research read endpoints are `GET /api/analytics/research?symbol=AAPL&range=1y&interval=1d`, `GET /api/analytics/providers`, `GET /api/analytics/comparison?symbol=AAPL&benchmark=SPY&range=1y`, and `GET /api/analytics/overview`. Research responses use a bounded in-process 60-second cache with simultaneous-request deduplication; this is not a distributed provider quota system. Research contains at most 5,000 bars; comparison is daily-only, up to two years and 520 bars per input, with truncation disclosed. Overview is a fixed universe with at most three concurrent history fetches and an independent 60-second summary cache.
 
+`GET /api/analytics/search?q=apple` finds stocks, ETFs, indices and crypto by name or ticker (at most 8; `type` is `Stock`, `ETF`, `Index` or `Crypto`). A ticker nobody knows returns 404 with `code: "SYMBOL_NOT_FOUND"` on `/research`, `/history` and `/insights`; provider trouble returns 503 with `code: "PROVIDER_UNAVAILABLE"`. US share classes use a hyphen, so `BRK.B` is read and returned as `BRK-B`; exchange suffixes such as `RY.TO` are left alone.
+
 A local **read-only MCP server** provides historical observations, descriptive analytics, comparisons, market overview and provider configuration through the same service layer. See [MCP setup](backend/mcp/README.md) and the [product review, provider comparison and next milestones](docs/market-research-roadmap.md). No remote MCP endpoint or global client configuration is installed automatically.
 
 ## Project Layout
@@ -144,7 +146,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 - `POST /api/analytics/chat` requires a verified Supabase bearer token. Shared metadata writes (`metadata/manual`, `metadata/csv`) additionally require a user ID in `METADATA_ADMIN_USER_IDS` or a trusted `app_metadata.role=admin`; user-editable `user_metadata` never authorizes these writes.
 - Assistant requests are limited to 8,000 prompt characters, 800 output tokens and a 25-second provider deadline. Summaries describe evidence and uncertainty rather than giving buy/sell instructions. Provider errors are sanitized.
 - All `/api/analytics/*` routes are rate-limited to 60 requests/min per IP; `/chat` is additionally capped at 20 requests/hour per user (limits are per serverless instance — best-effort cost bounds).
-- Read endpoints (`quote`, `history`, `news`, `insights`, `metadata` GET, `evaluate`) stay public.
+- Read endpoints (`search`, `quote`, `history`, `news`, `insights`, `metadata` GET, `evaluate`) stay public.
 
 ## Analytics & forecasting
 

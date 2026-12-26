@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchFundamentals, fetchQuote, fetchYahooHistory, fetchYahooProfile } from '../utils/marketData.js';
+import {
+  fetchFundamentals, fetchPolygonDetails, fetchQuote, fetchYahooHistory, fetchYahooProfile,
+  normalizeSymbol, SymbolNotFoundError,
+} from '../utils/marketData.js';
 
 const chartPayload = {
   chart: {
@@ -29,6 +32,24 @@ function mockUnauthorizedThenChart(description) {
     .mockResolvedValueOnce(unauthorizedResponse(description))
     .mockResolvedValueOnce(new Response(JSON.stringify(chartPayload), { status: 200 }));
 }
+
+describe('normalizeSymbol', () => {
+  it.each([
+    [' brk.b ', 'BRK-B'],
+    ['BF.A', 'BF-A'],
+    ['BRK-B', 'BRK-B'],
+    ['aapl', 'AAPL'],
+    ['RY.TO', 'RY.TO'],
+    ['^GSPC', '^GSPC'],
+    ['BTC-USD', 'BTC-USD'],
+    ['VOD.L', 'VOD.L'],
+    ['ABCDEF.B', 'ABCDEF.B'], // six letters is not a US share class
+    ['0700.B', '0700.B'],
+    ['BRK.C', 'BRK.C'],
+  ])('maps %j to %s', (raw, expected) => {
+    expect(normalizeSymbol(raw)).toBe(expected);
+  });
+});
 
 describe('market data fallbacks', () => {
   beforeEach(() => {
@@ -180,6 +201,65 @@ describe('market data fallbacks', () => {
     expect(fetchMock.mock.calls[0][0].hostname).toBe('api.twelvedata.com');
     expect(history).toHaveLength(2);
     expect(history.every((row) => row.source === 'yahoo')).toBe(true);
+  });
+
+  const chartNotFound = () => new Response(JSON.stringify({
+    chart: { result: null, error: { code: 'Not Found', description: 'No data found, symbol may be delisted' } },
+  }), { status: 404 });
+
+  it.each([
+    ['no fallback is configured', 'yahoo', '', [chartNotFound]],
+    ['the fallback has no data', 'yahoo', 'test-key', [chartNotFound, () => new Response(JSON.stringify({ status: 'error', code: 404 }))]],
+    ['the fallback is asked first', 'twelvedata', 'test-key', [() => new Response(JSON.stringify({ status: 'error', code: 404 })), chartNotFound]],
+  ])('reports an unknown ticker when Yahoo answers 404 and %s', async (_label, primary, key, responses) => {
+    vi.stubEnv('MARKET_DATA_PROVIDER', primary);
+    vi.stubEnv('TWELVE_DATA_API_KEY', key);
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    responses.forEach((response) => fetchMock.mockImplementationOnce(async () => response()));
+
+    const error = await fetchYahooHistory('ZZZZQ').catch((caught) => caught);
+    expect(error).toBeInstanceOf(SymbolNotFoundError);
+    expect(error).toMatchObject({
+      status: 404, code: 'SYMBOL_NOT_FOUND',
+      message: 'No stock found for "ZZZZQ". Check the ticker or search by company name.',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(responses.length);
+  });
+
+  it('uses the fallback history when only Yahoo does not know the ticker', async () => {
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(chartNotFound()).mockResolvedValueOnce(twelveResponse());
+    await expect(fetchYahooHistory('AAPL')).resolves.toMatchObject([{ source: 'twelvedata' }]);
+  });
+
+  it.each([
+    ['a 500', () => Promise.resolve(new Response('upstream detail', { status: 500 }))],
+    ['a 429', () => Promise.resolve(new Response('Too Many Requests', { status: 429 }))],
+    ['a timeout', () => Promise.reject(new DOMException('timed out', 'TimeoutError'))],
+    ['a dropped connection', () => Promise.reject(new Error('socket hang up'))],
+  ])('does not call a ticker unknown after %s', async (_label, answer) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(answer);
+    const error = await fetchYahooHistory('AAPL').catch((caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(SymbolNotFoundError);
+    expect(error.code).toBeUndefined();
+    // Routes read error.status, so a provider's own status must never sit there.
+    expect(error.status).toBeUndefined();
+  });
+
+  it('asks each provider for a share class in the notation it understands', async () => {
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+    vi.stubEnv('POLYGON_API_KEY', 'test-key');
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chartNotFound())
+      .mockResolvedValueOnce(twelveResponse())
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: { name: 'Berkshire Hathaway Inc.' } })));
+
+    await fetchYahooHistory('BRK.B');
+    await fetchPolygonDetails('BRK-B');
+    expect(fetchMock.mock.calls[0][0].pathname).toBe('/v8/finance/chart/BRK-B');
+    expect(fetchMock.mock.calls[1][0].searchParams.get('symbol')).toBe('BRK.B');
+    expect(fetchMock.mock.calls[2][0].pathname).toBe('/v3/reference/tickers/BRK.B');
   });
 
   it('uses Yahoo when Twelve Data is selected without a configured API key', async () => {

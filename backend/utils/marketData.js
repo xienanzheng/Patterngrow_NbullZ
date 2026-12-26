@@ -1,5 +1,23 @@
-const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
+export const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
 const alphaVantageKey = process.env.ALPHA_VANTAGE_KEY;
+
+// Yahoo writes US share classes with a hyphen (BRK-B). Exchange suffixes such as
+// .TO or .L keep their dot. Tickers use Yahoo's notation everywhere in the app.
+export function normalizeSymbol(raw) {
+  return String(raw ?? '').trim().toUpperCase().replace(/^([A-Z]{1,5})\.([AB])$/, '$1-$2');
+}
+
+// Twelve Data and Polygon write the same share classes with a dot (BRK.B).
+const dottedShareClass = (symbol) => symbol.replace(/^([A-Z]{1,5})-([AB])$/, '$1.$2');
+
+export class SymbolNotFoundError extends Error {
+  constructor(symbol) {
+    super(`No stock found for "${symbol}". Check the ticker or search by company name.`);
+    this.name = 'SymbolNotFoundError';
+    this.status = 404;
+    this.code = 'SYMBOL_NOT_FOUND';
+  }
+}
 
 const finiteNumber = (value) => {
   if ((typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '') return null;
@@ -15,7 +33,7 @@ const safeDate = (timestamp) => {
   return date.toISOString();
 };
 
-async function fetchJson(url, params) {
+export async function fetchJson(url, params) {
   const target = new URL(url);
   if (params) {
     Object.entries(params).forEach(([key, value]) => {
@@ -36,7 +54,10 @@ async function fetchJson(url, params) {
   }
   if (!response.ok) {
     // Never forward upstream response bodies or status text to public routes.
-    throw new Error(`Market data request failed (HTTP ${response.status}).`);
+    const error = new Error(`Market data request failed (HTTP ${response.status}).`);
+    // Not `status`: routes answer with error.status, and this one belongs to the provider.
+    error.upstreamStatus = response.status;
+    throw error;
   }
   try {
     return await response.json();
@@ -45,23 +66,28 @@ async function fetchJson(url, params) {
   }
 }
 
-export async function fetchYahooHistory(symbol, range = '1y', interval = '1d') {
+export async function fetchYahooHistory(rawSymbol, range = '1y', interval = '1d') {
+  // Normalised here too: watchlists, alerts and positions saved before this rule hold BRK.B.
+  const symbol = normalizeSymbol(rawSymbol);
   // Keep the historical export name for callers while allowing a documented
   // provider as the primary source. A response always comes from one provider.
   const providers = process.env.MARKET_DATA_PROVIDER === 'twelvedata'
     ? [fetchTwelveData, fetchYahooChartHistory]
     : [fetchYahooChartHistory, fetchTwelveData];
   let firstError;
+  let notFound;
   for (const provider of providers) {
     try {
       const history = await provider(symbol, range, interval);
       if (history.some((row) => row.close != null)) return history;
       firstError ??= new Error('Market data history is unavailable.');
     } catch (error) {
+      if (error instanceof SymbolNotFoundError) notFound = error;
       firstError ??= error;
     }
   }
-  throw firstError;
+  // Tickers are in Yahoo's notation, so its "not found" outranks whatever the other provider said.
+  throw notFound ?? firstError;
 }
 
 async function fetchYahooChartHistory(symbol, range, interval) {
@@ -69,6 +95,8 @@ async function fetchYahooChartHistory(symbol, range, interval) {
     range,
     interval,
     events: 'div,split',
+  }).catch((error) => {
+    throw error.upstreamStatus === 404 ? new SymbolNotFoundError(symbol) : error;
   });
   const result = data?.chart?.result?.[0];
   if (!Array.isArray(result?.timestamp) || !result?.indicators?.quote?.[0]) {
@@ -106,7 +134,8 @@ export async function fetchYahooProfile(symbol) {
   };
 }
 
-export async function fetchQuote(symbol) {
+export async function fetchQuote(rawSymbol) {
+  const symbol = normalizeSymbol(rawSymbol);
   const providers = process.env.MARKET_DATA_PROVIDER === 'twelvedata'
     ? [fetchTwelveQuote, fetchYahooQuote]
     : [fetchYahooQuote, fetchTwelveQuote];
@@ -163,7 +192,7 @@ async function fetchTwelveQuote(symbol) {
   const key = process.env.TWELVE_DATA_API_KEY;
   if (!key) return null;
   const data = await fetchJson('https://api.twelvedata.com/quote', {
-    symbol,
+    symbol: dottedShareClass(symbol),
     apikey: key,
     interval: '1day',
     volume_time_period: 10,
@@ -263,7 +292,7 @@ export async function fetchPolygonDetails(symbol) {
   if (!key) return null;
   try {
     const data = await fetchJson(
-      `https://api.polygon.io/v3/reference/tickers/${encodeURIComponent(symbol.toUpperCase())}`,
+      `https://api.polygon.io/v3/reference/tickers/${encodeURIComponent(dottedShareClass(symbol.toUpperCase()))}`,
       { apiKey: key },
     );
     const r = data?.results;
@@ -447,7 +476,7 @@ async function fetchTwelveData(symbol, range, interval) {
   const [tdInterval, intervalSeconds] = config;
   const window = twelveDateWindow(range, intervalSeconds);
   const data = await fetchJson('https://api.twelvedata.com/time_series', {
-    symbol,
+    symbol: dottedShareClass(symbol),
     interval: tdInterval,
     ...window,
     apikey: key,

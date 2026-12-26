@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { fetchHistory } = vi.hoisted(() => ({ fetchHistory: vi.fn() }));
-vi.mock('../utils/marketData.js', () => ({ fetchYahooHistory: fetchHistory }));
+vi.mock('../utils/marketData.js', async (importOriginal) => ({ ...await importOriginal(), fetchYahooHistory: fetchHistory }));
 
 let getResearchSnapshot;
 let validateResearchQuery;
@@ -33,6 +33,8 @@ describe('research query validation', () => {
   it('normalizes one ticker and supplies daily research defaults', () => {
     expect(validateResearchQuery({ symbol: ' aapl ' })).toEqual({ symbol: 'AAPL', range: '1y', interval: '1d' });
     expect(validateResearchQuery({ symbol: '^gspc', range: '5d', interval: '15m' }).symbol).toBe('^GSPC');
+    expect(validateResearchQuery({ symbol: 'brk.b' }).symbol).toBe('BRK-B');
+    expect(validateResearchQuery({ symbol: 'ry.to' }).symbol).toBe('RY.TO');
   });
 
   it.each([

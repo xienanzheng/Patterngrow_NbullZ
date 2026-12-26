@@ -7,12 +7,15 @@ import { computeSignals } from '../utils/computeSignals.js';
 import { parseCsvRecords } from '../utils/csv.js';
 import { evaluateForecastModel, evaluateNaiveBaseline, evaluateStrategy } from '../utils/evaluation.js';
 import { FORECAST_MODEL_IDS } from '../utils/predictions.js';
-import { fetchFundamentals, fetchNews, fetchPolygonDetails, fetchQuote, fetchYahooHistory } from '../utils/marketData.js';
+import {
+  fetchFundamentals, fetchNews, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
+} from '../utils/marketData.js';
 import { getTickerMetadata, listFacetOptions, listMetadata, upsertMetadataRows } from '../utils/metadata.js';
 import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
 
 import { getResearchSnapshot, validateResearchQuery } from '../utils/researchService.js';
 import { getProviderStatus } from '../utils/providerStatus.js';
+import { searchSymbols } from '../utils/symbolSearch.js';
 
 const router = express.Router();
 
@@ -29,6 +32,14 @@ function parseWeightsParam(raw) {
   }
 }
 
+// Separates a bad request, an unknown ticker and provider trouble. Provider text
+// and URLs never reach the browser.
+function sendMarketDataError(res, error, unavailableMessage) {
+  if (error.status === 400) return res.status(400).json({ error: error.message });
+  if (error.code === 'SYMBOL_NOT_FOUND') return res.status(404).json({ error: error.message, code: error.code });
+  return res.status(503).json({ error: unavailableMessage, code: 'PROVIDER_UNAVAILABLE' });
+}
+
 router.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'analytics' });
 });
@@ -41,7 +52,19 @@ router.get('/research', async (req, res) => {
   try {
     res.json(await getResearchSnapshot(req.query));
   } catch (error) {
-    res.status(error.status ?? 503).json({ error: error.status === 400 ? error.message : 'Historical market data is unavailable. Please try again shortly.' });
+    sendMarketDataError(res, error, 'Historical market data is unavailable. Please try again shortly.');
+  }
+});
+
+router.get('/search', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (!query || query.length > 50) {
+    return res.status(400).json({ error: 'Search for a company name or ticker of 1 to 50 characters.' });
+  }
+  try {
+    res.json({ query, results: await searchSymbols(query) });
+  } catch (error) {
+    sendMarketDataError(res, error, 'Search is unavailable. Please try again shortly.');
   }
 });
 
@@ -140,8 +163,8 @@ router.get('/fundamentals', async (req, res) => {
   try {
     const { symbol } = req.query;
     if (!symbol) return res.status(400).json({ error: 'symbol is required.' });
-    const fundamentals = await fetchFundamentals(symbol.trim().toUpperCase());
-    res.json({ symbol: symbol.trim().toUpperCase(), fundamentals });
+    const normalized = normalizeSymbol(symbol);
+    res.json({ symbol: normalized, fundamentals: await fetchFundamentals(normalized) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -151,8 +174,8 @@ router.get('/company', async (req, res) => {
   try {
     const { symbol } = req.query;
     if (!symbol) return res.status(400).json({ error: 'symbol is required.' });
-    const details = await fetchPolygonDetails(symbol.trim().toUpperCase());
-    res.json({ symbol: symbol.trim().toUpperCase(), details });
+    const normalized = normalizeSymbol(symbol);
+    res.json({ symbol: normalized, details: await fetchPolygonDetails(normalized) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -168,7 +191,7 @@ router.get('/history', async (req, res) => {
     const payload = await getResearchSnapshot(query);
     res.json(payload);
   } catch (error) {
-    res.status(error.status ?? 503).json({ error: error.status === 400 ? error.message : 'Historical market data is unavailable. Please try again shortly.' });
+    sendMarketDataError(res, error, 'Historical market data is unavailable. Please try again shortly.');
   }
 });
 
@@ -247,7 +270,7 @@ router.get('/insights', async (req, res) => {
 
     res.json({ ...payload, metadata, recording });
   } catch (error) {
-    res.status(error.status ?? 503).json({ error: error.status === 400 ? error.message : 'Analytics are unavailable for the requested market data. Please try again shortly.' });
+    sendMarketDataError(res, error, 'Analytics are unavailable for the requested market data. Please try again shortly.');
   }
 });
 
@@ -257,7 +280,7 @@ router.get('/accountability', async (req, res) => {
     if (!symbol) {
       return res.status(400).json({ error: 'Query parameter "symbol" is required.' });
     }
-    const normalized = String(symbol).trim().toUpperCase();
+    const normalized = normalizeSymbol(symbol);
     let snapshots = [];
     try {
       snapshots = await fetchSnapshots(normalized);
@@ -338,7 +361,7 @@ router.post('/chat', requireAuth, chatLimiter, async (req, res) => {
     let systemDirective = MINI_NZ_DIRECTIVE;
     let grounded = false;
     if (symbol && typeof symbol === 'string' && /^[A-Z0-9.^-]{1,12}$/i.test(symbol.trim())) {
-      const context = await buildAssistantContext(symbol.trim().toUpperCase());
+      const context = await buildAssistantContext(normalizeSymbol(symbol));
       if (context) {
         systemDirective = `${MINI_NZ_DIRECTIVE}\n\n${context}`;
         grounded = true;
