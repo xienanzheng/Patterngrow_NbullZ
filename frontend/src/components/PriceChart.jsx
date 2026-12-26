@@ -299,7 +299,10 @@ function Legend({ model, time, view }) {
       lower != null && upper != null ? ` (80% range ${formatPrice(lower)} to ${formatPrice(upper)})` : ''} on ${date(day)}`;
     const point = points.slice(1).find((item) => item.time === time) ?? points.at(-1);
     return point ? (
-      <LegendItem label={label} color={color} dash={dash} width={text(points.at(-1)).length}>{text(point)}</LegendItem>
+      <p className="text-zinc-100">
+        <span className="mr-1.5 inline-flex items-center gap-1.5 text-zinc-400"><Swatch color={color} dash={dash} />{label}</span>
+        {text(point)}
+      </p>
     ) : null;
   };
 
@@ -332,9 +335,9 @@ function Legend({ model, time, view }) {
             {line.format(pointAt(line.points, at)?.value)}
           </LegendItem>
         ))}
-        {ahead(FORECAST, model.forecast)}
-        {ahead(SECOND_OPINION, model.secondOpinion)}
       </p>
+      {ahead(FORECAST, model.forecast)}
+      {ahead(SECOND_OPINION, model.secondOpinion)}
     </div>
   );
 }
