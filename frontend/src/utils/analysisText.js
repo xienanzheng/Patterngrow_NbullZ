@@ -69,7 +69,7 @@ export function scoreView(conviction) {
 // ---------------------------------------------------------------------------
 
 // What always giving the same answer would have scored, given the share of rises.
-const simpleGuess = (upShare) => ({ word: upShare >= 0.5 ? 'up' : 'down', share: Math.max(upShare, 1 - upShare) });
+export const simpleGuess = (upShare) => ({ word: upShare >= 0.5 ? 'up' : 'down', share: Math.max(upShare, 1 - upShare) });
 
 /** The 5-day direction model and how it did on days it had not seen. Null when it could not be trained. */
 export function directionView(directional) {

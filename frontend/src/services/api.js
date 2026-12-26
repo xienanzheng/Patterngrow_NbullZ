@@ -160,6 +160,10 @@ export function getWatchlist(token) {
   return request('/api/watchlist', { token });
 }
 
+export function getWatchlistQuotes(token) {
+  return request('/api/watchlist/quotes', { token });
+}
+
 export function scanWatchlist(token) {
   return request('/api/watchlist/scan', { token });
 }
