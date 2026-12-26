@@ -153,6 +153,15 @@ describe('indicator lines', () => {
     expect(['5m', '15m'].map(label)).toEqual(['VWAP', 'VWAP']);
   });
 
+  it('starts VWAP again with each exchange day on an intraday chart', () => {
+    // Two 5-minute bars on the 23rd in Sydney and one on the 24th. In UTC the last two share a date.
+    const at = (date, close) => row(date, close, { exchangeTimezone: 'Australia/Sydney' });
+    const [first, second, third] = [at('2026-12-22T23:00:00.000Z', 100), at('2026-12-23T04:00:00.000Z', 106), at('2026-12-23T23:00:00.000Z', 130)];
+    // A bar's typical price is (close + 2 + close - 2 + close) / 3, its close. Volumes are equal: (100 + 106) / 2 = 103.
+    const [vwap] = indicatorSeries(toBars([second, third], '5m'), ['vwap'], { warmup: toBars([first], '5m'), interval: '5m' });
+    expect(vwap.points.map((point) => point.value)).toEqual([103, 130]);
+  });
+
   it('reserves height for the panes that will be shown', () => {
     expect(chartHeight(['sma', 'rsi', 'macd']) - chartHeight(['sma'])).toBe(2 * (chartHeight(['rsi']) - chartHeight([])));
     expect(chartHeight(['sma', 'bollinger'])).toBe(chartHeight([]));

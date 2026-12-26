@@ -42,7 +42,9 @@ export function toBars(history, interval) {
       continue;
     }
     const volume = row.volume === 0 ? 0 : price(row.volume);
-    bars.set(time, { time, open, high, low, close, volume });
+    const bar = { time, open, high, low, close, volume };
+    if (isIntraday(interval)) bar.session = barTime(row, '1d'); // the exchange day, where VWAP starts again
+    bars.set(time, bar);
   }
   return [...bars.values()].sort((a, b) => (a.time < b.time ? -1 : 1));
 }
@@ -76,7 +78,11 @@ const INDICATOR_LINES = {
     ];
   },
   vwap: (bars, interval) => [{
-    id: 'vwap', label: isIntraday(interval) ? 'VWAP' : 'VWAP (14-bar rolling)', pane: 'price', color: '#db2777', values: calculateVWAP(bars),
+    id: 'vwap',
+    label: isIntraday(interval) ? 'VWAP' : 'VWAP (14-bar rolling)',
+    pane: 'price',
+    color: '#db2777',
+    values: calculateVWAP(bars, isIntraday(interval) ? bars.map((bar) => bar.session) : null),
   }],
   rsi: (bars) => [{ id: 'rsi', label: 'RSI 14', pane: 'rsi', color: '#f97316', values: calculateRSI(bars) }],
   macd: (bars) => {
