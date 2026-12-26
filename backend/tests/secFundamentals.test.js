@@ -29,14 +29,17 @@ const EPS = reported({ annual: 4, current: 3.6, quarter: 1.3, prior: 2.9 });
 const REVENUE = reported({ annual: 4000, current: 3600, quarter: 1300, prior: 2900 });
 const NET_INCOME = reported({ annual: 400, current: 360, quarter: 130, prior: 290 });
 const COVER = { ...Q3, end: '2026-10-16' };
+/** The value of the shares the public holds, which only an annual report states. */
+const publicFloat = (val) => ({ end: '2025-06-30', accn: ANNUAL.accn, form: ANNUAL.form, filed: ANNUAL.filed, val });
 
 const companyFacts = ({
-  eps = EPS, revenue = { Revenues: REVENUE }, netIncome = NET_INCOME, shares = [{ ...COVER, val: 100 }], gaap = {},
+  eps = EPS, revenue = { Revenues: REVENUE }, netIncome = NET_INCOME, shares = [{ ...COVER, val: 100 }],
+  floats = [publicFloat(8000)], gaap = {},
 } = {}) => ({
   cik: CIK,
   entityName: 'Example Corp',
   facts: {
-    dei: { EntityCommonStockSharesOutstanding: { units: { shares } } },
+    dei: { EntityCommonStockSharesOutstanding: { units: { shares } }, EntityPublicFloat: { units: { USD: floats } } },
     'us-gaap': {
       EarningsPerShareDiluted: { units: { 'USD/shares': eps } },
       NetIncomeLoss: { units: { USD: netIncome } },
@@ -309,9 +312,77 @@ describe('getSecFundamentals', () => {
     });
   });
 
-  describe('a company with several tickers', () => {
-    const PER_SHARE_BLANK = { marketCap: null, trailingEps: null, trailingPE: null, totalRevenue: 4700, netIncome: 470 };
+  describe('net income', () => {
+    const old = [{ start: '2016-01-01', end: '2016-12-31', accn: '0001234567-17-000010', form: '10-K', filed: '2017-02-10', val: 9 }];
+    const afterPreferred = reported({ annual: 390, current: 350, quarter: 125, prior: 280 });
+    const withMinorities = reported({ annual: 420, current: 380, quarter: 140, prior: 300 });
 
+    it.each([
+      ['the plain figure when the company gives all three', NET_INCOME, afterPreferred, 470],
+      ['the figure after preferred dividends when the company stopped giving the plain one', old, afterPreferred, 460],
+      ['the figure including minority interests when it gives neither', old, old, 500],
+    ])('is %s', async (_label, netIncome, NetIncomeLossAvailableToCommonStockholdersBasic, expected) => {
+      answers['data.sec.gov'] = () => json(companyFacts({
+        netIncome, gaap: { NetIncomeLossAvailableToCommonStockholdersBasic, ProfitLoss: withMinorities },
+      }));
+      await expect(get()).resolves.toMatchObject({ netIncome: expected, reasons: {} });
+    });
+
+    it('is blank when none of them is current, without saying the company left it out', async () => {
+      answers['data.sec.gov'] = () => json(companyFacts({ netIncome: old }));
+      const result = await get();
+      expect(result.netIncome).toBeNull();
+      expect(result.reasons).toEqual({ netIncome: expect.stringMatching(/^We could not find/) });
+    });
+  });
+
+  const PER_SHARE_BLANK = { marketCap: null, trailingEps: null, trailingPE: null, totalRevenue: 4700, netIncome: 470 };
+
+  describe('a ticker that may not be one ordinary share', () => {
+    const notOneShare = expect.stringMatching(/one ordinary share/);
+    const ALL_BLANK = { marketCap: notOneShare, trailingEps: notOneShare, trailingPE: notOneShare };
+
+    it.each([
+      ['depositary shares, priced for many ordinary shares each', [publicFloat(500)]],
+      ['a subsidiary\'s note, when the public holds none of its shares', [publicFloat(0)]],
+      ['a subsidiary\'s note, when the public held some shares before', [
+        { ...publicFloat(8000), end: '2024-06-30', accn: '0001234567-25-000010', filed: '2025-02-10' }, publicFloat(0),
+      ]],
+    ])('leaves per-share figures blank for %s', async (_label, floats) => {
+      answers['data.sec.gov'] = () => json(companyFacts({ floats }));
+      const result = await get();
+      expect(result).toMatchObject(PER_SHARE_BLANK);
+      expect(result.reasons).toEqual(ALL_BLANK);
+    });
+
+    it.each([
+      // The only real ticker and company number here; the figures are made up.
+      ['the company is known to trade as depositary shares', 'ZLAB', 1704292, 8000],
+      ['the public holds none of its shares', 'EXMP', CIK, 0],
+    ])('leaves earnings per share blank without a share count to check when %s', async (_label, symbol, cik, float) => {
+      answers['www.sec.gov'] = () => json(tickers([symbol, cik]));
+      answers['data.sec.gov'] = () => json(companyFacts({ shares: [], floats: [publicFloat(float)] }));
+      const result = await get(symbol);
+      expect(result).toMatchObject(PER_SHARE_BLANK);
+      expect(result.reasons).toEqual({ ...ALL_BLANK, marketCap: expect.any(String) });
+    });
+
+    it.each([
+      ['mostly held by one owner', [publicFloat(2000)]],
+      ['too new for an annual report that states what the public holds', []],
+    ])('shows them for a company that is %s', async (_label, floats) => {
+      answers['data.sec.gov'] = () => json(companyFacts({ floats }));
+      await expect(get()).resolves.toMatchObject({ marketCap: 9400, trailingEps: 4.7, trailingPE: 20, reasons: {} });
+    });
+
+    it('blames a reverse split, not the ticker, for a price that jumped with it', async () => {
+      const result = await get('EXMP', { price: 1880, splits: [{ date: '2026-11-16', ratio: 0.05 }] });
+      expect(result).toMatchObject(PER_SHARE_BLANK);
+      Object.values(result.reasons).forEach((reason) => expect(reason).toMatch(/split/));
+    });
+  });
+
+  describe('a company with several tickers', () => {
     it.each(['EXMP-PA', 'EXNT', 'BRK-B'])('leaves per-share figures blank for %s, which may not be the share they describe', async (symbol) => {
       answers['www.sec.gov'] = () => json(tickers(['EXMP'], ['EXMP-PA'], ['EXNT'], ['BRK-B', 7654321]));
       const result = await get(symbol);
