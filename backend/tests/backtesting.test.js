@@ -441,6 +441,27 @@ describe('stops and targets inside a bar (BT-E6)', () => {
   });
 });
 
+describe('signals wait for the indicator to be complete (BT-E7)', () => {
+  const row = (close, i) => ({
+    date: new Date(Date.UTC(2025, 0, 1 + i)).toISOString(), open: close, high: close, low: close, close,
+  });
+
+  it('gives no MACD signal before both bars of a cross have a full signal line', () => {
+    // The 26-day average first exists at row 25 and the 9-day signal line at row 33, so the
+    // first cross that can be seen is at row 34. This wave turns about every 9 rows.
+    const { signals } = backtestStrategy(Array.from({ length: 90 }, (_, i) => row(100 + 10 * Math.sin(i / 3), i)), 'macd');
+    expect(signals.slice(0, 34).every((s) => s.signal === 'hold')).toBe(true);
+    expect(signals.slice(34).some((s) => s.signal !== 'hold')).toBe(true);
+  });
+
+  it('gives no stochastic signal before %D has three values on both bars', () => {
+    // %K starts at row 13 and %D at row 15. %K goes 5, 5, 10 on rows 13 to 15, which looks like
+    // a cross at row 15 only if row 14 is given a %D made of two values.
+    const points = [...Array(15).fill(91), 92, 92].map((close, i) => ({ ...row(close, i), high: 110, low: 90 }));
+    expect(backtestStrategy(points, 'stochastic').signals.every((s) => s.signal === 'hold')).toBe(true);
+  });
+});
+
 describe('sessionDate', () => {
   it.each([
     // 14:30 UTC is 09:30 in New York on the same day.

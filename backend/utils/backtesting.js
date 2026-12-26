@@ -107,6 +107,10 @@ export function normalizeEnsembleWeights(weights) {
   return merged;
 }
 
+// First bar at which this bar and the one before both have a complete value to compare:
+// the MACD signal line needs 26 + 9 - 1 = 34 bars, and %D needs 14 + 3 - 1 = 16.
+const FIRST_CROSS_BAR = { macd: 34, stochastic: 16 };
+
 // Bars before the indicator warm-up horizon carry no meaningful votes.
 export const ENSEMBLE_WARMUP_BARS = 30;
 
@@ -229,7 +233,7 @@ function strategySignals(points, indicator, options) {
 
   if (indicator === 'macd') {
     const { macd, signal } = calculateMACD(points);
-    for (let i = 1; i < points.length; i += 1) {
+    for (let i = FIRST_CROSS_BAR.macd; i < points.length; i += 1) {
       if (macd[i - 1] == null || signal[i - 1] == null || macd[i] == null || signal[i] == null) continue;
 
       const cross = crossing(side(macd[i - 1], signal[i - 1], closes[i]), side(macd[i], signal[i], closes[i]));
@@ -276,7 +280,7 @@ function strategySignals(points, indicator, options) {
 
   if (indicator === 'stochastic') {
     const { percentK, percentD } = calculateStochasticOscillator(points);
-    for (let i = 1; i < points.length; i += 1) {
+    for (let i = FIRST_CROSS_BAR.stochastic; i < points.length; i += 1) {
       const prevK = percentK[i - 1];
       const prevD = percentD[i - 1];
       const currK = percentK[i];
