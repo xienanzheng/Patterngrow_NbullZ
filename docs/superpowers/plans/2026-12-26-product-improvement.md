@@ -201,3 +201,65 @@
 - [ ] "Second opinion (TimesFM)" toggle on the chart, off by default, remembered in this browser. The card says: "In testing it was about level with the built-in models, and no model beat assuming the price stays put."
 - [ ] `withNews(score, sentiment)` = `clamp(score + 0.10 * sentiment, -1, 1)`, rounded to 3 places; `null` unless status is `ok`. Shown under the main score as "With news: +0.27 (news +0.04, 8 headlines)". The main score, alerts and backtests never use it.
 - [ ] Commit.
+
+---
+
+## Part 5, calculation fixes
+
+An independent audit recomputed every calculation on the site and a second reviewer tried to refute each reported error. 66 calculations were right and 76 reports were confirmed, some of them the same fault seen from two places. The IDs below refer to the audit notes, which stay outside this public repository; the person dispatching a task supplies them. Every fix gets a test with hand-checked numbers. Already covered: IND-E1, IND-E13, FC-P1, FC-P2, FC-P6 (B3, B4).
+
+### C1: Indicators and score wording
+
+**Files:** `backend/utils/indicators.js`, `backend/utils/computeSignals.js`, `frontend/src/lib/indicators.js`, their tests.
+
+- [ ] IND-E8, IND-E10: load earlier bars so indicators settle before the first bar shown, then show only the chosen range. MACD and ADX stay blank until they have enough bars.
+- [ ] IND-E3: one shared VWAP rule. Intraday resets each exchange day; daily and longer is a 14-bar rolling average and is named that.
+- [ ] IND-E4, IND-E5, IND-E7, MR-2: a missing price is never read as 0 in either copy.
+- [ ] IND-E6, IND-E11: flat prices cast no vote; RSI with no losses is 100; stochastic %D waits for three values.
+- [ ] IND-E12, IND-E15, IND-E17, IND-E18, IND-E9 (server text), MR-9: sentences say what was measured, in bars when bars are not days, and a withheld score is never written as "Neutral".
+
+### C2: Forecast ranges, direction model and track record
+
+**Files:** `backend/utils/predictions.js`, `classifier.js`, `accountability.js`, `tradingDays.js`, `backend/routes/analytics.js`, `backend/utils/assistantContext.js`, their tests. Runs after C4, which supplies `splits`.
+
+- [ ] FC-P3, FC-P4: 68, 80 and 95% ranges all use `value * exp(+/- z * sigma * sqrt(h * (1 + h / T)))`, z = 0.994, 1.282, 1.960, with T the number of returns fitted.
+- [ ] FC-P9: US forecasts skip NYSE holidays. The rule gives the same dates as `jobs/daily/run.py`.
+- [ ] FC-P8, FC-P14, FC-P16, FC-P24, FC-P20: one saved forecast per symbol, model and price date, on the shared basis, graded on its own target date only after that session closes; old enough forecasts are selected before any row limit.
+- [ ] FC-P10, FC-P11: grading adjusts for splits after the forecast date and never grades against a missing price.
+- [ ] FC-P21, FC-P22: the direction model leaves out an unfinished session and rows with no future price. The API returns the share of up days next to its accuracy.
+
+### C3: Backtests and portfolio
+
+**Files:** `backend/utils/backtesting.js`, `backend/utils/evaluation.js`, `backend/routes/backtests.js`, `backend/routes/positions.js`, `backend/routes/broker.js`, their tests.
+
+- [ ] BT-E1: strategy and benchmark cover the same dates; the response states `from` and `to`.
+- [ ] BT-E2: position sizes stay, but a buy signal tops a holding up to its target weight and a holding under 1% of equity is closed. The response states the sizing in one sentence.
+- [ ] BT-E3: win rate counts a completed round trip once, total proceeds against total cost; `null` when none is complete, plus `completedTrades`.
+- [ ] BT-E4, IND-E14, BT-E9, FC-P12, BT-E18: rows without a valid close are dropped once, before anything uses them.
+- [ ] BT-E6: stops and targets use the bar's open, low and high, fill at the open after a gap, and take the stop when both are touched. Bars without them fall back to the close.
+- [ ] BT-E7: load the next longer range, settle the indicators on it, simulate only the chosen period.
+- [ ] BT-E5: no SPY figure when no bar exists on or after the open date; future open dates are rejected.
+- [ ] BT-E13: each position carries its currency, pence become pounds, and totals cover US dollars only with `excludedFromTotals` naming how many were left out.
+- [ ] BT-E10, BT-E12, FC-P18, FC-P19: buy and hold has the same dates and costs as the strategy, and drawdown includes the starting capital.
+- [ ] BT-E15: a failed broker request is reported, not shown as an empty list. BT-E16, BT-E17: flat prices give no signal, and a cross from exactly equal counts.
+
+### C4: Market data
+
+**Files:** `backend/utils/marketData.js`, `backend/utils/marketResearch.js`, `backend/routes/positions.js` (split notice only), their tests.
+
+- [ ] Histories expose `splits: [{ date, ratio }]` from Yahoo's split events. Positions with a split after they were saved carry `splitNotice` (BT-E14); shares are never changed automatically.
+- [ ] MR-4: two rows for the same session, week or month become one.
+- [ ] MR-5, MR-6: average volume states its window; company accounts use their reporting currency.
+- [ ] MR-11, MR-12: the backup provider returns 1 or 5 sessions rather than calendar days; a price of 0 is missing.
+- [ ] The full backend suite passes 20 times in a row. It currently fails about one run in eight because route tests share a server.
+
+### C5: What the page says
+
+Done with F3 and F4, which own these files.
+
+- [ ] IND-E2, IND-E16, MR-1, MR-3: volatility comes from the server's 20-day figure and is blank when bars are not daily.
+- [ ] IND-E9, FC-P13: "Not enough history" replaces a neutral score or 0%.
+- [ ] FC-P5, FC-P23, BT-E21: the shaded range is the 80% one and is labelled; calendar dates never shift by a day.
+- [ ] FC-P7, FC-P15, FC-P17, BT-E20: accuracy is compared with always guessing the more common direction, the 80% range with 80%, and no claim of skill from 4 folds.
+- [ ] BT-E2, BT-E8, BT-E11, BT-E13, BT-E14, BT-E19: sizing, "excludes dividends", currencies, split notice, and the ticker, dates and strategy behind each result are shown; VWAP offers no simulation.
+- [ ] IND-E13, IND-E19, MR-5, MR-7, MR-8, MR-10, MR-13: alert wording, currency symbols, and one price formatter that never rounds a price of 1,000 or more to the nearest 10.
