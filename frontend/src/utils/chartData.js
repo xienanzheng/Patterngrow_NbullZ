@@ -254,10 +254,15 @@ export function buildMarkers({ signals, news, bars, timeZone }) {
 // Words and numbers
 // ---------------------------------------------------------------------------
 
-/** Decimals for an axis that shows `low` to `high`: as a price, and enough to tell its labels apart. */
-export function axisDecimals(low, high) {
+/** Decimals that tell the labels of an axis from `low` to `high` apart; none when whole numbers do. */
+export function labelDecimals(low, high) {
   const step = (high - low) / 10;
-  return Math.max(priceDecimals(Math.max(Math.abs(low), Math.abs(high))), step > 0 ? Math.ceil(-Math.log10(step)) : 0);
+  return step > 0 ? Math.max(Math.ceil(-Math.log10(step)), 0) : 0;
+}
+
+/** The same for an axis with prices, which has at least the decimals a price has. */
+export function axisDecimals(low, high) {
+  return Math.max(priceDecimals(Math.max(Math.abs(low), Math.abs(high))), labelDecimals(low, high));
 }
 
 const intradayFormat = (timeZone, options) => {

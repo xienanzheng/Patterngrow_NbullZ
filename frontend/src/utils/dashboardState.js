@@ -126,14 +126,15 @@ export function takeReturn() {
 export function mergeInitialState({ url, preferences, defaults }) {
   const saved = preferences ?? {};
   const savedRange = CHART_PERIODS.some((period) => period.range === saved.last_range) ? saved.last_range : null;
-  const savedIndicators = Array.isArray(saved.selected_indicators)
-    ? [...new Set(saved.selected_indicators)].filter((id) => INDICATORS.some((item) => item.value === id)).slice(0, MAX_INDICATORS)
-    : [];
+  const savedIndicators = Array.isArray(saved.selected_indicators) ? saved.selected_indicators : null;
+  const knownIndicators = [...new Set(savedIndicators)]
+    .filter((id) => INDICATORS.some((item) => item.value === id)).slice(0, MAX_INDICATORS);
+  const wantsNone = savedIndicators?.length === 0; // every line switched off
   return {
     tab: url.tab ?? defaults.tab,
     symbol: url.symbol ?? normalizeTicker(saved.last_symbol) ?? defaults.symbol,
     range: url.range ?? savedRange ?? defaults.range,
-    selectedIndicators: savedIndicators.length ? savedIndicators : defaults.selectedIndicators,
+    selectedIndicators: knownIndicators.length || wantsNone ? knownIndicators : defaults.selectedIndicators,
     forecastModel: FORECAST_MODELS.some((model) => model.value === saved.forecast_model)
       ? saved.forecast_model : defaults.forecastModel,
     initialCapital: parseCapital(saved.initial_capital) ?? defaults.initialCapital,

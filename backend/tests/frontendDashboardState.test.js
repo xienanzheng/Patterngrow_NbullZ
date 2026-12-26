@@ -102,6 +102,11 @@ describe('initial state', () => {
       .toEqual(['rsi', 'sma', 'macd', 'vwap']);
   });
 
+  it('keeps a chart whose lines were all switched off', () => {
+    expect(open('', { selected_indicators: [] }).selectedIndicators).toEqual([]);
+    expect(open('', { selected_indicators: null }).selectedIndicators).toEqual(DASHBOARD_DEFAULTS.selectedIndicators);
+  });
+
   it('reads the retired Holt model as drift', () => {
     expect(open('', { forecast_model: 'holt' }).forecastModel).toBe('drift');
   });

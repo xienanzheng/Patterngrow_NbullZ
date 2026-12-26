@@ -1,8 +1,8 @@
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Figure } from './Card';
 import { simulationView } from '../utils/analysisText';
-import { barTime, formatBarTime } from '../utils/chartData';
-import { formatChange, formatCompact, formatNumber, formatPrice } from '../utils/format';
+import { barTime, formatBarTime, labelDecimals } from '../utils/chartData';
+import { formatChange, formatNumber, formatPrice } from '../utils/format';
 import { directionColor } from '../utils/ui';
 
 /** Simulated trading of one strategy over the bars on the chart. */
@@ -13,6 +13,8 @@ export default function SimulationPanel({ payload }) {
   const { interval, history, simulation, simulationSummary } = payload;
   const { exchangeTimezone: timeZone, datePrecision } = history.at(-1) ?? {};
   const label = (date) => formatBarTime(barTime({ date, exchangeTimezone: timeZone, datePrecision }, interval), { interval, timeZone });
+  const values = simulation.map((point) => point.value);
+  const decimals = labelDecimals(Math.min(...values), Math.max(...values));
   // Amounts have no currency: the account is imaginary and holds whatever the stock trades in.
   return (
     <div className="space-y-4">
@@ -33,7 +35,7 @@ export default function SimulationPanel({ payload }) {
               <LineChart data={simulation} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid stroke="#27272a" vertical={false} />
                 <XAxis dataKey="date" tickFormatter={label} minTickGap={48} tick={{ fontSize: 12, fill: '#a1a1aa' }} stroke="#3f3f46" />
-                <YAxis domain={['auto', 'auto']} width={56} tickFormatter={formatCompact} tick={{ fontSize: 12, fill: '#a1a1aa' }} stroke="#3f3f46" />
+                <YAxis domain={['auto', 'auto']} width="auto" tickFormatter={(value) => formatNumber(value, decimals)} tick={{ fontSize: 12, fill: '#a1a1aa' }} stroke="#3f3f46" />
                 <Tooltip
                   formatter={(value) => [formatPrice(value), 'Account']}
                   labelFormatter={label}

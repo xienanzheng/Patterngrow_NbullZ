@@ -13,6 +13,7 @@ import {
   formatBarTime,
   headlineCounts,
   indicatorSeries,
+  labelDecimals,
   logicalToTime,
   moveView,
   timeToLogical,
@@ -388,6 +389,13 @@ describe('axis decimals', () => {
     expect(axisDecimals(1.084, 1.0862)).toBe(4);
     expect(axisDecimals(-0.004, 0.006)).toBe(6);
     expect(axisDecimals(50, 50)).toBe(2); // one flat price
+  });
+
+  it('of an account are whole numbers unless it hardly moves', () => {
+    expect(labelDecimals(9000, 21000)).toBe(0);
+    expect(labelDecimals(9985, 10012)).toBe(0); // was 10K on every label
+    expect(labelDecimals(9999.6, 10000.4)).toBe(2);
+    expect(labelDecimals(10000, 10000)).toBe(0);
   });
 });
 
