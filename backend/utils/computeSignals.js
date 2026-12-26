@@ -1,5 +1,10 @@
 import {
   backtestStrategy,
+  ensembleMeasurements,
+  ensembleVotes,
+  hasClose,
+  MIN_MODEL_BARS,
+  NO_MEASUREMENTS,
   normalizeEnsembleWeights,
   roundEnsembleScore,
   runTradingSimulationDetailed,
@@ -24,8 +29,6 @@ import { buildMarketResearch } from './marketResearch.js';
 // The score, forecasts and direction model always read this history, whatever the chart shows,
 // so a stock has one score on every page, in alerts and in the daily summary.
 export const MODEL_BASIS = { range: '1y', interval: '1d' };
-// Fewer daily closes than this is not enough to score or forecast a stock.
-const MIN_MODEL_BARS = 30;
 
 // A qualitative state only flips after the indicator confirms it for the
 // `n` most recent consecutive sessions — one noisy bar (or a data gap)
@@ -35,59 +38,31 @@ export function confirmedState(series, predicate, n = 2) {
   return tail.length === n && tail.every((v) => v != null && predicate(v));
 }
 
-const finiteMeasurement = (value) => Number.isFinite(value) ? value : null;
-const CONVICTION_MEASUREMENT_KEYS = [
-  'close', 'sma20', 'rsi14', 'rsiSmoothed3', 'macd', 'macdSignal', 'macdDivergence',
-  'bollingerUpper', 'bollingerLower', 'stochasticK14', 'adx14', 'plusDI', 'minusDI',
-];
-
 export function computeConvictionScore(history, customWeights) {
-  // Indicator warm-up needs real history; EMA-based votes on a handful of
-  // bars would produce confident garbage.
-  const validCloses = history.filter((r) => Number.isFinite(Number(r.close)) && Number(r.close) > 0).length;
+  const validCloses = history.filter(hasClose).length;
   const weights = normalizeEnsembleWeights(customWeights);
   const metadata = {
     normalizedWeights: weights,
     scorePrecision: ENSEMBLE_SCORE_PRECISION,
-    calculationVersion: 'ensemble-conviction.v3',
+    calculationVersion: 'ensemble-conviction.v4',
     previousDecisionsUsed: false,
-    inputs: { barCount: history.length, validCloseCount: validCloses },
+    inputs: { barCount: history.length, validCloseCount: validCloses, requiredCloseCount: MIN_MODEL_BARS },
   };
   if (validCloses < MIN_MODEL_BARS) {
     const zeroVotes = Object.fromEntries(Object.keys(weights).map((key) => [key, 0]));
     return {
       score: 0,
       rawScore: 0,
-      label: 'Neutral',
+      label: 'Not enough history',
       votes: zeroVotes,
       contributions: { ...zeroVotes },
       insufficientData: true,
       ...metadata,
-      measurements: Object.fromEntries(CONVICTION_MEASUREMENT_KEYS.map((key) => [key, null])),
+      measurements: { ...NO_MEASUREMENTS },
     };
   }
-  const close = Number(history.at(-1)?.close);
-  const sma = calculateSMA(history).at(-1);
-  const rsi = calculateRSI(history);
-  const rsiSmoothed = ema(rsi, 3).at(-1);
-  const { macd, signal } = calculateMACD(history);
-  const macdDiv = macd.at(-1) != null && signal.at(-1) != null ? macd.at(-1) - signal.at(-1) : null;
-  const bands = calculateBollingerBands(history);
-  const { percentK } = calculateStochasticOscillator(history);
-  const { adx, plusDI, minusDI } = calculateADX(history);
-  const k = percentK.at(-1);
-
-  const validClose = Number.isFinite(close) && close > 0;
-  const votes = {
-    sma: sma != null && validClose ? (close > sma ? 1 : -1) : 0,
-    rsi: rsiSmoothed == null ? 0 : rsiSmoothed < 30 ? 1 : rsiSmoothed > 70 ? -1 : 0,
-    macd: macdDiv == null || macdDiv === 0 ? 0 : macdDiv > 0 ? 1 : -1,
-    bollinger: bands.upper.at(-1) == null || !validClose ? 0
-      : close < bands.lower.at(-1) ? 1 : close > bands.upper.at(-1) ? -1 : 0,
-    stochastic: k == null ? 0 : k < 20 ? 1 : k > 80 ? -1 : 0,
-    adx: adx.at(-1) == null || adx.at(-1) < 25 ? 0
-      : (plusDI.at(-1) ?? 0) > (minusDI.at(-1) ?? 0) ? 1 : -1,
-  };
+  const measurements = ensembleMeasurements(history).at(-1);
+  const votes = ensembleVotes(measurements);
   const contributions = Object.fromEntries(Object.entries(votes).map(([key, vote]) => [key, weights[key] * vote]));
   const rawScore = Object.values(contributions).reduce((sum, contribution) => sum + contribution, 0);
   const score = roundEnsembleScore(rawScore);
@@ -106,21 +81,7 @@ export function computeConvictionScore(history, customWeights) {
     votes,
     contributions,
     ...metadata,
-    measurements: {
-      close: validClose ? close : null,
-      sma20: finiteMeasurement(sma),
-      rsi14: finiteMeasurement(rsi.at(-1)),
-      rsiSmoothed3: finiteMeasurement(rsiSmoothed),
-      macd: finiteMeasurement(macd.at(-1)),
-      macdSignal: finiteMeasurement(signal.at(-1)),
-      macdDivergence: finiteMeasurement(macdDiv),
-      bollingerUpper: finiteMeasurement(bands.upper.at(-1)),
-      bollingerLower: finiteMeasurement(bands.lower.at(-1)),
-      stochasticK14: finiteMeasurement(k),
-      adx14: finiteMeasurement(adx.at(-1)),
-      plusDI: finiteMeasurement(plusDI.at(-1)),
-      minusDI: finiteMeasurement(minusDI.at(-1)),
-    },
+    measurements,
   };
 }
 

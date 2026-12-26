@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeConvictionScore, computeSignals, confirmedState, MODEL_BASIS } from '../utils/computeSignals.js';
-import { DEFAULT_ENSEMBLE_WEIGHTS, normalizeEnsembleWeights } from '../utils/backtesting.js';
+import { computeEnsembleScoreSeries, DEFAULT_ENSEMBLE_WEIGHTS, normalizeEnsembleWeights } from '../utils/backtesting.js';
 import { calculateADX, calculateBollingerBands, calculateMACD, calculateRSI, calculateSMA, calculateStochasticOscillator, ema } from '../utils/indicators.js';
 
 const mk = (closes) => closes.map((c, i) => ({
@@ -34,11 +34,26 @@ describe('computeConvictionScore', () => {
     expect(Object.keys(votes).sort()).toEqual(['adx', 'bollinger', 'macd', 'rsi', 'sma', 'stochastic']);
   });
 
-  it('returns neutral with insufficientData on a near-empty history', () => {
-    const out = computeConvictionScore(mk([100, 101, 102]));
-    expect(out.score).toBe(0);
-    expect(out.label).toBe('Neutral');
-    expect(out.insufficientData).toBe(true);
+  it('is withheld, not neutral, until the MACD signal line exists', () => {
+    // The slowest input: 26 closes for MACD and 9 readings of it for the signal line, 26 + 9 - 1 = 34.
+    const rising = mk(Array.from({ length: 34 }, (_, i) => 100 + i));
+    for (const tooShort of [rising.slice(0, 3), rising.slice(1)]) {
+      expect(computeConvictionScore(tooShort)).toMatchObject({
+        score: 0, label: 'Not enough history', insufficientData: true, inputs: { validCloseCount: tooShort.length, requiredCloseCount: 34 },
+      });
+    }
+    const scored = computeConvictionScore(rising);
+    expect(scored).not.toHaveProperty('insufficientData');
+    expect(scored.votes.macd).toBe(1);
+  });
+
+  it('has no view on a price that does not move', () => {
+    // Twenty times 100.1 do not add up to 2002 exactly in binary, so the average is not exactly 100.1.
+    const flat = mk(Array(60).fill(100.1));
+    const { votes, score, label } = computeConvictionScore(flat);
+    expect(votes).toEqual({ sma: 0, rsi: 0, macd: 0, bollinger: 0, stochastic: 0, adx: 0 });
+    expect([score, label]).toEqual([0, 'Neutral']);
+    expect(computeEnsembleScoreSeries(flat)).toEqual(Array(60).fill(0));
   });
 
   it('gives identical scores and labels for omitted and explicit default weights', () => {
@@ -85,10 +100,10 @@ describe('computeConvictionScore', () => {
     const adx = calculateADX(history);
     expect(result).toMatchObject({
       normalizedWeights: normalizeEnsembleWeights(weights),
-      calculationVersion: 'ensemble-conviction.v3',
+      calculationVersion: 'ensemble-conviction.v4',
       previousDecisionsUsed: false,
       scorePrecision: 12,
-      inputs: { barCount: 80, validCloseCount: 80 },
+      inputs: { barCount: 80, validCloseCount: 80, requiredCloseCount: 34 },
       measurements: {
         close: history.at(-1).close,
         sma20: calculateSMA(history).at(-1),
@@ -117,7 +132,7 @@ describe('computeConvictionScore', () => {
   it('provides explicit missing measurements and fresh metadata for insufficient data', () => {
     const history = mk([100, null, 102]);
     const result = computeConvictionScore(history, { sma: 1 });
-    expect(result.inputs).toEqual({ barCount: 3, validCloseCount: 2 });
+    expect(result.inputs).toEqual({ barCount: 3, validCloseCount: 2, requiredCloseCount: 34 });
     expect(result.insufficientData).toBe(true);
     expect(Object.values(result.measurements).every((value) => value === null)).toBe(true);
     expect(Object.values(result.contributions).every((value) => value === 0)).toBe(true);

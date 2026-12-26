@@ -3,6 +3,7 @@ import {
   backtestStrategy,
   computeEnsembleScoreSeries,
   DEFAULT_ENSEMBLE_WEIGHTS,
+  ensembleVotes,
   normalizeEnsembleWeights,
 } from '../utils/backtesting.js';
 import { computeConvictionScore } from '../utils/computeSignals.js';
@@ -79,11 +80,18 @@ describe('ensemble strategy', () => {
     expect(smaOnly.score).not.toBe(defaults.score);
   });
 
-  it('latest ensemble score matches computeConvictionScore with same weights', () => {
-    const points = mk(Array.from({ length: 100 }, (_, i) => 100 + Math.sin(i / 7) * 10 + i * 0.2));
+  it('gives every bar the score computeConvictionScore gives a history ending there', () => {
+    // A wave with a flat stretch, so that every vote changes and some are level.
+    const points = mk(Array.from({ length: 160 }, (_, i) => (i > 90 && i < 125 ? 100.1 : 100 + Math.sin(i / 7) * 10 + i * 0.2)));
     const series = computeEnsembleScoreSeries(points);
-    const conviction = computeConvictionScore(points);
-    expect(series.at(-1)).toBe(conviction.score);
+    expect(series).toEqual(points.map((_, i) => computeConvictionScore(points.slice(0, i + 1)).score));
+    expect(new Set(series).size).toBeGreaterThan(5);
+  });
+
+  it('casts no vote for a strong trend without a direction', () => {
+    expect(ensembleVotes({ adx14: 40, plusDI: 20, minusDI: 20 }).adx).toBe(0);
+    expect(ensembleVotes({ adx14: 40, plusDI: 20, minusDI: 15 }).adx).toBe(1);
+    expect(ensembleVotes({ adx14: 24.9, plusDI: 20, minusDI: 15 }).adx).toBe(0);
   });
 
   it('uses identical normalized defaults and arithmetic precision across both calculation paths', () => {

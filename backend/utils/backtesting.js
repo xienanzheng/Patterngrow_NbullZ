@@ -107,42 +107,65 @@ export function normalizeEnsembleWeights(weights) {
   return merged;
 }
 
-// First bar at which this bar and the one before both have a complete value to compare:
-// the MACD signal line needs 26 + 9 - 1 = 34 bars, and %D needs 14 + 3 - 1 = 16.
-const FIRST_CROSS_BAR = { macd: 34, stochastic: 16 };
+// Fewest daily closes for a score, which is when its slowest input, the MACD signal line, begins: 26 + 9 - 1.
+export const MIN_MODEL_BARS = 34;
 
-// Bars before the indicator warm-up horizon carry no meaningful votes.
-export const ENSEMBLE_WARMUP_BARS = 30;
+const MEASUREMENTS = [
+  'close', 'sma20', 'rsi14', 'rsiSmoothed3', 'macd', 'macdSignal', 'macdDivergence',
+  'bollingerUpper', 'bollingerLower', 'stochasticK14', 'adx14', 'plusDI', 'minusDI',
+];
+export const NO_MEASUREMENTS = Object.fromEntries(MEASUREMENTS.map((key) => [key, null]));
 
-// Per-bar weighted vote in [-1, 1] across the six indicators — the same votes
-// computeConvictionScore uses for the latest bar, computed over the whole series.
-export function computeEnsembleScoreSeries(points, weights) {
-  const w = normalizeEnsembleWeights(weights);
-  const closes = points.map(getClose);
+/** What the score reads on each bar; `null` where an indicator has no value yet. */
+export function ensembleMeasurements(points) {
   const sma = calculateSMA(points);
-  const rsiSmoothed = ema(calculateRSI(points), 3);
+  const rsi = calculateRSI(points);
+  const rsiSmoothed = ema(rsi, 3);
   const { macd, signal } = calculateMACD(points);
   const bands = calculateBollingerBands(points);
   const { percentK } = calculateStochasticOscillator(points);
   const { adx, plusDI, minusDI } = calculateADX(points);
 
-  return points.map((_, i) => {
-    // Preserve the series' existing warm-up horizon. Its first scored index is
-    // 30; the latest-snapshot function separately requires 30 valid closes.
-    if (i < ENSEMBLE_WARMUP_BARS) return 0;
-    const close = closes[i];
-    const validClose = hasClose(points[i]);
-    const macdDiv = macd[i] == null || signal[i] == null ? null : macd[i] - signal[i];
-    const votes = {
-      sma: sma[i] != null && validClose ? side(close, sma[i], close) : 0,
-      rsi: rsiSmoothed[i] == null ? 0 : rsiSmoothed[i] < 30 ? 1 : rsiSmoothed[i] > 70 ? -1 : 0,
-      macd: macdDiv == null || macdDiv === 0 ? 0 : macdDiv > 0 ? 1 : -1,
-      bollinger: bands.upper[i] == null || !validClose ? 0
-        : close < bands.lower[i] ? 1 : close > bands.upper[i] ? -1 : 0,
-      stochastic: percentK[i] == null ? 0 : percentK[i] < 20 ? 1 : percentK[i] > 80 ? -1 : 0,
-      adx: adx[i] == null || adx[i] < 25 ? 0 : (plusDI[i] ?? 0) > (minusDI[i] ?? 0) ? 1 : -1,
-    };
-    return roundEnsembleScore(Object.entries(votes).reduce((acc, [key, vote]) => acc + w[key] * vote, 0));
+  return points.map((row, i) => ({
+    close: hasClose(row) ? getClose(row) : null,
+    sma20: sma[i],
+    rsi14: rsi[i],
+    rsiSmoothed3: rsiSmoothed[i],
+    macd: macd[i],
+    macdSignal: signal[i],
+    macdDivergence: macd[i] == null || signal[i] == null ? null : macd[i] - signal[i],
+    bollingerUpper: bands.upper[i],
+    bollingerLower: bands.lower[i],
+    stochasticK14: percentK[i],
+    adx14: adx[i],
+    plusDI: plusDI[i],
+    minusDI: minusDI[i],
+  }));
+}
+
+/** The vote of each indicator on one bar: 1 for up, -1 for down, 0 when level, in between or without a reading. */
+export function ensembleVotes({
+  close, sma20, rsiSmoothed3, macd, macdSignal, bollingerUpper, bollingerLower, stochasticK14, adx14, plusDI, minusDI,
+}) {
+  // Low readings count as up: the price may recover.
+  const reversal = (value, low, high) => (value == null || low == null || high == null ? 0 : value < low ? 1 : value > high ? -1 : 0);
+  return {
+    sma: close == null || sma20 == null ? 0 : side(close, sma20, close),
+    rsi: reversal(rsiSmoothed3, 30, 70),
+    macd: macd == null || macdSignal == null ? 0 : side(macd, macdSignal, close ?? 0),
+    bollinger: reversal(close, bollingerLower, bollingerUpper),
+    stochastic: reversal(stochasticK14, 20, 80),
+    adx: adx14 == null || adx14 < 25 ? 0 : side(plusDI, minusDI, 100),
+  };
+}
+
+// Per-bar weighted vote in [-1, 1] across the six indicators, as computeConvictionScore gives for the latest bar.
+export function computeEnsembleScoreSeries(points, weights) {
+  const w = normalizeEnsembleWeights(weights);
+  return ensembleMeasurements(points).map((measurements, i) => {
+    if (i + 1 < MIN_MODEL_BARS) return 0;
+    const votes = Object.entries(ensembleVotes(measurements));
+    return roundEnsembleScore(votes.reduce((sum, [key, vote]) => sum + w[key] * vote, 0));
   });
 }
 
@@ -208,10 +231,7 @@ function strategySignals(points, indicator, options) {
 
   if (indicator === 'rsi') {
     const rsi = calculateRSI(points);
-    // With no gain and no loss RSI is undefined, so a price that has never moved gives no signal.
-    const firstMove = closes.findIndex((close) => close !== closes[0]);
-    if (firstMove === -1) return { signals, context: { rsi } };
-    for (let i = firstMove; i < points.length; i += 1) {
+    for (let i = 0; i < points.length; i += 1) {
       const value = rsi[i];
       if (value == null) continue;
       if (value < 30) {
@@ -233,7 +253,7 @@ function strategySignals(points, indicator, options) {
 
   if (indicator === 'macd') {
     const { macd, signal } = calculateMACD(points);
-    for (let i = FIRST_CROSS_BAR.macd; i < points.length; i += 1) {
+    for (let i = 1; i < points.length; i += 1) {
       if (macd[i - 1] == null || signal[i - 1] == null || macd[i] == null || signal[i] == null) continue;
 
       const cross = crossing(side(macd[i - 1], signal[i - 1], closes[i]), side(macd[i], signal[i], closes[i]));
@@ -280,7 +300,7 @@ function strategySignals(points, indicator, options) {
 
   if (indicator === 'stochastic') {
     const { percentK, percentD } = calculateStochasticOscillator(points);
-    for (let i = FIRST_CROSS_BAR.stochastic; i < points.length; i += 1) {
+    for (let i = 1; i < points.length; i += 1) {
       const prevK = percentK[i - 1];
       const prevD = percentD[i - 1];
       const currK = percentK[i];
