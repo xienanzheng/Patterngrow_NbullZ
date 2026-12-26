@@ -23,8 +23,8 @@ const analyticsRouter = (await import('../routes/analytics.js')).default;
 const app = express();
 app.use('/api/analytics', analyticsRouter);
 const payload = () => ({
-  symbol: 'AAPL', latestClose: 100, dataSource: 'yahoo', forecastModel: 'drift',
-  forecast: [...Array(59).fill({ value: 1 }), { value: 101, lower: 98, upper: 104 }],
+  symbol: 'AAPL', latestClose: 100, dataSource: 'yahoo', forecastModel: 'steady',
+  forecast: [...Array(59).fill({ value: 1 }), { value: 100, lower: 97, upper: 104 }],
   modelBasis: { priceDate: '2026-12-24', lastClose: 100, source: 'yahoo', quality: 'ok' },
   conviction: { score: 0.2, label: 'Buy', normalizedWeights: normalizeEnsembleWeights() },
   directional: { probUp: 0.6 },
@@ -60,7 +60,7 @@ describe('insights recording visibility', () => {
     const response = await signedIn(`?symbol=AAPL&range=${range}`);
     expect(response.body.recording.forecast.status).toBe('saved');
     expect(logForecastSnapshot.mock.calls).toEqual([[{
-      symbol: 'AAPL', priceDate: '2026-12-24', lastClose: 100, forecastModel: 'drift', base: 101, lower: 98, upper: 104,
+      symbol: 'AAPL', priceDate: '2026-12-24', lastClose: 100, forecastModel: 'steady', base: 100, lower: 97, upper: 104,
       convictionScore: 0.2, convictionLabel: 'Buy', probUp: 0.6,
     }]]);
   });
@@ -68,7 +68,7 @@ describe('insights recording visibility', () => {
     computeSignals.mockResolvedValue({ ...payload(), conviction: { score: 1, label: 'Strong Buy', normalizedWeights: normalizeEnsembleWeights({ sma: 1, rsi: 0 }) } });
     expect((await signedIn('?symbol=AAPL')).body.recording.forecast.status).toBe('saved');
     const [saved] = logForecastSnapshot.mock.calls[0];
-    expect(saved).toMatchObject({ base: 101, probUp: 0.6 });
+    expect(saved).toMatchObject({ base: 100, probUp: 0.6 });
     expect([saved.convictionScore, saved.convictionLabel]).toEqual([undefined, undefined]);
   });
   it.each([['no token', null], ['an invalid token', 'Bearer made-up']])('records nothing for a visitor with %s', async (_label, header) => {

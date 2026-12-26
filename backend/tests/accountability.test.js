@@ -191,9 +191,9 @@ describe('fetchSnapshots', () => {
       };
       return query;
     });
-    // Four models saved on every day from September 2025 on, as older versions did and crypto still does.
+    // Models saved on every day from September 2025 on, as older versions did and crypto still does.
     const days = daily('2025-09-01', '2026-12-24', {}, { weekends: true }).map((bar) => bar.date.slice(0, 10));
-    table = ['drift', 'ar', 'montecarlo', 'timesfm-2.5']
+    table = ['steady', 'timesfm-2.5', 'drift', 'ar', 'montecarlo']
       .flatMap((forecast_model) => days.map((day) => saved(day, { symbol: 'AAPL', forecast_model, horizon: 60 })));
   });
 
@@ -201,7 +201,7 @@ describe('fetchSnapshots', () => {
     const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
     const byModel = Map.groupBy(rows, (row) => row.forecast_model);
     expect([...byModel].map(([model, list]) => [model, list.length])).toEqual([
-      ['drift', 144], ['ar', 144], ['montecarlo', 144], ['timesfm-2.5', 144],
+      ['steady', 144], ['timesfm-2.5', 144], ['drift', 144], ['ar', 144], ['montecarlo', 144],
     ]);
     for (const list of byModel.values()) {
       // Crypto is due after 60 days: 24 December less 30 is 24 November, less 30 more is 25 October.
