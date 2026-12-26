@@ -18,7 +18,7 @@ import {
 } from './indicators.js';
 import { directionalForecast } from './classifier.js';
 import { predictFuturePrices } from './predictions.js';
-import { fetchNews, fetchQuote, fetchYahooHistory } from './marketData.js';
+import { fetchQuote, fetchYahooHistory } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 
 // A qualitative state only flips after the indicator confirms it for the
@@ -265,13 +265,11 @@ export async function computeSignals(symbol, options = {}) {
     forecastModel = 'simple',
     forecastHorizon = 60,
     initialCapital = 10000,
-    includeNews = true,
     weights = null,
   } = options;
 
   let history = [];
   let quote = null;
-  let news = [];
 
   try {
     history = await fetchYahooHistory(symbol, range, interval);
@@ -313,14 +311,6 @@ export async function computeSignals(symbol, options = {}) {
       marketCap: null,
       averageDailyVolume10Day: dailyVolumes.length === 10 ? dailyVolumes.reduce((sum, value) => sum + value, 0) / 10 : null,
     };
-  }
-
-  if (includeNews) {
-    try {
-      news = await fetchNews(symbol);
-    } catch (error) {
-      news = [];
-    }
   }
 
   if (!history.length) {
@@ -383,7 +373,6 @@ export async function computeSignals(symbol, options = {}) {
     quote,
     latestClose,
     history,
-    news,
     indicator,
     indicatorSnapshots,
     momentum,

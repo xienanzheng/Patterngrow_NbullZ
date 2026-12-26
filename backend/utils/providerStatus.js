@@ -9,7 +9,7 @@ export function getProviderStatus() {
       {
         id: 'yahoo', name: 'Yahoo Finance', configured: true,
         role: primary === 'yahoo' ? 'Primary prices' : 'Fallback prices',
-        capabilities: ['OHLCV history', 'Quotes', 'Partial fundamentals'],
+        capabilities: ['OHLCV history', 'Quotes', 'Partial fundamentals', 'News headlines'],
         delay: 'Unverified', url: 'https://finance.yahoo.com/',
         notes: 'Unofficial endpoints; availability and coverage are not guaranteed.',
       },
@@ -25,12 +25,6 @@ export function getProviderStatus() {
         role: 'Company reference', capabilities: ['Company descriptions', 'Exchange metadata'],
         delay: 'Reference data', url: 'https://massive.com/docs',
         notes: 'The current integration supplies company details only; price bars are not connected.',
-      },
-      {
-        id: 'alphavantage', name: 'Alpha Vantage', configured: Boolean(process.env.ALPHA_VANTAGE_KEY),
-        role: 'News', capabilities: ['Headlines', 'News sentiment'],
-        delay: 'Provider publication times', url: 'https://www.alphavantage.co/documentation/',
-        notes: 'Optional news feed; sentiment is provider-generated and is not a forecast.',
       },
     ],
   };

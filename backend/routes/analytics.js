@@ -8,9 +8,10 @@ import { parseCsvRecords } from '../utils/csv.js';
 import { evaluateForecastModel, evaluateNaiveBaseline, evaluateStrategy } from '../utils/evaluation.js';
 import { FORECAST_MODEL_IDS } from '../utils/predictions.js';
 import {
-  fetchFundamentals, fetchNews, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
+  fetchFundamentals, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
 } from '../utils/marketData.js';
 import { getTickerMetadata, listFacetOptions, listMetadata, upsertMetadataRows } from '../utils/metadata.js';
+import { getNews } from '../utils/news.js';
 import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
 
 import { getResearchSnapshot, validateResearchQuery } from '../utils/researchService.js';
@@ -197,14 +198,13 @@ router.get('/history', async (req, res) => {
 
 router.get('/news', async (req, res) => {
   try {
-    const { symbol } = req.query;
-    if (!symbol) {
-      return res.status(400).json({ error: 'Query parameter "symbol" is required.' });
-    }
-    const news = await fetchNews(symbol);
-    res.json({ symbol, news });
+    const { symbol } = validateResearchQuery({ symbol: req.query.symbol });
+    const result = await getNews(symbol);
+    res.set('Cache-Control', result.status === 'unavailable'
+      ? 'no-store' : 'public, s-maxage=900, stale-while-revalidate=3600');
+    res.json({ symbol, ...result });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendMarketDataError(res, error, 'News is unavailable. Please try again shortly.');
   }
 });
 

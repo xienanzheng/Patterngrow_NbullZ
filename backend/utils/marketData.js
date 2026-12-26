@@ -1,5 +1,4 @@
 export const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
-const alphaVantageKey = process.env.ALPHA_VANTAGE_KEY;
 
 // Yahoo writes US share classes with a hyphen (BRK-B). Exchange suffixes such as
 // .TO or .L keep their dot. Tickers use Yahoo's notation everywhere in the app.
@@ -268,23 +267,6 @@ function chartDerivedFundamentals(history) {
     asOf: latest?.date ?? null,
     asOfPrecision: latest?.datePrecision ?? null,
   };
-}
-
-export async function fetchNews(symbol) {
-  if (!alphaVantageKey) return [];
-  const data = await fetchJson('https://www.alphavantage.co/query', {
-    function: 'NEWS_SENTIMENT',
-    tickers: symbol,
-    sort: 'LATEST',
-    apikey: alphaVantageKey,
-  });
-  return (data?.feed ?? []).slice(0, 6).map((item) => ({
-    title: item.title,
-    summary: item.summary,
-    url: item.url,
-    timePublished: item.time_published,
-    overallSentimentScore: item.overall_sentiment_score,
-  }));
 }
 
 export async function fetchPolygonDetails(symbol) {

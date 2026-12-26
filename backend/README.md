@@ -2,7 +2,7 @@
 
 Express-based API that mirrors the analytics previously implemented in Streamlit. The server exposes two route groups:
 
-- `GET /api/analytics/*` – market data, signal generation, forecasting, and sentiment (see `routes/analytics.js`).
+- `GET /api/analytics/*` – market data, signal generation, forecasting, and news headlines (see `routes/analytics.js`).
 - `POST /api/analytics/chat` – lightweight proxy for OpenAI / Gemini used by the Mini NZ Assistant tab.
 - `GET|POST|DELETE /api/watchlist` – authenticated watchlist CRUD via Supabase service role (`routes/watchlist.js`).
 
@@ -20,7 +20,7 @@ Use Node.js 24 LTS. Public research and the MCP server work without Supabase. Se
 - `SUPABASE_SERVICE_KEY`
 - `SUPABASE_ANON_KEY` (optional fallback)
 - `ALLOWED_ORIGINS` (comma separated list of allowed origins)
-- API keys for optional providers such as `ALPHA_VANTAGE_KEY`, `OPENAI_API_KEY`, and `GOOGLE_API_KEY`.
+- API keys for optional providers such as `OPENAI_API_KEY` and `GOOGLE_API_KEY`.
 
 Historical data defaults to Yahoo Finance. Set `MARKET_DATA_PROVIDER=twelvedata` and `TWELVE_DATA_API_KEY` to select Twelve Data, with an isolated Yahoo fallback. The returned source always identifies the actual provider. Currency, feed latency, missingness and session completeness are not inferred from configuration.
 

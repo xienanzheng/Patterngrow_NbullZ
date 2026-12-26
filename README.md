@@ -32,7 +32,7 @@ Open **http://localhost:5173/research**. Vite proxies `/api` to port 4000. Optio
 
 The research read endpoints are `GET /api/analytics/research?symbol=AAPL&range=1y&interval=1d`, `GET /api/analytics/providers`, `GET /api/analytics/comparison?symbol=AAPL&benchmark=SPY&range=1y`, and `GET /api/analytics/overview`. Research responses use a bounded in-process 60-second cache with simultaneous-request deduplication; this is not a distributed provider quota system. Research contains at most 5,000 bars; comparison is daily-only, up to two years and 520 bars per input, with truncation disclosed. Overview is a fixed universe with at most three concurrent history fetches and an independent 60-second summary cache.
 
-`GET /api/analytics/search?q=apple` finds stocks, ETFs, indices and crypto by name or ticker (at most 8; `type` is `Stock`, `ETF`, `Index` or `Crypto`). A ticker nobody knows returns 404 with `code: "SYMBOL_NOT_FOUND"` on `/research`, `/history` and `/insights`; provider trouble returns 503 with `code: "PROVIDER_UNAVAILABLE"`. US share classes use a hyphen, so `BRK.B` is read and returned as `BRK-B`; exchange suffixes such as `RY.TO` are left alone.
+`GET /api/analytics/search?q=apple` finds stocks, ETFs, indices and crypto by name or ticker (at most 8; `type` is `Stock`, `ETF`, `Index` or `Crypto`). A ticker nobody knows returns 404 with `code: "SYMBOL_NOT_FOUND"` on `/research`, `/history` and `/insights`; provider trouble returns 503 with `code: "PROVIDER_UNAVAILABLE"`. `GET /api/analytics/news?symbol=AAPL` returns up to 20 headlines from Yahoo Finance's public feed, no key needed, with `status` `ok`, `empty` or `unavailable`; a failed feed is never reported as empty. US share classes use a hyphen, so `BRK.B` is read and returned as `BRK-B`; exchange suffixes such as `RY.TO` are left alone.
 
 A local **read-only MCP server** provides historical observations, descriptive analytics, comparisons, market overview and provider configuration through the same service layer. See [MCP setup](backend/mcp/README.md) and the [product review, provider comparison and next milestones](docs/market-research-roadmap.md). No remote MCP endpoint or global client configuration is installed automatically.
 
@@ -74,7 +74,7 @@ ALLOWED_ORIGINS=http://localhost:5173
 
 - `SUPABASE_SERVICE_KEY` is required only by the backend for authenticated account features.
 - `VITE_*` variables are consumed by the Vite dev server.
-- Optional keys: `ALPHA_VANTAGE_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` if you want the backend to call external news feeds or LLM providers. Add them to `backend/.env` (server only). If you proxy LLM calls back to the browser, expose the proxy URL via `VITE_OPENAI_PROXY_URL`.
+- Optional keys: `OPENAI_API_KEY`, `GOOGLE_API_KEY` if you want the backend to call LLM providers. Add them to `backend/.env` (server only). If you proxy LLM calls back to the browser, expose the proxy URL via `VITE_OPENAI_PROXY_URL`.
 
 ### 2. Install dependencies
 
@@ -136,7 +136,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
    - `SUPABASE_SERVICE_KEY` (Server only – mark as encrypted)
-- `ALPHA_VANTAGE_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` (optional)
+- `OPENAI_API_KEY`, `GOOGLE_API_KEY` (optional)
 
 3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
 4. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).

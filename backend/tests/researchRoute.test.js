@@ -30,7 +30,6 @@ beforeEach(() => {
   vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
   vi.stubEnv('TWELVE_DATA_API_KEY', '');
   vi.stubEnv('POLYGON_API_KEY', '');
-  vi.stubEnv('ALPHA_VANTAGE_KEY', '');
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected external request in route test'));
 });
 
@@ -130,6 +129,8 @@ describe('GET /api/analytics/providers', () => {
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ mode: 'historical-research', primary: 'yahoo' });
     expect(response.body.providers.find((provider) => provider.id === 'yahoo')).toMatchObject({ configured: true, delay: 'Unverified' });
+    expect(response.body.providers.find((provider) => provider.id === 'yahoo').capabilities).toContain('News headlines');
+    expect(response.body.providers.map((provider) => provider.id)).toEqual(['yahoo', 'twelvedata', 'massive']);
     expect(response.body.providers.filter((provider) => provider.id !== 'yahoo').every((provider) => provider.configured === false)).toBe(true);
     expect(fetchYahooHistory).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -139,7 +140,6 @@ describe('GET /api/analytics/providers', () => {
     vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
     vi.stubEnv('TWELVE_DATA_API_KEY', 'private-twelve-secret');
     vi.stubEnv('POLYGON_API_KEY', 'private-polygon-secret');
-    vi.stubEnv('ALPHA_VANTAGE_KEY', 'private-alpha-secret');
     const response = await request(app).get('/api/analytics/providers');
     expect(response.status).toBe(200);
     expect(response.body.primary).toBe('twelvedata');
