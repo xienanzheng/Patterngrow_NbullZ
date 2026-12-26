@@ -49,6 +49,7 @@ async function request(path, { method = 'GET', body, token, headers, signal } = 
     const message = errorBody?.error ?? plainTextError ?? `Request failed with status ${response.status}`;
     const error = new Error(message);
     error.status = response.status;
+    error.code = errorBody?.code ?? null;
     error.body = errorBody;
     throw error;
   }
@@ -63,6 +64,10 @@ export function getQuote(symbol) {
 export function getHistory(symbol, { range = '1y', interval = '1d' } = {}) {
   const params = new URLSearchParams({ symbol, range, interval });
   return request(`/api/analytics/history?${params.toString()}`);
+}
+
+export function searchSymbols(query, { signal } = {}) {
+  return request(`/api/analytics/search?q=${encodeURIComponent(query)}`, { signal });
 }
 
 export function getNews(symbol) {
