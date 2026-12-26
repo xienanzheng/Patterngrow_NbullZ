@@ -206,7 +206,7 @@
 
 ## Part 5, calculation fixes
 
-An independent audit recomputed every calculation on the site and a second reviewer tried to refute each reported error. 66 calculations were right and 76 reports were confirmed, some of them the same fault seen from two places. The IDs below refer to the audit notes, which stay outside this public repository; the person dispatching a task supplies them. Every fix gets a test with hand-checked numbers. Already covered: IND-E1, IND-E13, FC-P1, FC-P2, FC-P6 (B3, B4).
+An independent audit recomputed every calculation on the site and a second reviewer tried to refute each reported error. 66 calculations were right and 76 reports were confirmed, some of them the same fault seen from two places. The IDs below refer to the audit notes, which stay outside this public repository; the person dispatching a task supplies them. Every fix gets a test with hand-checked numbers. Already covered on the server: IND-E1, IND-E13, FC-P1, FC-P2, FC-P6 (B3, B4).
 
 ### C1: Indicators and score wording
 
@@ -218,6 +218,7 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] IND-E6, IND-E11: flat prices cast no vote; RSI with no losses is 100; stochastic %D waits for three values.
 - [ ] IND-E12, IND-E15, IND-E17, IND-E18, IND-E9 (server text), MR-9: sentences say what was measured, in bars when bars are not days, and a withheld score is never written as "Neutral".
 
+- [ ] Left from B3: delete the unused `calculateADX` from `frontend/src/lib/indicators.js`; `assistantContext.js` says a score was not calculated instead of "Neutral (score 0)".
 - [ ] Left from C3: `computeConvictionScore` uses the exported `side()` so both score functions agree on a flat price; the dashboard simulation returns `POSITION_SIZING` and passes the signal before its first bar as `priorSignal`.
 
 ### C2: Forecast ranges, direction model and track record
@@ -231,6 +232,8 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] FC-P8, FC-P14, FC-P16, FC-P24, FC-P20: one saved forecast per symbol, model and price date, on the shared basis, graded on its own target date only after that session closes; old enough forecasts are selected before any row limit.
 - [ ] FC-P10, FC-P11: grading adjusts for splits after the forecast date and never grades against a missing price.
 - [ ] FC-P21, FC-P22: the direction model leaves out an unfinished session and rows with no future price. The API returns the share of up days next to its accuracy.
+
+- [ ] Left from B4: a failed sign-in check on `/insights` is reported as `auth_unavailable`, not `sign_in_required`. `docs/market-research-roadmap.md` describes the shared one-year basis and that forecasts are recorded only when signed in.
 
 ### C3: Backtests and portfolio
 
@@ -256,6 +259,9 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] MR-5, MR-6: average volume states its window; company accounts use their reporting currency.
 - [ ] MR-11, MR-12: the backup provider returns 1 or 5 sessions rather than calendar days; a price of 0 is missing.
 - [x] The full backend suite passes 20 times in a row. Test servers could be given a port another program held on 127.0.0.1; `tests/setup.js` now calls the IPv6 loopback.
+- [ ] The ALL range returns the bars its label says: monthly, one per month. Yahoo currently answers with quarterly bars and two rows for the current month.
+- [ ] Left from B4: `/watchlist/quotes` and `/scan` take symbols in a fixed order and return `omitted`, the number left out above 60.
+- [ ] Left from B5: a ticker the SEC figures do not cover (fund, foreign filer, price not in US dollars) gives a short reason in `reasons`; the company's main share is not decided by list order alone.
 - [ ] Left from C3, in `positions.js`: a crypto holding without a quote counts as unpriced, not as foreign; an open date after today in the exchange's own time zone is rejected.
 - [ ] Left from B1 and B2: a search Yahoo rejects as invalid returns no results instead of 503; watchlist rows are read, recorded and listed under the normalised symbol, once.
 
@@ -271,5 +277,7 @@ Done with F3 and F4, which own these files.
 - [ ] IND-E13, IND-E19, MR-5, MR-7, MR-8, MR-10, MR-13: alert wording, currency symbols, and one price formatter that never rounds a price of 1,000 or more to the nearest 10.
 - [ ] Left from F1: no "ENSEMBLE" on screen; the Metadata Explorer finds BRK.B; a ticker that was not found is never saved as the last symbol; a link keeps its symbol and range through sign-in.
 - [ ] Left from C3: BrokerPanel shows `errors.positions` and `errors.orders` instead of "No open positions" or "No recent orders"; the SPY caption reads "S&P 500 ETF return since the oldest holding in this gain".
+- [ ] Left from B5: FundamentalsCard shows filed figures with their `reasons`, `filing` link and `sources`; the "unavailable" banner appears only when nothing was found.
+- [ ] Left from F2: on 1D and 5D, headlines from before the open mark the first bar; an extended line whose ends fall on one bar is hidden on that range with a note; the legend keeps a fixed height while hovering; axis decimals follow the visible prices.
 - [ ] Left from B4: signed-out visitors are told that recording needs sign-in; scan rows with `insufficientData` say "Not enough history".
 - [ ] The news score says how many headlines it covers and their dates, because Yahoo returns at most 20, which can be a single day.
