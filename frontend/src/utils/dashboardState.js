@@ -103,6 +103,24 @@ export function returnUrl(search) {
   return Object.values(wanted).some(Boolean) ? buildDashboardUrl(wanted) : DASHBOARD_PATH;
 }
 
+const RETURN_KEY = 'pg:return:v1';
+
+// Google sends the browser back to a fixed address, so the wanted one waits in this tab.
+export function rememberReturn(search) {
+  try {
+    sessionStorage.setItem(RETURN_KEY, search);
+  } catch { /* storage is off: sign-in then opens the plain dashboard */ }
+}
+
+export function takeReturn() {
+  let search = null;
+  try {
+    search = sessionStorage.getItem(RETURN_KEY);
+    sessionStorage.removeItem(RETURN_KEY);
+  } catch { /* as above */ }
+  return returnUrl(search);
+}
+
 // The link beats saved preferences, and saved preferences beat defaults.
 // `preferences` is the row the API returns, so its values are checked before use.
 export function mergeInitialState({ url, preferences, defaults }) {

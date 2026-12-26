@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
+import { DASHBOARD_PATH, returnUrl } from '../utils/dashboardState';
 import { useSupabasePkceRedirect } from './useSupabasePkceRedirect';
 
 export function useSupabaseAuth() {
@@ -51,7 +52,7 @@ export function useSupabaseAuth() {
       // useSupabaseAuth runs outside <BrowserRouter> in App.jsx, so useNavigate
       // is not available here — a hard redirect is the correct choice.
       if (event === 'SIGNED_OUT' && typeof window !== 'undefined') {
-        window.location.href = '/login';
+        window.location.href = returnUrl(window.location.search).replace(DASHBOARD_PATH, '/login');
       }
     });
 

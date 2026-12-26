@@ -1,9 +1,10 @@
 import { Component } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import AuthForm from './components/AuthForm';
 import Dashboard from './components/Dashboard';
 import MarketResearchPage from './components/MarketResearchPage';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
+import { DASHBOARD_PATH, returnUrl } from './utils/dashboardState';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -52,6 +53,12 @@ function LoadingScreen() {
   );
 }
 
+// The symbol and range of the link stay in the address, so that signing in opens them.
+function SignInFirst() {
+  const { search } = useLocation();
+  return <Navigate to={returnUrl(search).replace(DASHBOARD_PATH, '/login')} replace />;
+}
+
 function App() {
   const { user, session, loading, signOut } = useSupabaseAuth();
 
@@ -71,7 +78,7 @@ function App() {
             user ? (
               <Dashboard user={user} session={session} onSignOut={signOut} />
             ) : (
-              <Navigate to="/login" replace />
+              <SignInFirst />
             )
           }
         />

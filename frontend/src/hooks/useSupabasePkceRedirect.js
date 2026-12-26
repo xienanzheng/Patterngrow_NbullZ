@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
+import { DASHBOARD_PATH, takeReturn } from '../utils/dashboardState';
 
 let pendingCodeExchange = null;
 
@@ -53,15 +54,15 @@ export function useSupabasePkceRedirect() {
       } catch (err) {
         console.error('Supabase PKCE exchange threw', err);
       } finally {
-        ['code', 'state', 'error', 'error_description'].forEach((param) => {
-          if (url.searchParams.has(param)) {
-            url.searchParams.delete(param);
-          }
-        });
-        const newSearch = url.searchParams.toString();
-        const cleanUrl = `${url.origin}${url.pathname}${newSearch ? `?${newSearch}` : ''}${url.hash}`;
-        window.history.replaceState({}, document.title, cleanUrl);
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          ['code', 'state', 'error', 'error_description'].forEach((param) => url.searchParams.delete(param));
+          const newSearch = url.searchParams.toString();
+          // Also after a failed sign-in: the login page then still knows where to go.
+          const cleanUrl = url.pathname === DASHBOARD_PATH && !newSearch
+            ? takeReturn() : `${url.pathname}${newSearch ? `?${newSearch}` : ''}${url.hash}`;
+          window.history.replaceState({}, document.title, cleanUrl);
+          setLoading(false);
+        }
       }
     };
 

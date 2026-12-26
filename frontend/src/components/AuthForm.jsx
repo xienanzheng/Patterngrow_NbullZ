@@ -1,27 +1,30 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
+import { rememberReturn, returnUrl } from '../utils/dashboardState';
 
 export default function AuthForm({ user, loading }) {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [error, setError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
 
   // Redirect authenticated users away from the login screen.
   useEffect(() => {
     if (!loading && user) {
-      navigate('/dashboard', { replace: true });
+      navigate(returnUrl(search), { replace: true });
     }
-  }, [user, loading, navigate]);
+  }, [user, loading, navigate, search]);
 
   // Initiate Supabase-hosted Google OAuth flow.
   const handleGoogleLogin = async () => {
     if (!supabase) {
-      setError('Sign-in is unavailable on this instance. Market research is available without an account.');
+      setError('Sign-in is not set up on this server. Market research works without an account.');
       return;
     }
     setError(null);
     setSigningIn(true);
+    rememberReturn(search);
     try {
       const { error: authError } = await supabase.auth.signInWithOAuth({
         provider: 'google',
@@ -42,16 +45,12 @@ export default function AuthForm({ user, loading }) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-zinc-950 px-6 py-12">
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 shadow-2xl shadow-black/50 backdrop-blur">
-        <div className="mb-10 space-y-3 text-center">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold tracking-widest text-amber-400">PATTERNGROW</p>
-            <h1 className="text-2xl font-semibold text-white">Stock intelligence, built for you.</h1>
-          </div>
-          <p className="text-sm text-zinc-400">
-            Forecast prices with AI models, backtest strategies, track your portfolio, and get alerts — all in one place.
-          </p>
-          <p className="text-xs text-zinc-400">
-            {supabase ? 'Sign in with Google to get started.' : 'Sign-in is unavailable on this instance. Explore market research without an account.'}
+        <div className="mb-8 space-y-2 text-center">
+          <h1 className="text-2xl font-semibold text-white">Sign in to Patterngrow</h1>
+          <p className="text-sm text-zinc-300">
+            {supabase
+              ? 'The dashboard, watchlist, alerts and portfolio need an account. Market research does not.'
+              : 'Sign-in is not set up on this server. Market research works without an account.'}
           </p>
         </div>
         <button
@@ -68,7 +67,7 @@ export default function AuthForm({ user, loading }) {
           </svg>
           {!supabase ? 'Sign-in unavailable' : signingIn ? 'Redirecting…' : 'Continue with Google'}
         </button>
-        <Link to="/research" className="mt-4 block rounded-lg border border-zinc-700 px-4 py-3 text-center text-sm text-amber-200 hover:border-amber-400">Explore market research</Link>
+        <Link to="/research" className="mt-4 block rounded-lg border border-zinc-700 px-4 py-3 text-center text-sm text-amber-200 hover:border-amber-400">Open market research</Link>
         {error ? (
           <p className="mt-4 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200">
             {error}

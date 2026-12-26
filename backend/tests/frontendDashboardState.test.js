@@ -14,10 +14,12 @@ import {
   lastLoadedSymbol,
   loadProblem,
   loadStrategy,
+  rememberReturn,
   returnUrl,
   saveStrategy,
   selectInsightsView,
   shouldSavePreferences,
+  takeReturn,
 } from '../../frontend/src/utils/dashboardState.js';
 
 const open = (search, preferences = null) =>
@@ -216,6 +218,23 @@ describe('returning from sign-in', () => {
   it('takes nothing else along', () => {
     expect(returnUrl('?symbol=NVDA&code=abc&next=https://example.com')).toBe('/dashboard?symbol=NVDA');
     for (const search of ['', null, '?symbol=not a ticker', '?next=//example.com']) expect(returnUrl(search)).toBe('/dashboard');
+  });
+
+  it('is kept while Google has the page, and used once', () => {
+    const stored = new Map();
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: (key) => stored.delete(key),
+    });
+    rememberReturn('?symbol=NVDA&range=5y');
+    expect(takeReturn()).toBe('/dashboard?symbol=NVDA&range=5y');
+    expect(takeReturn()).toBe('/dashboard');
+    // The stored text is checked like any other address.
+    stored.set('pg:return:v1', '//example.com?symbol=NVDA');
+    expect(takeReturn()).toBe('/dashboard');
+    vi.stubGlobal('sessionStorage', undefined);
+    expect(() => rememberReturn('?symbol=NVDA')).not.toThrow();
+    expect(takeReturn()).toBe('/dashboard');
+    vi.unstubAllGlobals();
   });
 });
 
