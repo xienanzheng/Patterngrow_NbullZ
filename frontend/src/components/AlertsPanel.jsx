@@ -1,213 +1,119 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { Card, RetryButton } from './Card';
+import RemoveButton from './RemoveButton';
+import { useAccountData } from '../hooks/useAccountData';
 import { createAlert, deleteAlert, getAlerts, markAlertEventsSeen } from '../services/api';
+import { ALERT_RULES, eventText, readAlert, ruleOf, ruleText } from '../utils/alerts';
+import { formatMoment } from '../utils/format';
+import { BUTTON, FIELD, PRIMARY } from '../utils/ui';
 
-const RULES = [
-  { value: 'price_above', label: 'Price above…', needsThreshold: true },
-  { value: 'price_below', label: 'Price below…', needsThreshold: true },
-  { value: 'rsi_overbought', label: 'RSI overbought (confirmed 2 sessions)', needsThreshold: false },
-  { value: 'rsi_oversold', label: 'RSI oversold (confirmed 2 sessions)', needsThreshold: false },
-  { value: 'conviction_flip', label: 'Ensemble conviction flips (buy ↔ sell)', needsThreshold: false },
-];
-
-const ruleLabel = (value) => RULES.find((r) => r.value === value)?.label ?? value;
+const LABEL = 'block text-xs text-zinc-400';
 
 export default function AlertsPanel({ accessToken, defaultSymbol }) {
-  const [alerts, setAlerts] = useState([]);
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState('');
-  const [form, setForm] = useState({ symbol: defaultSymbol ?? '', ruleType: 'price_above', threshold: '' });
+  const { data, error, reload } = useAccountData(getAlerts, accessToken);
+  const [typed, setTyped] = useState(null); // null follows the stock on the chart
+  const [ruleType, setRuleType] = useState(ALERT_RULES[0].value);
+  const [threshold, setThreshold] = useState('');
+  const [message, setMessage] = useState('');
+  const symbol = typed ?? defaultSymbol ?? '';
 
-  const selectedRule = RULES.find((r) => r.value === form.ruleType);
-
-  const refresh = useCallback(async () => {
-    if (!accessToken) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+  const change = async (work, done) => {
+    setMessage('');
     try {
-      const payload = await getAlerts(accessToken);
-      setAlerts(payload?.alerts ?? []);
-      setEvents(payload?.events ?? []);
+      await work();
+      setMessage(done);
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Unable to load alerts.');
-    } finally {
-      setLoading(false);
+      setMessage(err.message);
     }
-  }, [accessToken]);
+    await reload();
+  };
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  useEffect(() => {
-    if (defaultSymbol) {
-      setForm((prev) => ({ ...prev, symbol: defaultSymbol }));
-    }
-  }, [defaultSymbol]);
-
-  const handleCreate = async (event) => {
+  const add = (event) => {
     event.preventDefault();
-    setStatus('');
-    if (!form.symbol.trim()) {
-      setStatus('Symbol is required.');
+    const { alert, problem } = readAlert({ symbol, ruleType, threshold });
+    if (problem) {
+      setMessage(problem);
       return;
     }
-    if (selectedRule?.needsThreshold && !(Number(form.threshold) > 0)) {
-      setStatus('Enter a positive price threshold.');
-      return;
-    }
-    try {
-      await createAlert({
-        symbol: form.symbol.trim().toUpperCase(),
-        ruleType: form.ruleType,
-        threshold: selectedRule?.needsThreshold ? Number(form.threshold) : undefined,
-      }, accessToken);
-      setForm((prev) => ({ ...prev, threshold: '' }));
-      setStatus('Alert created. Rules are evaluated once each weekday after US market close.');
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not create alert.');
-    }
+    change(async () => {
+      await createAlert(alert, accessToken);
+      setThreshold('');
+    }, `Added an alert for ${alert.symbol}.`);
   };
 
-  const handleDelete = async (id) => {
-    try {
-      await deleteAlert(id, accessToken);
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not delete alert.');
-    }
-  };
+  if (!accessToken) return <Card title="Alerts"><p className="text-sm text-zinc-300">Sign in to set alerts.</p></Card>;
 
-  const unseenCount = events.filter((e) => !e.seen).length;
-
-  const handleMarkSeen = async () => {
-    try {
-      await markAlertEventsSeen(accessToken);
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not update events.');
-    }
-  };
+  const waiting = error ? (
+    <>
+      <p role="alert" className="text-sm text-zinc-300">The alerts could not be loaded. {error}</p>
+      <RetryButton onRetry={reload} />
+    </>
+  ) : <p className="min-h-12 text-sm text-zinc-400">Loading…</p>;
+  const { alerts = [], events = [] } = data ?? {};
+  const unseen = events.filter((event) => !event.seen).length;
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h2 className="text-lg font-semibold text-white">Create Alert</h2>
-        <p className="mt-1 text-xs text-zinc-400">
-          Rules are evaluated once each weekday after US market close. You'll see triggered events in the section below.
-        </p>
-        <form onSubmit={handleCreate} className="mt-4 grid gap-3 md:grid-cols-4">
-          <input
-            type="text"
-            value={form.symbol}
-            onChange={(e) => setForm((prev) => ({ ...prev, symbol: e.target.value.toUpperCase() }))}
-            placeholder="Symbol"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <select
-            value={form.ruleType}
-            onChange={(e) => setForm((prev) => ({ ...prev, ruleType: e.target.value }))}
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25 md:col-span-2"
-          >
-            {RULES.map((rule) => (
-              <option key={rule.value} value={rule.value}>{rule.label}</option>
-            ))}
-          </select>
-          {selectedRule?.needsThreshold ? (
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={form.threshold}
-              onChange={(e) => setForm((prev) => ({ ...prev, threshold: e.target.value }))}
-              placeholder="Price ($)"
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-            />
-          ) : <div />}
-          <button
-            type="submit"
-            disabled={!accessToken}
-            className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60 md:col-start-4"
-          >
-            Add Alert
-          </button>
-        </form>
-        {status ? <p className="mt-3 text-sm text-amber-300">{status}</p> : null}
-        {form.ruleType === 'conviction_flip' ? (
-          <p className="mt-2 text-xs text-zinc-500">
-            Fires when the ensemble conviction score changes sign — from bullish (positive) to bearish (negative) or vice versa. Uses a weighted vote across SMA, RSI, MACD, Bollinger, Stochastic, and ADX.
-          </p>
-        ) : null}
-      </section>
-
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h3 className="text-sm font-semibold text-zinc-400">Active Rules</h3>
-        {loading ? (
-          <p className="mt-3 text-sm text-zinc-400">Loading…</p>
-        ) : alerts.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-500">No alerts yet. Create your first rule above.</p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {alerts.map((alert) => (
-              <li key={alert.id} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-sm">
-                <span>
-                  <span className="font-semibold text-white">{alert.symbol}</span>
-                  <span className="ml-2 text-zinc-300">{ruleLabel(alert.rule_type)}</span>
-                  {alert.threshold != null ? <span className="ml-1 text-zinc-400">${Number(alert.threshold).toFixed(2)}</span> : null}
-                  {alert.last_triggered_at ? (
-                    <span className="ml-2 text-xs text-zinc-500">last fired {new Date(alert.last_triggered_at).toLocaleDateString()}</span>
-                  ) : null}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(alert.id)}
-                  className="text-xs font-medium text-zinc-400 transition hover:text-red-400"
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-zinc-400">
-            Triggered Events {unseenCount > 0 ? <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-xs text-amber-300">{unseenCount} new</span> : null}
-          </h3>
-          {unseenCount > 0 ? (
-            <button
-              type="button"
-              onClick={handleMarkSeen}
-              className="text-xs font-medium text-zinc-400 transition hover:text-zinc-200"
-            >
-              Mark all seen
-            </button>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
+      <Card title="New alert" className="lg:col-start-2 lg:row-start-1">
+        <form onSubmit={add} className="space-y-3">
+          <label className={LABEL}>
+            Ticker
+            <input type="text" autoComplete="off" spellCheck="false" value={symbol} onChange={(event) => setTyped(event.target.value.toUpperCase())} className={`mt-1 ${FIELD}`} />
+          </label>
+          <label className={LABEL}>
+            Tell me when
+            <select value={ruleType} onChange={(event) => setRuleType(event.target.value)} className={`mt-1 ${FIELD}`}>
+              {ALERT_RULES.map((rule) => <option key={rule.value} value={rule.value}>{rule.label}{rule.needsPrice ? '…' : ''}</option>)}
+            </select>
+          </label>
+          {ruleOf(ruleType).needsPrice ? (
+            <label className={LABEL}>
+              Price, in the currency shown on the chart
+              <input type="number" inputMode="decimal" min="0" step="any" value={threshold} onChange={(event) => setThreshold(event.target.value)} className={`mt-1 ${FIELD}`} />
+            </label>
           ) : null}
-        </div>
-        {events.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-500">Nothing triggered yet.</p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {events.map((event) => (
-              <li
-                key={event.id}
-                className={`rounded-lg border px-3 py-2 text-sm ${
-                  event.seen ? 'border-zinc-800 bg-zinc-950/50 text-zinc-400' : 'border-amber-400/40 bg-amber-400/10 text-zinc-200'
-                }`}
-              >
-                <span className="font-semibold text-white">{event.symbol}</span>
-                <span className="ml-2">{event.message}</span>
-                <span className="ml-2 text-xs text-zinc-500">{new Date(event.triggered_at).toLocaleString()}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+          <button type="submit" className={`w-full ${PRIMARY}`}>Add alert</button>
+        </form>
+        <p role="status" className="mt-3 text-sm text-zinc-200">{message}</p>
+        <p className="mt-1 text-xs leading-relaxed text-zinc-400">Alerts are checked once each weekday, after the US market closes. One goes off when its condition starts, not again while it lasts.</p>
+      </Card>
+
+      <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
+        <Card
+          title="Alerts that went off"
+          aside={unseen ? <button type="button" onClick={() => change(() => markAlertEventsSeen(accessToken), 'Marked all as read.')} className={BUTTON}>Mark all as read</button> : null}
+        >
+          {data && error ? <p role="alert" className="mb-3 text-sm text-amber-200">The alerts could not be refreshed, so these are the ones from before. {error}</p> : null}
+          {!data ? waiting : events.length ? (
+            <ul className="divide-y divide-zinc-800 text-sm">
+              {events.map((event) => (
+                <li key={event.id} className="py-2">
+                  <p className={event.seen ? 'text-zinc-300' : 'font-medium text-zinc-50'}>{eventText(event.message)}</p>
+                  <p className="mt-0.5 text-xs text-zinc-400">{event.seen ? '' : <span className="font-medium text-amber-200">New, </span>}{formatMoment(event.triggered_at)}</p>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-sm text-zinc-300">No alert has gone off yet.</p>}
+        </Card>
+
+        {data ? (
+          <Card title="Your alerts">
+            {alerts.length ? (
+              <ul className="divide-y divide-zinc-800 text-sm">
+                {alerts.map((alert) => (
+                  <li key={alert.id} className="flex items-center justify-between gap-3 py-1">
+                    <span className="min-w-0 py-1">
+                      <span className="font-semibold text-zinc-100">{alert.symbol}</span> <span className="text-zinc-300">{ruleText(alert)}</span>
+                      {alert.last_triggered_at ? <span className="block text-xs text-zinc-400">Last went off {formatMoment(alert.last_triggered_at)}</span> : null}
+                    </span>
+                    <RemoveButton name={`${alert.symbol}: ${ruleText(alert)}`} onRemove={() => change(() => deleteAlert(alert.id, accessToken), `Removed the alert for ${alert.symbol}.`)} />
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-sm text-zinc-300">You have no alerts.</p>}
+          </Card>
+        ) : null}
+      </div>
     </div>
   );
 }

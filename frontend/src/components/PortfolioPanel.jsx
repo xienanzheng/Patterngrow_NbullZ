@@ -1,278 +1,195 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { Card, Figure, RetryButton } from './Card';
+import RemoveButton from './RemoveButton';
+import { useAccountData } from '../hooks/useAccountData';
 import { createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
-import { formatChange, formatPrice } from '../utils/format';
+import { formatChange, formatDay, formatGain, formatNumber, formatPrice } from '../utils/format';
+import { readHolding, splitText, totalsNotes } from '../utils/portfolio';
+import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY } from '../utils/ui';
 
-const money = (value) => formatPrice(value, 'USD'); // the totals cover US dollar holdings only
-const pnlColor = (value) => (value == null ? 'text-zinc-400' : value >= 0 ? 'text-emerald-300' : 'text-red-300');
+const EMPTY = { symbol: '', shares: '', costBasis: '', openedAt: '' };
+const HEAD = 'py-2 pl-2 sm:pl-3 text-right font-medium';
+const CELL = 'py-2 pl-2 sm:pl-3 text-right align-top';
+const WIDE = 'hidden sm:table-cell';
+
+function Field({ label, ...props }) {
+  return (
+    <label className="block text-xs text-zinc-400">
+      {label}
+      <input autoComplete="off" className={`mt-1 ${FIELD}`} {...props} />
+    </label>
+  );
+}
+const NUMBER = { type: 'number', inputMode: 'decimal', min: '0', step: 'any' };
+
+function Totals({ summary }) {
+  const { totalCost, totalValue, totalPnl, totalPnlPct, spyReturnPct } = summary;
+  const money = (value) => formatPrice(value, 'USD');
+  return (
+    <Card title="Total of the US dollar holdings">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+        <Figure label="Cost" value={money(totalCost)} />
+        <Figure label="Value now" value={money(totalValue)} />
+        <Figure label="Gain" value={formatGain(totalPnl, 'USD')} note={totalPnlPct == null ? null : formatChange(totalPnlPct)} className={directionColor(totalPnl)} />
+        <Figure label="SPY" value={formatChange(spyReturnPct)} note="S&P 500 ETF return since the oldest holding in this gain" className={directionColor(spyReturnPct)} />
+      </dl>
+      <p className="mt-3 text-xs leading-relaxed text-zinc-400">{totalsNotes(summary).join(' ')} Gains and returns exclude dividends.</p>
+    </Card>
+  );
+}
+
+/** Corrects the shares and the cost of one holding, in a row of its own under it. */
+function EditRow({ row, onSave, onClose }) {
+  const [shares, setShares] = useState(String(row.shares));
+  const [costBasis, setCostBasis] = useState(String(row.costBasis));
+  const save = (event) => {
+    event.preventDefault();
+    onSave({ symbol: row.symbol, shares, costBasis });
+  };
+  return (
+    <tr>
+      <td colSpan={7} className="pb-3">
+        <form onSubmit={save} onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }} className="flex flex-wrap items-end gap-2">
+          <div className="w-28"><Field label="Shares" autoFocus value={shares} onChange={(event) => setShares(event.target.value)} {...NUMBER} /></div>
+          <div className="w-32"><Field label="Cost per share" value={costBasis} onChange={(event) => setCostBasis(event.target.value)} {...NUMBER} /></div>
+          <button type="submit" className={PRIMARY}>Save</button>
+          <button type="button" onClick={onClose} className={BUTTON}>Cancel</button>
+        </form>
+      </td>
+    </tr>
+  );
+}
+
+function Holding({ row, onEdit, onRemove }) {
+  const { id, symbol, shares, costBasis, currency, price, value, pnl, pnlPct, openedAt } = row;
+  return (
+    <tr>
+      <th scope="row" className="py-2 text-left align-top font-normal">
+        <span className="font-semibold text-zinc-100">{symbol}</span>
+        <span className="block text-xs text-zinc-400 sm:hidden">{formatNumber(shares, 9)} at {formatPrice(costBasis, currency)}</span>
+        {openedAt ? <span className="block text-xs text-zinc-400">Since {formatDay(openedAt)}</span> : null}
+      </th>
+      <td className={`${CELL} ${WIDE}`}>{formatNumber(shares, 9)}</td>
+      <td className={`${CELL} ${WIDE}`}>{formatPrice(costBasis, currency)}</td>
+      <td className={`${CELL} ${WIDE}`}>{formatPrice(price, currency)}</td>
+      {price == null
+        ? <td className={`${CELL} text-xs text-zinc-400`}>Price not available</td>
+        : <td className={`${CELL} whitespace-nowrap`}>{formatPrice(value, currency)}</td>}
+      <td className={`${CELL} whitespace-nowrap font-medium ${directionColor(pnl)}`}>
+        {pnl == null ? '' : formatGain(pnl, currency)}
+        {pnlPct == null ? null : <span className="block text-xs font-normal">{formatChange(pnlPct)}</span>}
+      </td>
+      <td className="py-1 text-right align-top sm:pl-2">
+        <span className="inline-flex flex-col sm:flex-row">
+          <button id={`edit-${id}`} type="button" aria-label={`Edit ${symbol}`} onClick={onEdit} className={`min-h-10 min-w-10 rounded-md px-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white sm:min-h-8 ${FOCUS}`}>Edit</button>
+          <RemoveButton name={symbol} onRemove={onRemove} />
+        </span>
+      </td>
+    </tr>
+  );
+}
 
 export default function PortfolioPanel({ accessToken }) {
-  const [rows, setRows] = useState([]);
-  const [summary, setSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState('');
-  const [form, setForm] = useState({ symbol: '', shares: '', costBasis: '', openedAt: '' });
+  const { data, error, reload } = useAccountData(getPositions, accessToken);
+  const [form, setForm] = useState(EMPTY);
+  const [message, setMessage] = useState('');
   const [editingId, setEditingId] = useState(null);
-  const [editForm, setEditForm] = useState({ shares: '', costBasis: '' });
+  const field = (key) => ({ value: form[key], onChange: (event) => setForm((prev) => ({ ...prev, [key]: event.target.value })) });
 
-  const refresh = useCallback(async () => {
-    if (!accessToken) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+  // True when it was saved.
+  const change = async (work, done) => {
+    setMessage('');
+    let saved = false;
     try {
-      const payload = await getPositions(accessToken);
-      setRows(payload?.rows ?? []);
-      setSummary(payload?.summary ?? null);
+      await work();
+      setMessage(done);
+      saved = true;
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Unable to load positions.');
-    } finally {
-      setLoading(false);
+      setMessage(err.message);
     }
-  }, [accessToken]);
+    await reload();
+    return saved;
+  };
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  const handleAdd = async (event) => {
+  const add = (event) => {
     event.preventDefault();
-    setStatus('');
-    if (!form.symbol.trim() || !(Number(form.shares) > 0) || !(Number(form.costBasis) > 0)) {
-      setStatus('Symbol, positive shares, and positive cost basis are required.');
+    const { holding, problem } = readHolding(form);
+    if (problem) {
+      setMessage(problem);
       return;
     }
-    try {
-      await createPosition({
-        symbol: form.symbol.trim().toUpperCase(),
-        shares: Number(form.shares),
-        costBasis: Number(form.costBasis),
-        openedAt: form.openedAt || undefined,
-      }, accessToken);
-      setForm({ symbol: '', shares: '', costBasis: '', openedAt: '' });
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not add position.');
-    }
+    change(async () => {
+      await createPosition(holding, accessToken);
+      setForm(EMPTY);
+    }, `Added ${holding.symbol}.`);
   };
 
-  const startEdit = (row) => {
-    setStatus('');
-    setEditingId(row.id);
-    setEditForm({ shares: String(row.shares ?? ''), costBasis: String(row.costBasis ?? '') });
-  };
-
-  const cancelEdit = () => {
+  const stopEditing = (id) => {
     setEditingId(null);
-    setEditForm({ shares: '', costBasis: '' });
+    document.getElementById(`edit-${id}`)?.focus(); // the form takes the focus with it when it goes
+  };
+  const saveEdit = async (row, values) => {
+    const { holding, problem } = readHolding(values);
+    if (problem) setMessage(problem);
+    else if (await change(() => updatePosition(row.id, holding, accessToken), `Saved ${row.symbol}.`)) stopEditing(row.id);
   };
 
-  const handleUpdate = async (id) => {
-    setStatus('');
-    if (!(Number(editForm.shares) > 0) || !(Number(editForm.costBasis) > 0)) {
-      setStatus('Positive shares and positive cost basis are required.');
-      return;
-    }
-    try {
-      await updatePosition(id, {
-        shares: Number(editForm.shares),
-        costBasis: Number(editForm.costBasis),
-      }, accessToken);
-      cancelEdit();
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not update position.');
-    }
-  };
+  if (!accessToken) return <Card title="Portfolio"><p className="text-sm text-zinc-300">Sign in to keep track of what you hold.</p></Card>;
 
-  const handleDelete = async (id) => {
-    try {
-      await deletePosition(id, accessToken);
-      await refresh();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not remove position.');
-    }
-  };
-
+  const rows = data?.rows ?? [];
   return (
-    <div className="space-y-6">
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h2 className="text-lg font-semibold text-white">Add Position</h2>
-        <p className="mt-1 text-xs text-zinc-400">Manually track your holdings — enter shares and cost per share. Live prices are fetched for P&amp;L calculations. This is a personal tracker, not connected to any brokerage.</p>
-        <form onSubmit={handleAdd} className="mt-4 grid gap-3 md:grid-cols-5">
-          <input
-            type="text"
-            value={form.symbol}
-            onChange={(e) => setForm((prev) => ({ ...prev, symbol: e.target.value.toUpperCase() }))}
-            placeholder="Symbol"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <input
-            type="number"
-            min="0"
-            step="any"
-            value={form.shares}
-            onChange={(e) => setForm((prev) => ({ ...prev, shares: e.target.value }))}
-            placeholder="Shares"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            value={form.costBasis}
-            onChange={(e) => setForm((prev) => ({ ...prev, costBasis: e.target.value }))}
-            placeholder="Cost / share ($)"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <input
-            type="date"
-            value={form.openedAt}
-            onChange={(e) => setForm((prev) => ({ ...prev, openedAt: e.target.value }))}
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <button
-            type="submit"
-            disabled={!accessToken}
-            className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            Add
-          </button>
-        </form>
-        {status ? <p className="mt-3 text-sm text-amber-200">{status}</p> : null}
-      </section>
+    <div className="space-y-4">
+      {rows.length ? <Totals summary={data.summary} /> : null}
 
-      {summary ? (
-        <section className="grid grid-cols-2 gap-4 md:grid-cols-4">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <p className="text-xs font-medium text-zinc-500">Total Cost</p>
-            <p className="mt-1 text-xl font-semibold text-white">{money(summary.totalCost)}</p>
-          </div>
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <p className="text-xs font-medium text-zinc-500">Market Value</p>
-            <p className="mt-1 text-xl font-semibold text-white">{money(summary.totalValue)}</p>
-          </div>
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <p className="text-xs font-medium text-zinc-500">Unrealized P&L</p>
-            <p className={`mt-1 text-xl font-semibold ${pnlColor(summary.totalPnl)}`}>
-              {money(summary.totalPnl)} {summary.totalPnlPct != null ? `(${formatChange(summary.totalPnlPct)})` : ''}
-            </p>
-            {summary.unpricedCount > 0 ? (
-              <p className="text-xs text-amber-300">Excludes {summary.unpricedCount} position{summary.unpricedCount > 1 ? 's' : ''} with no live quote.</p>
-            ) : null}
-          </div>
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <p className="text-xs font-medium text-zinc-500">SPY benchmark</p>
-            <p className={`mt-1 text-xl font-semibold ${pnlColor(summary.spyReturnPct)}`}>{formatChange(summary.spyReturnPct)}</p>
-            <p className="mt-1 text-xs text-zinc-500">S&P 500 ETF return since your earliest position date</p>
-          </div>
-        </section>
-      ) : null}
-
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h3 className="text-sm font-semibold text-zinc-400">Positions</h3>
-        {loading ? (
-          <p className="mt-3 text-sm text-zinc-400">Loading…</p>
-        ) : rows.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-500">No positions yet. Add your first holding above.</p>
-        ) : (
-          <div className="mt-3 overflow-x-auto rounded-xl border border-zinc-800">
-            <table className="min-w-full divide-y divide-zinc-800 text-sm text-zinc-200">
-              <thead className="bg-zinc-900/60 text-xs uppercase tracking-wide text-zinc-400">
-                <tr>
-                  <th className="px-4 py-2 text-left">Symbol</th>
-                  <th className="px-4 py-2 text-right">Shares</th>
-                  <th className="px-4 py-2 text-right">Cost / share</th>
-                  <th className="px-4 py-2 text-right">Price</th>
-                  <th className="px-4 py-2 text-right">Value</th>
-                  <th className="px-4 py-2 text-right">P&L</th>
-                  <th className="px-4 py-2 text-right" aria-label="actions" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800">
-                {rows.map((row) => {
-                  const isEditing = editingId === row.id;
-                  return (
-                  <tr key={row.id}>
-                    <td className="px-4 py-2 font-semibold text-white">{row.symbol}</td>
-                    <td className="px-4 py-2 text-right">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={editForm.shares}
-                          onChange={(e) => setEditForm((prev) => ({ ...prev, shares: e.target.value }))}
-                          className="w-24 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                        />
-                      ) : (
-                        row.shares
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={editForm.costBasis}
-                          onChange={(e) => setEditForm((prev) => ({ ...prev, costBasis: e.target.value }))}
-                          className="w-24 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-                        />
-                      ) : (
-                        formatPrice(row.costBasis, row.currency)
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right">{formatPrice(row.price, row.currency)}</td>
-                    <td className="px-4 py-2 text-right">{formatPrice(row.value, row.currency)}</td>
-                    <td className={`px-4 py-2 text-right ${pnlColor(row.pnl)}`}>
-                      {formatPrice(row.pnl, row.currency)} {row.pnlPct != null ? `(${formatChange(row.pnlPct)})` : ''}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      {isEditing ? (
-                        <span className="flex justify-end gap-3">
-                          <button
-                            type="button"
-                            onClick={() => handleUpdate(row.id)}
-                            className="text-xs font-medium text-emerald-300 transition hover:text-emerald-200"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={cancelEdit}
-                            className="text-xs font-medium text-zinc-400 transition hover:text-zinc-200"
-                          >
-                            Cancel
-                          </button>
-                        </span>
-                      ) : (
-                        <span className="flex justify-end gap-3">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(row)}
-                            className="text-xs font-medium text-zinc-400 transition hover:text-amber-300"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(row.id)}
-                            className="text-xs font-medium text-zinc-400 transition hover:text-red-400"
-                          >
-                            Remove
-                          </button>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                  );
-                })}
+      <Card title="Holdings">
+        {data && error ? <p role="alert" className="mb-3 text-sm text-amber-200">The holdings could not be refreshed, so these are the figures from before. {error}</p> : null}
+        {!data && error ? (
+          <>
+            <p role="alert" className="text-sm text-zinc-300">The holdings could not be loaded. {error}</p>
+            <RetryButton onRetry={reload} />
+          </>
+        ) : null}
+        {!data && !error ? <p className="min-h-20 text-sm text-zinc-400">Loading…</p> : null}
+        {data && !rows.length ? <p className="text-sm text-zinc-300">Nothing here yet. Add what you hold below to see its value and gain.</p> : null}
+        {rows.length ? (
+          <table className="w-full text-sm text-zinc-100">
+            <thead className="border-b border-zinc-800 text-xs text-zinc-400">
+              <tr>
+                <th scope="col" className="py-2 text-left font-medium">Name</th>
+                <th scope="col" className={`${HEAD} ${WIDE}`}>Shares</th>
+                <th scope="col" className={`${HEAD} ${WIDE}`}>Cost per share</th>
+                <th scope="col" className={`${HEAD} ${WIDE}`}>Price</th>
+                <th scope="col" className={HEAD}>Value</th>
+                <th scope="col" className={HEAD}>Gain</th>
+                <th scope="col"><span className="sr-only">Change</span></th>
+              </tr>
+            </thead>
+            {rows.map((row) => (
+              <tbody key={row.id} className="border-b border-zinc-800 last:border-0">
+                <Holding
+                  row={row}
+                  onEdit={() => { setMessage(''); setEditingId(row.id); }}
+                  onRemove={() => change(() => deletePosition(row.id, accessToken), `Removed ${row.symbol}.`)}
+                />
+                {row.splitNotice ? <tr><td colSpan={7} className="pb-2 text-xs leading-relaxed text-amber-200">{splitText(row.splitNotice)}</td></tr> : null}
+                {editingId === row.id ? <EditRow row={row} onSave={(values) => saveEdit(row, values)} onClose={() => stopEditing(row.id)} /> : null}
               </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+            ))}
+          </table>
+        ) : null}
+        <p role="status" className={message ? 'mt-3 text-sm text-zinc-200' : 'sr-only'}>{message}</p>
+      </Card>
+
+      <Card title="Add a holding">
+        <form onSubmit={add} className="grid grid-cols-2 items-end gap-3 md:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+          <Field label="Ticker" spellCheck="false" value={form.symbol} onChange={(event) => setForm((prev) => ({ ...prev, symbol: event.target.value.toUpperCase() }))} />
+          <Field label="Shares" {...NUMBER} {...field('shares')} />
+          <Field label="Cost per share" {...NUMBER} {...field('costBasis')} />
+          <Field label="Bought on (optional)" type="date" {...field('openedAt')} />
+          <button type="submit" className={`col-span-2 md:col-span-1 ${PRIMARY}`}>Add</button>
+        </form>
+        <p className="mt-2 text-xs leading-relaxed text-zinc-400">Give the cost in the currency the stock trades in; for London that is pounds, not pence. Nothing here is connected to a broker.</p>
+      </Card>
     </div>
   );
 }
