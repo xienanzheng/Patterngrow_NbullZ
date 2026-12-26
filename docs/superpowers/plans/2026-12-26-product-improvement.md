@@ -218,6 +218,8 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] IND-E6, IND-E11: flat prices cast no vote; RSI with no losses is 100; stochastic %D waits for three values.
 - [ ] IND-E12, IND-E15, IND-E17, IND-E18, IND-E9 (server text), MR-9: sentences say what was measured, in bars when bars are not days, and a withheld score is never written as "Neutral".
 
+- [ ] Left from C3: `computeConvictionScore` uses the exported `side()` so both score functions agree on a flat price; the dashboard simulation returns `POSITION_SIZING` and passes the signal before its first bar as `priorSignal`.
+
 ### C2: Forecast ranges, direction model and track record
 
 **Files:** `backend/utils/predictions.js`, `classifier.js`, `accountability.js`, `tradingDays.js`, `backend/routes/analytics.js`, `backend/utils/assistantContext.js`, their tests. Runs after C4, which supplies `splits`.
@@ -225,7 +227,7 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] FC-P3, FC-P4: 68, 80 and 95% ranges all use `value * exp(+/- z * sigma * sqrt(h * (1 + h / T)))`, z = 0.994, 1.282, 1.960, with T the number of returns fitted.
 - [ ] FC-P9: US forecasts skip NYSE holidays. The rule gives the same dates as `jobs/daily/run.py`.
 - [ ] Port `us_market_holidays` from `jobs/daily/run.py`, including that a Saturday New Year's Day is not made up, and remove the skip from `test_agrees_with_the_site_across_holidays` in `jobs/daily/test_run.py`.
-- [ ] `MODELS` in `recordedHistory.js` names `timesfm-2.5`.
+- [ ] `/evaluate` with `range=max` loads `100y`, as `backtests.js` does, because Yahoo answers `max` with monthly or quarterly bars. It drops rows without a close before the direction model sees them.
 - [ ] FC-P8, FC-P14, FC-P16, FC-P24, FC-P20: one saved forecast per symbol, model and price date, on the shared basis, graded on its own target date only after that session closes; old enough forecasts are selected before any row limit.
 - [ ] FC-P10, FC-P11: grading adjusts for splits after the forecast date and never grades against a missing price.
 - [ ] FC-P21, FC-P22: the direction model leaves out an unfinished session and rows with no future price. The API returns the share of up days next to its accuracy.
@@ -253,7 +255,8 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] MR-4: two rows for the same session, week or month become one.
 - [ ] MR-5, MR-6: average volume states its window; company accounts use their reporting currency.
 - [ ] MR-11, MR-12: the backup provider returns 1 or 5 sessions rather than calendar days; a price of 0 is missing.
-- [ ] The full backend suite passes 20 times in a row. It currently fails about one run in eight because route tests share a server.
+- [ ] The full backend suite passes 20 times in a row. It fails about one run in eight. Likely cause, measured but not proven: `supertest` binds a random port and connects over 127.0.0.1, where another app on the computer may already own that port.
+- [ ] Left from C3, in `positions.js`: a crypto holding without a quote counts as unpriced, not as foreign; an open date after today in the exchange's own time zone is rejected.
 - [ ] Left from B1 and B2: a search Yahoo rejects as invalid returns no results instead of 503; watchlist rows are read, recorded and listed under the normalised symbol, once.
 
 ### C5: What the page says
@@ -267,4 +270,6 @@ Done with F3 and F4, which own these files.
 - [ ] BT-E2, BT-E8, BT-E11, BT-E13, BT-E14, BT-E19: sizing, "excludes dividends", currencies, split notice, and the ticker, dates and strategy behind each result are shown; VWAP offers no simulation.
 - [ ] IND-E13, IND-E19, MR-5, MR-7, MR-8, MR-10, MR-13: alert wording, currency symbols, and one price formatter that never rounds a price of 1,000 or more to the nearest 10.
 - [ ] Left from F1: no "ENSEMBLE" on screen; the Metadata Explorer finds BRK.B; a ticker that was not found is never saved as the last symbol; a link keeps its symbol and range through sign-in.
+- [ ] Left from C3: BrokerPanel shows `errors.positions` and `errors.orders` instead of "No open positions" or "No recent orders"; the SPY caption reads "S&P 500 ETF return since the oldest holding in this gain".
+- [ ] Left from B4: signed-out visitors are told that recording needs sign-in; scan rows with `insufficientData` say "Not enough history".
 - [ ] The news score says how many headlines it covers and their dates, because Yahoo returns at most 20, which can be a single day.
