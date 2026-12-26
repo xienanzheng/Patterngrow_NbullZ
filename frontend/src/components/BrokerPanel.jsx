@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectBroker, disconnectBroker, getBrokerPortfolio, placeBrokerOrder } from '../services/api';
+import { formatChange, formatPrice, NO_VALUE } from '../utils/format';
 
-const money = (v) =>
-  v == null ? '—' : `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const pct = (v) =>
-  v == null ? '—' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
+// The broker sends amounts as text.
+const money = (v) => (v == null ? NO_VALUE : formatPrice(Number(v), 'USD'));
 const pnlColor = (v) =>
   v == null ? 'text-zinc-400' : Number(v) >= 0 ? 'text-emerald-300' : 'text-red-300';
 
@@ -319,7 +318,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol }) {
                     <td className={`px-4 py-2 text-right font-semibold ${pnlColor(pos.unrealized_pl)}`}>
                       {money(pos.unrealized_pl)}
                       {pos.unrealized_plpc != null
-                        ? ` (${pct(Number(pos.unrealized_plpc) * 100)})`
+                        ? ` (${formatChange(Number(pos.unrealized_plpc) * 100)})`
                         : ''}
                     </td>
                   </tr>

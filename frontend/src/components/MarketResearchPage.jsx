@@ -6,11 +6,10 @@ import MarketResearchPanel from './MarketResearchPanel';
 import FundamentalsCard from './FundamentalsCard';
 import MarketComparisonPanel from './MarketComparisonPanel';
 import MarketOverviewPanel from './MarketOverviewPanel';
+import { formatChange, formatCompact, formatPrice } from '../utils/format';
 import { downloadResearchFile, historyCsv, normalizeResearchSymbol, normalizeWorkspace, readSavedViews, researchSessionDate, researchSnapshot, saveWorkspaceView, WORKSPACE_STORAGE_KEY, workspaceQuery } from '../utils/researchWorkspace';
 
 const periods = [{ label: '1M', range: '1mo' }, { label: '3M', range: '3mo' }, { label: '6M', range: '6mo' }, { label: '1Y', range: '1y' }, { label: '2Y', range: '2y' }];
-const fmt = (v) => Number.isFinite(v) ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
-const compact = (v) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
 const dateLabel = (date) => new Date(date).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
 const tooltipStyle = { backgroundColor: '#18181b', border: '1px solid #3f3f46', borderRadius: 12, fontSize: 12 };
 
@@ -135,7 +134,7 @@ export default function MarketResearchPage() {
           <div className="flex flex-wrap items-center justify-between gap-5 border-b border-zinc-800 p-5 sm:px-6">
             <div>
               <div className="flex items-center gap-3"><h2 className="text-xl font-semibold">{symbol}</h2><span className="rounded-md bg-zinc-800 px-2 py-1 text-[10px] text-zinc-400">DAILY HISTORY</span></div>
-              <div className="mt-2 flex flex-wrap items-baseline gap-3"><span className="text-3xl font-semibold tracking-tight">{fmt(latest?.close)}<span className="ml-2 text-sm font-normal text-zinc-500">{currency ?? ''}</span></span><span className={`text-xs ${change < 0 ? 'text-rose-300' : 'text-emerald-300'}`}>{Number.isFinite(change) ? `${change > 0 ? '+' : ''}${fmt(change)}% last bar` : 'Awaiting price history'}</span></div>
+              <div className="mt-2 flex flex-wrap items-baseline gap-3"><span className="text-3xl font-semibold tracking-tight">{formatPrice(latest?.close, currency)}</span><span className={`text-xs ${change < 0 ? 'text-rose-300' : 'text-emerald-300'}`}>{Number.isFinite(change) ? `${formatChange(change)} last bar` : 'Awaiting price history'}</span></div>
               <p className="mt-2 text-[11px] text-zinc-500">{sourceName} · Feed delay unverified{latest?.date ? ` · Last bar ${dateLabel(researchSessionDate(latest) ?? latest.date)}${researchSessionDate(latest) ? ' (exchange date)' : ' (UTC; exchange date unknown)'}` : ''}</p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -144,21 +143,21 @@ export default function MarketResearchPage() {
             </div>
           </div>
           {awaitingData ? <div role="status" className="flex h-80 items-center justify-center text-sm text-zinc-400">Loading historical market data…</div> : error ? <div role="alert" className="flex min-h-64 flex-col items-center justify-center gap-4 px-6 py-12 text-center"><p className="text-sm text-amber-200">{error}</p><p className="max-w-sm text-xs leading-relaxed text-zinc-500">No sample prices are substituted when a provider is unavailable.</p><button type="button" onClick={() => setRevision((value) => value + 1)} className="rounded-lg border border-zinc-700 px-4 py-2 text-xs">Retry data request</button></div> : <>
-            <div className="h-80 px-2 pt-6 sm:px-5" role="img" aria-label={`${symbol} daily closing prices for ${range}; latest ${fmt(latest?.close)} ${currency ?? ''}`}>
+            <div className="h-80 px-2 pt-6 sm:px-5" role="img" aria-label={`${symbol} daily closing prices for ${range}; latest ${formatPrice(latest?.close, currency)}`}>
               <ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 5, right: 5, bottom: 5, left: 0 }} syncId="research">
                 <defs><linearGradient id="researchPriceFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#fcd34d" stopOpacity={0.16} /><stop offset="100%" stopColor="#fcd34d" stopOpacity={0} /></linearGradient></defs>
                 <CartesianGrid vertical={false} stroke="#27272a" strokeDasharray="3 6" />
                 <XAxis dataKey="displayDate" tickFormatter={dateLabel} minTickGap={70} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
-                <YAxis domain={['auto', 'auto']} tickFormatter={fmt} width={65} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(v) => [fmt(v), `Close ${currency ?? ''}`]} />
+                <YAxis domain={['auto', 'auto']} tickFormatter={(v) => formatPrice(v)} width={65} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(v) => [formatPrice(v, currency), 'Close']} />
                 <Area type="linear" dataKey="close" stroke="#fcd34d" strokeWidth={2} fill="url(#researchPriceFill)" isAnimationActive={false} connectNulls={false} />
               </AreaChart></ResponsiveContainer>
             </div>
             <div className="border-t border-zinc-800/70 px-2 pb-3 pt-4 sm:px-5">
               <div className="mb-2 flex flex-wrap justify-between gap-2 px-3 text-[11px]"><span className="font-medium text-zinc-300">Volume</span><span className="text-zinc-500">Green: close ≥ open · Pink: close &lt; open · Dashed: prior 20-bar average</span></div>
               <div className="h-36" role="img" aria-label={`${symbol} volume by session and prior 20-session average`}><ResponsiveContainer width="100%" height="100%"><ComposedChart data={chartData} syncId="research">
-                <XAxis dataKey="displayDate" hide /><YAxis tickFormatter={compact} width={65} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(v, name) => [fmt(v), name === 'volume' ? 'Volume' : 'Prior 20 average']} />
+                <XAxis dataKey="displayDate" hide /><YAxis tickFormatter={formatCompact} width={65} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(v, name) => [formatCompact(v), name === 'volume' ? 'Volume' : 'Prior 20 average']} />
                 <Bar dataKey="volume" isAnimationActive={false}>{chartData.map((bar) => <Cell key={bar.date} fill={bar.open == null || bar.close == null ? '#52525b' : bar.close >= bar.open ? '#6ee7b7' : '#fda4af'} fillOpacity={0.65} />)}</Bar>
                 <Line type="linear" dataKey="averageVolume" stroke="#a1a1aa" strokeDasharray="4 4" dot={false} isAnimationActive={false} />
               </ComposedChart></ResponsiveContainer></div>

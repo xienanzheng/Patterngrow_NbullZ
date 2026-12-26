@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
+import { formatChange, formatPrice } from '../utils/format';
 
-const money = (value) => (value == null ? '—' : `$${Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-const pct = (value) => (value == null ? '—' : `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`);
+const money = (value) => formatPrice(value, 'USD');
 const pnlColor = (value) => (value == null ? 'text-zinc-400' : value >= 0 ? 'text-emerald-300' : 'text-red-300');
 
 export default function PortfolioPanel({ accessToken }) {
@@ -155,7 +155,7 @@ export default function PortfolioPanel({ accessToken }) {
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
             <p className="text-xs font-medium text-zinc-500">Unrealized P&L</p>
             <p className={`mt-1 text-xl font-semibold ${pnlColor(summary.totalPnl)}`}>
-              {money(summary.totalPnl)} {summary.totalPnlPct != null ? `(${pct(summary.totalPnlPct)})` : ''}
+              {money(summary.totalPnl)} {summary.totalPnlPct != null ? `(${formatChange(summary.totalPnlPct)})` : ''}
             </p>
             {summary.unpricedCount > 0 ? (
               <p className="text-xs text-amber-300">Excludes {summary.unpricedCount} position{summary.unpricedCount > 1 ? 's' : ''} with no live quote.</p>
@@ -163,7 +163,7 @@ export default function PortfolioPanel({ accessToken }) {
           </div>
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
             <p className="text-xs font-medium text-zinc-500">SPY benchmark</p>
-            <p className={`mt-1 text-xl font-semibold ${pnlColor(summary.spyReturnPct)}`}>{pct(summary.spyReturnPct)}</p>
+            <p className={`mt-1 text-xl font-semibold ${pnlColor(summary.spyReturnPct)}`}>{formatChange(summary.spyReturnPct)}</p>
             <p className="mt-1 text-xs text-zinc-500">S&P 500 ETF return since your earliest position date</p>
           </div>
         </section>
@@ -226,7 +226,7 @@ export default function PortfolioPanel({ accessToken }) {
                     <td className="px-4 py-2 text-right">{money(row.price)}</td>
                     <td className="px-4 py-2 text-right">{money(row.value)}</td>
                     <td className={`px-4 py-2 text-right ${pnlColor(row.pnl)}`}>
-                      {money(row.pnl)} {row.pnlPct != null ? `(${pct(row.pnlPct)})` : ''}
+                      {money(row.pnl)} {row.pnlPct != null ? `(${formatChange(row.pnlPct)})` : ''}
                     </td>
                     <td className="px-4 py-2 text-right">
                       {isEditing ? (

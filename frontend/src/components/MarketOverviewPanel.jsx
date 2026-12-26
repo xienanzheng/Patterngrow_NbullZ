@@ -1,8 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { getMarketOverview } from '../services/marketOverview';
+import { formatChange, formatNumber, formatPrice, NO_VALUE } from '../utils/format';
 
-const formatNumber = (value) => Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
-const formatChange = (value) => Number.isFinite(value) ? `${value > 0 ? '+' : ''}${formatNumber(value)}%` : '—';
 const changeClass = (value) => !Number.isFinite(value) || value === 0 ? 'text-zinc-400' : value > 0 ? 'text-emerald-300' : 'text-rose-300';
 const sourceNames = { yahoo: 'Yahoo Finance', twelvedata: 'Twelve Data' };
 
@@ -74,12 +73,12 @@ export default function MarketOverviewPanel({ onSelectSymbol }) {
                   {row.status !== 'ok' && <span className="text-[9px] uppercase tracking-wide text-zinc-500">{row.status === 'unavailable' ? 'Unavailable' : 'Partial'}</span>}
                 </div>
                 <p className="mt-1 truncate text-[11px] text-zinc-400" title={row.name}>{row.name}</p>
-                <p className="mt-3 text-xl font-semibold tracking-tight text-zinc-100">{formatNumber(row.latestClose)} <span className="text-[10px] font-normal text-zinc-500">{row.currency ?? 'Currency unknown'}</span></p>
+                <p className="mt-3 text-xl font-semibold tracking-tight text-zinc-100">{formatPrice(row.latestClose, row.currency)}{row.currency ? null : <span className="ml-1 text-[10px] font-normal text-zinc-500">Currency unknown</span>}</p>
                 <div className="my-2"><Sparkline observations={row.sparkline ?? []} /></div>
                 <dl className="grid grid-cols-3 gap-1 text-[10px]">
                   {[['1 bar', row.return1], ['5 bars', row.return5], ['20 bars', row.return20]].map(([label, value]) => <div key={label}><dt className="text-zinc-500">{label}</dt><dd className={`mt-1 font-medium ${changeClass(value)}`}>{formatChange(value)}</dd></div>)}
                 </dl>
-                <div className="mt-3 flex justify-between gap-2 border-t border-zinc-800 pt-2 text-[10px]"><span className="text-zinc-500">Relative volume · 20</span><span className="shrink-0 text-zinc-300">{Number.isFinite(row.relativeVolume20) ? `${formatNumber(row.relativeVolume20)}×` : '—'}</span></div>
+                <div className="mt-3 flex justify-between gap-2 border-t border-zinc-800 pt-2 text-[10px]"><span className="text-zinc-500">Relative volume · 20</span><span className="shrink-0 text-zinc-300">{Number.isFinite(row.relativeVolume20) ? `${formatNumber(row.relativeVolume20)}×` : NO_VALUE}</span></div>
                 <p className="mt-2 text-[10px] text-zinc-400">{row.sessionDate ? `Session ${row.sessionDate}` : row.asOf ? `Bar ${utcTimestamp(row.asOf)}` : 'Observation unavailable'}</p>
                 <p className="mt-1 text-[10px] text-zinc-600">{sourceNames[row.source] ?? row.source ?? 'Source unavailable'}</p>
                 <details className="mt-2 text-[10px] leading-relaxed text-zinc-500">

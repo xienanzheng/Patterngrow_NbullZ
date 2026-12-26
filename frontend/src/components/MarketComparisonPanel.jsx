@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { getMarketComparison } from '../services/api';
+import { formatChange, formatNumber, formatSigned, NO_VALUE } from '../utils/format';
 import { downloadResearchFile, normalizeResearchSymbol } from '../utils/researchWorkspace';
 
-const number = (value, digits = 2) => Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits }) : '—';
-const percent = (value) => Number.isFinite(value) ? `${value > 0 ? '+' : ''}${number(value)}%` : '—';
 const dateLabel = (value) => new Date(`${value}T12:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
 const tooltipStyle = { backgroundColor: '#18181b', border: '1px solid #3f3f46', borderRadius: 8, fontSize: 12 };
 
@@ -35,12 +34,12 @@ export default function MarketComparisonPanel({ symbol, benchmark, range, onBenc
   const { series = [], metrics = {}, sample = {}, metadata = {}, quality = {} } = payload?.comparison ?? {};
   const hasComparableSessions = quality.status !== 'unavailable' && sample.commonSessions > 0;
   const cards = [
-    { label: `${symbol} price return`, value: percent(metrics.symbolReturnPct), detail: 'From first to last common session.' },
-    { label: `${benchmark} price return`, value: percent(metrics.benchmarkReturnPct), detail: 'Same comparison dates.' },
-    { label: 'Return difference', value: Number.isFinite(metrics.relativePerformancePp) ? `${number(metrics.relativePerformancePp)} pp` : '—', detail: 'Symbol return minus benchmark return.' },
-    { label: 'Daily correlation', value: number(metrics.correlation, 3), detail: 'Pearson correlation of paired daily returns.' },
-    { label: 'Historical beta', value: number(metrics.beta, 3), detail: 'Covariance with benchmark ÷ benchmark variance.' },
-    { label: 'Tracking error', value: Number.isFinite(metrics.trackingErrorPct) ? `${number(metrics.trackingErrorPct)}%` : '—', detail: 'Annualized variability of the daily return difference.' },
+    { label: `${symbol} price return`, value: formatChange(metrics.symbolReturnPct), detail: 'From first to last common session.' },
+    { label: `${benchmark} price return`, value: formatChange(metrics.benchmarkReturnPct), detail: 'Same comparison dates.' },
+    { label: 'Return difference', value: Number.isFinite(metrics.relativePerformancePp) ? `${formatSigned(metrics.relativePerformancePp)} pp` : NO_VALUE, detail: 'Symbol return minus benchmark return.' },
+    { label: 'Daily correlation', value: formatNumber(metrics.correlation, 3), detail: 'Pearson correlation of paired daily returns.' },
+    { label: 'Historical beta', value: formatNumber(metrics.beta, 3), detail: 'Covariance with benchmark ÷ benchmark variance.' },
+    { label: 'Tracking error', value: Number.isFinite(metrics.trackingErrorPct) ? `${formatNumber(metrics.trackingErrorPct)}%` : NO_VALUE, detail: 'Annualized variability of the daily return difference.' },
   ];
 
   return <section className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/40" aria-busy={awaitingData} aria-label="Benchmark comparison">
@@ -60,9 +59,9 @@ export default function MarketComparisonPanel({ symbol, benchmark, range, onBenc
         <ResponsiveContainer width="100%" height="100%"><LineChart data={series} margin={{ top: 5, right: 10, bottom: 5, left: 0 }} syncId="comparison">
           <CartesianGrid vertical={false} stroke="#27272a" strokeDasharray="3 6" />
           <XAxis dataKey="date" tickFormatter={dateLabel} minTickGap={70} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
-          <YAxis domain={['auto', 'auto']} width={60} tickFormatter={(value) => number(value, 0)} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
+          <YAxis domain={['auto', 'auto']} width={60} tickFormatter={(value) => formatNumber(value, 0)} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
           <ReferenceLine y={100} stroke="#52525b" strokeDasharray="3 5" />
-          <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(value, name) => [number(value), name === 'symbolIndex' ? symbol : benchmark]} />
+          <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(value, name) => [formatNumber(value), name === 'symbolIndex' ? symbol : benchmark]} />
           <Line type="linear" dataKey="symbolIndex" stroke="#fcd34d" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
           <Line type="linear" dataKey="benchmarkIndex" stroke="#7dd3fc" strokeWidth={2} strokeDasharray="5 3" dot={false} isAnimationActive={false} connectNulls={false} />
         </LineChart></ResponsiveContainer>
@@ -70,7 +69,7 @@ export default function MarketComparisonPanel({ symbol, benchmark, range, onBenc
       <dl className="grid grid-cols-2 gap-px border-y border-zinc-800 bg-zinc-800 lg:grid-cols-3">{cards.map((card) => <div key={card.label} className="bg-zinc-950 p-5"><dt className="text-xs text-zinc-400">{card.label}</dt><dd className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">{card.value}</dd><p className="mt-2 text-[11px] leading-relaxed text-zinc-500">{card.detail}</p></div>)}</dl>
       {hasComparableSessions && <div className="border-b border-zinc-800 px-4 pb-4 pt-5 sm:px-6"><div className="mb-3 flex flex-wrap justify-between gap-2 text-xs"><h3 className="font-medium text-zinc-300">Rolling correlation · 20 paired daily returns</h3><span className="text-zinc-500">−1 opposite · 0 no linear relationship · +1 together</span></div><div className="h-32" role="img" aria-label="Rolling 20-observation daily return correlation"><ResponsiveContainer width="100%" height="100%"><LineChart data={series} syncId="comparison">
         <XAxis dataKey="date" hide /><YAxis domain={[-1, 1]} ticks={[-1, 0, 1]} width={40} tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} /><ReferenceLine y={0} stroke="#3f3f46" strokeDasharray="3 4" />
-        <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(value) => [number(value, 3), '20-return correlation']} /><Line type="linear" dataKey="rollingCorrelation20" stroke="#c4b5fd" dot={false} isAnimationActive={false} connectNulls={false} />
+        <Tooltip contentStyle={tooltipStyle} labelFormatter={dateLabel} formatter={(value) => [formatNumber(value, 3), '20-return correlation']} /><Line type="linear" dataKey="rollingCorrelation20" stroke="#c4b5fd" dot={false} isAnimationActive={false} connectNulls={false} />
       </LineChart></ResponsiveContainer></div></div>}
       <div className="space-y-3 p-5 text-xs text-zinc-500 sm:px-6"><div className="flex flex-wrap items-center justify-between gap-3"><p>{sample.startDate ?? '—'} → {sample.endDate ?? '—'} · Daily statistics require at least 20 paired returns.</p><button type="button" disabled={!series.length} onClick={() => downloadResearchFile(JSON.stringify({ schemaVersion: 'patterngrow.comparison-snapshot.v1', exportedAt: new Date().toISOString(), dataset: payload }, null, 2), `${symbol}-vs-${benchmark}-${range}-comparison.json`, 'application/json')} className="rounded-lg border border-zinc-700 px-3 py-2 text-zinc-300 disabled:opacity-30">Export comparison ↓</button></div>
         <p>Native-currency price histories; no currency conversion. Corporate-action adjustments and market-calendar coverage are unverified. Historical relationships can change.</p>
