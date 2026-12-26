@@ -36,7 +36,7 @@ export function sessionDate(row) {
 
 // Where a stands against b: 1 above, -1 below, 0 level. The average of an unchanged
 // price can differ from it in the last binary digit; that is level, not a move.
-const side = (a, b, scale) => (Math.abs(a - b) <= scale * 1e-9 ? 0 : Math.sign(a - b));
+export const side = (a, b, scale) => (Math.abs(a - b) <= scale * 1e-9 ? 0 : Math.sign(a - b));
 
 // Standard crossover: level counts as the near side, so a move away from level is a cross.
 function crossing(previousSide, currentSide) {
