@@ -34,6 +34,8 @@ The research read endpoints are `GET /api/analytics/research?symbol=AAPL&range=1
 
 `GET /api/analytics/search?q=apple` finds stocks, ETFs, indices and crypto by name or ticker (at most 8; `type` is `Stock`, `ETF`, `Index` or `Crypto`). A ticker nobody knows returns 404 with `code: "SYMBOL_NOT_FOUND"` on `/research`, `/history` and `/insights`; provider trouble returns 503 with `code: "PROVIDER_UNAVAILABLE"`. `GET /api/analytics/news?symbol=AAPL` returns up to 20 headlines from Yahoo Finance's public feed, no key needed, with `status` `ok`, `empty` or `unavailable`; a failed feed is never reported as empty. US share classes use a hyphen, so `BRK.B` is read and returned as `BRK-B`; exchange suffixes such as `RY.TO` are left alone.
 
+`GET /api/analytics/fundamentals?symbol=AAPL` returns company figures. Yahoo's company endpoint often refuses requests; then volume and price ranges come from the price history and, if `SEC_CONTACT` is set, trailing-twelve-month diluted EPS, revenue and net income come from the company's own 10-K and 10-Q reports at the US SEC. Market cap (price × shares outstanding) and P/E are worked out from both. `sources` names the origin of every figure present: `yahoo` (Yahoo's company endpoint), `sec`, or `derived` (calculated here from prices, or from prices and a filing). `filing` is the latest report used, with a link, and `reasons` says why a filed figure is blank. Figures stay blank rather than wrong: market cap, EPS and P/E after a stock split the filings predate, or when the price source does not report splits (Twelve Data); market cap when a filing gives no single share count, as with several share classes; per-share figures for a ticker with a class suffix such as `BRK-B` and for a company's second ticker, which may not be the share the filing describes; everything when the latest report is over 200 days past its period. Only companies that file 10-K and 10-Q reports and trade in US dollars are covered. One gap: some foreign companies file these reports while their US ticker stands for several shares each. The SEC data does not mark them, so their market cap and P/E are off by that ratio.
+
 A local **read-only MCP server** provides historical observations, descriptive analytics, comparisons, market overview and provider configuration through the same service layer. See [MCP setup](backend/mcp/README.md) and the [product review, provider comparison and next milestones](docs/market-research-roadmap.md). No remote MCP endpoint or global client configuration is installed automatically.
 
 ## Project Layout
@@ -70,10 +72,12 @@ VITE_SUPABASE_URL=https://your-project.supabase.co
 VITE_SUPABASE_ANON_KEY=anon-public-key
 VITE_API_BASE_URL=http://localhost:4000
 ALLOWED_ORIGINS=http://localhost:5173
+SEC_CONTACT=
 ```
 
 - `SUPABASE_SERVICE_KEY` is required only by the backend for authenticated account features.
 - `VITE_*` variables are consumed by the Vite dev server.
+- `SEC_CONTACT` (optional, server only) turns on company figures from SEC filings. The SEC asks automated clients to say how to reach their operator, so set it to an e-mail address you read. It is sent to sec.gov in the `User-Agent` header and nowhere else; it is never logged or returned. Without it no request goes to the SEC. Keep the value out of the repository. The ticker list is cached for 24 hours and company figures for 12, with at most 5 requests a second, per server instance.
 - Optional keys: `OPENAI_API_KEY`, `GOOGLE_API_KEY` if you want the backend to call LLM providers. Add them to `backend/.env` (server only). If you proxy LLM calls back to the browser, expose the proxy URL via `VITE_OPENAI_PROXY_URL`.
 
 ### 2. Install dependencies
@@ -136,6 +140,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
    - `SUPABASE_SERVICE_KEY` (Server only – mark as encrypted)
+   - `SEC_CONTACT` (optional, server only)
 - `OPENAI_API_KEY`, `GOOGLE_API_KEY` (optional)
 
 3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.

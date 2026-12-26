@@ -55,6 +55,7 @@ describe('market data fallbacks', () => {
   beforeEach(() => {
     vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
     vi.stubEnv('TWELVE_DATA_API_KEY', '');
+    vi.stubEnv('SEC_CONTACT', '');
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-31T12:34:56.000Z'));
   });
@@ -167,6 +168,24 @@ describe('market data fallbacks', () => {
     expect(history).toHaveLength(2);
     expect(history[0]).toMatchObject({ date: '1970-01-01T00:00:00.000Z', close: 100, volume: null });
     expect(history[1]).toMatchObject({ close: 102, volume: null });
+  });
+
+  it('lists the splits Yahoo reports with a history, and none when it reports none', async () => {
+    const payload = structuredClone(chartPayload);
+    payload.chart.result[0].events = { splits: { 1_700_055_000: { date: 1_700_055_000, numerator: 4, denominator: 1, splitRatio: '4:1' } } };
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify(payload)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(chartPayload)));
+
+    expect((await fetchYahooHistory('AAPL')).splits).toEqual([{ date: '2023-11-15T13:30:00.000Z', ratio: 4 }]);
+    expect((await fetchYahooHistory('AAPL')).splits).toEqual([]);
+  });
+
+  it('does not claim to know the splits of a Twelve Data history', async () => {
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'test-key');
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(twelveResponse());
+    expect((await fetchYahooHistory('AAPL')).splits).toBeUndefined();
   });
 
   it('tags successful Yahoo quotes with provider time instead of request time', async () => {

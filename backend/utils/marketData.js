@@ -1,3 +1,5 @@
+import { getSecFundamentals } from './secFundamentals.js';
+
 export const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
 
 // Yahoo writes US share classes with a hyphen (BRK-B). Exchange suffixes such as
@@ -102,7 +104,7 @@ async function fetchYahooChartHistory(symbol, range, interval) {
     throw new Error('Yahoo Finance history unavailable.');
   }
   const quote = result.indicators.quote[0];
-  return result.timestamp
+  const history = result.timestamp
     .map((time, index) => ({
       date: safeDate(time),
       open: finiteNumber(quote.open?.[index]),
@@ -117,6 +119,12 @@ async function fetchYahooChartHistory(symbol, range, interval) {
     }))
     .filter((row) => row.date != null)
     .sort((a, b) => a.date.localeCompare(b.date));
+  // Yahoo leaves `events` out when the range has none. Twelve Data histories have no `splits`: not known.
+  // Not enumerable, so the history still compares and serialises as a plain list of bars.
+  const splits = Object.values(result.events?.splits ?? {})
+    .map(({ date, numerator, denominator }) => ({ date: safeDate(date), ratio: numerator / denominator }))
+    .filter((split) => split.date != null);
+  return Object.defineProperty(history, 'splits', { value: splits });
 }
 
 export async function fetchYahooProfile(symbol) {
@@ -259,6 +267,7 @@ function chartDerivedFundamentals(history) {
     grossMargins: null,
     revenueGrowth: null,
     totalRevenue: null,
+    netIncome: null,
     totalDebt: null,
     targetMeanPrice: null,
     quarterlyResults: [],
@@ -267,6 +276,28 @@ function chartDerivedFundamentals(history) {
     asOf: latest?.date ?? null,
     asOfPrecision: latest?.datePrecision ?? null,
   };
+}
+
+/** Names the source of every figure that is present. */
+function figureSources(fundamentals, sourceOf) {
+  return Object.fromEntries(Object.entries(fundamentals)
+    .filter(([, value]) => (Array.isArray(value) ? value.length > 0 : typeof value === 'number'))
+    .map(([field]) => [field, sourceOf(field)]));
+}
+
+const FILED_FIGURES = ['trailingEps', 'totalRevenue', 'netIncome'];
+
+async function chartAndFilingFundamentals(symbol, history) {
+  const chart = chartDerivedFundamentals(history);
+  // One currency labels every figure, and the filed ones are in US dollars.
+  const filed = chart.currency === 'USD' ? await getSecFundamentals(symbol, {
+    price: history.findLast((row) => row.close != null).close,
+    splits: history.splits,
+  }) : null;
+  const { filing = null, reasons = {}, ...figures } = filed ?? {};
+  const fundamentals = { ...chart, ...figures };
+  const sources = figureSources(fundamentals, (field) => (FILED_FIGURES.includes(field) ? 'sec' : 'derived'));
+  return { ...fundamentals, sources, filing, reasons };
 }
 
 export async function fetchPolygonDetails(symbol) {
@@ -294,7 +325,8 @@ export async function fetchPolygonDetails(symbol) {
   }
 }
 
-export async function fetchFundamentals(symbol) {
+export async function fetchFundamentals(rawSymbol) {
+  const symbol = normalizeSymbol(rawSymbol);
   let result;
   try {
     const data = await fetchJson(`${yahooBase}/v10/finance/quoteSummary/${encodeURIComponent(symbol)}`, {
@@ -313,7 +345,7 @@ export async function fetchFundamentals(symbol) {
   } catch (error) {
     try {
       const history = await fetchYahooHistory(symbol, '1y', '1d');
-      if (history.length) return chartDerivedFundamentals(history);
+      if (history.length) return await chartAndFilingFundamentals(symbol, history);
     } catch {
       // Preserve the more actionable quoteSummary error when both sources fail.
     }
@@ -363,7 +395,7 @@ export async function fetchFundamentals(symbol) {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
     .slice(0, 4);
 
-  return {
+  const fundamentals = {
     currency:        price.currency                  ?? null,
     marketCap:       price.marketCap?.raw            ?? null,
     trailingPE:      sd.trailingPE?.raw              ?? null,
@@ -389,6 +421,7 @@ export async function fetchFundamentals(symbol) {
     asOf: safeDate(price.regularMarketTime?.raw),
     asOfPrecision: 'timestamp',
   };
+  return { ...fundamentals, sources: figureSources(fundamentals, () => 'yahoo'), filing: null, reasons: {} };
 }
 
 const TWELVE_INTERVALS = {
