@@ -93,9 +93,12 @@ router.get('/', portfolioLimiter, async (req, res) => {
       };
     });
 
-    // SPY over the same holding window, for context.
+    // SPY shown beside the gain, so it starts from the oldest holding in that gain and not
+    // from one left out for its currency or for having no live price.
     let spyReturnPct = null;
-    const earliest = positions.reduce((min, p) => (p.opened_at && (!min || p.opened_at < min) ? p.opened_at : min), null);
+    const earliest = rows
+      .filter((row) => row.currency === 'USD' && row.value != null && row.openedAt)
+      .reduce((min, row) => (!min || row.openedAt < min ? row.openedAt : min), null);
     if (earliest) {
       try {
         const history = await fetchYahooHistory('SPY', pickSpyRange(earliest), '1d');

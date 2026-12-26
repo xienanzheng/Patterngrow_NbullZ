@@ -101,6 +101,26 @@ describe('GET /api/positions SPY figure (BT-E5, BT-E18)', () => {
     expect(body.summary.spyReturnPct).toBeCloseTo(10, 9);
   });
 
+  it('starts from the holdings in the gain, not from an older one left out of it', async () => {
+    // AAPL gains 33.33% from 1 June 2026, when SPY went from 600 to 660: +10%.
+    // From 2017, SPY went from 225 to 660: +193%, over years the gain does not cover.
+    fetchYahooHistory.mockResolvedValue([spy('2017-01-03', 225), spy('2026-06-01', 600), spy('2026-12-24', 660)]);
+    const apple = position('AAPL', 10, 150);
+    for (const leftOut of [
+      position('VOD.L', 1000, 0.7, '2017-01-03'), // in pounds
+      position('NVDA', 5, 100, '2017-01-03'), // in dollars, but without a live price
+    ]) {
+      const { summary } = await list([apple, leftOut]);
+      expect(summary.totalPnlPct).toBeCloseTo(33.3333, 3);
+      expect(summary.spyReturnPct).toBeCloseTo(10, 9);
+    }
+  });
+
+  it('is empty when no holding is in US dollars', async () => {
+    expect((await list([position('VOD.L', 1000, 0.7)])).summary.spyReturnPct).toBeNull();
+    expect(fetchYahooHistory).not.toHaveBeenCalled();
+  });
+
   it.each(['2026-12-26', '2027-01-05'])('is empty when no session has followed %s', async (openedAt) => {
     expect((await list([position('AAPL', 1, 150, openedAt)])).summary.spyReturnPct).toBeNull();
   });
