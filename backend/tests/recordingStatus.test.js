@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 
-vi.mock('../utils/accountability.js', () => ({
-  fetchSnapshots: vi.fn(), gradeSnapshots: vi.fn(),
-  isForecastRecordingConfigured: vi.fn(), logForecastSnapshot: vi.fn(),
+vi.mock('../utils/accountability.js', async (importOriginal) => ({
+  ...await importOriginal(), isForecastRecordingConfigured: vi.fn(), logForecastSnapshot: vi.fn(),
 }));
 vi.mock('../utils/computeSignals.js', () => ({ computeSignals: vi.fn() }));
 vi.mock('../utils/metadata.js', () => ({
@@ -16,6 +15,7 @@ vi.mock('../utils/rateLimits.js', () => {
   return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass };
 });
 
+const { normalizeEnsembleWeights } = await import('../utils/backtesting.js');
 const { computeSignals } = await import('../utils/computeSignals.js');
 const { isForecastRecordingConfigured, logForecastSnapshot } = await import('../utils/accountability.js');
 const { supabaseAdmin } = await import('../utils/supabaseClient.js');
@@ -24,8 +24,10 @@ const app = express();
 app.use('/api/analytics', analyticsRouter);
 const payload = () => ({
   symbol: 'AAPL', latestClose: 100, dataSource: 'yahoo', forecastModel: 'drift',
-  forecast: [{ value: 101, lower: 98, upper: 104 }],
-  research: { quality: { status: 'ok' } }, conviction: { score: 0, label: 'Neutral' },
+  forecast: [...Array(59).fill({ value: 1 }), { value: 101, lower: 98, upper: 104 }],
+  modelBasis: { priceDate: '2026-12-24', lastClose: 100, source: 'yahoo', quality: 'ok' },
+  conviction: { score: 0.2, label: 'Buy', normalizedWeights: normalizeEnsembleWeights() },
+  directional: { probUp: 0.6 },
 });
 
 beforeEach(() => {
@@ -51,6 +53,23 @@ describe('insights recording visibility', () => {
       rating: { status: 'not_recorded_by_this_request', mode: 'daily_summary_first_observation' },
     });
     expect(logForecastSnapshot).toHaveBeenCalledOnce();
+  });
+  it.each(['1d&interval=5m', '5y&interval=1wk', '1y&interval=1d'])('saves the same forecast whatever the chart shows: range=%s', async (range) => {
+    // The chart's own bars may be of another size, thin or from another source.
+    computeSignals.mockResolvedValue({ ...payload(), latestClose: 77, dataSource: 'twelvedata', research: { quality: { status: 'partial' } } });
+    const response = await signedIn(`?symbol=AAPL&range=${range}`);
+    expect(response.body.recording.forecast.status).toBe('saved');
+    expect(logForecastSnapshot.mock.calls).toEqual([[{
+      symbol: 'AAPL', priceDate: '2026-12-24', lastClose: 100, forecastModel: 'drift', base: 101, lower: 98, upper: 104,
+      convictionScore: 0.2, convictionLabel: 'Buy', probUp: 0.6,
+    }]]);
+  });
+  it('keeps a score made with someone\'s own weights out of the shared record', async () => {
+    computeSignals.mockResolvedValue({ ...payload(), conviction: { score: 1, label: 'Strong Buy', normalizedWeights: normalizeEnsembleWeights({ sma: 1, rsi: 0 }) } });
+    expect((await signedIn('?symbol=AAPL')).body.recording.forecast.status).toBe('saved');
+    const [saved] = logForecastSnapshot.mock.calls[0];
+    expect(saved).toMatchObject({ base: 101, probUp: 0.6 });
+    expect([saved.convictionScore, saved.convictionLabel]).toEqual([undefined, undefined]);
   });
   it.each([['no token', null], ['an invalid token', 'Bearer made-up']])('records nothing for a visitor with %s', async (_label, header) => {
     const pending = request(app).get('/api/analytics/insights?symbol=AAPL');
@@ -89,14 +108,13 @@ describe('insights recording visibility', () => {
     expect(logForecastSnapshot).not.toHaveBeenCalled();
   });
   it.each([
-    ['?symbol=AAPL&range=1mo&interval=1h', {}],
-    ['?symbol=AAPL', { dataSource: 'twelvedata' }],
-    ['?symbol=AAPL', { research: { quality: { status: 'partial' } } }],
-    ['?symbol=AAPL', { forecast: [] }],
-    ['?symbol=AAPL', { latestClose: null }],
-  ])('reports ineligible observations without claiming a saved snapshot: %s %j', async (query, changes) => {
+    ['prices from the backup source', { modelBasis: { ...payload().modelBasis, source: 'twelvedata' } }],
+    ['a year with gaps', { modelBasis: { ...payload().modelBasis, quality: 'partial' } }],
+    ['too little history for a forecast', { forecast: [] }],
+    ['a forecast of another length', { forecast: payload().forecast.slice(-20) }],
+  ])('does not save %s, and says so', async (_label, changes) => {
     computeSignals.mockResolvedValue({ ...payload(), ...changes });
-    const response = await signedIn(query);
+    const response = await signedIn('?symbol=AAPL');
     expect(response.body.recording.forecast.status).toBe('not_eligible');
     expect(logForecastSnapshot).not.toHaveBeenCalled();
   });

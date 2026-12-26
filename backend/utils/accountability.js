@@ -16,19 +16,19 @@ export function isForecastRecordingConfigured() {
   return Boolean(supabaseAdmin);
 }
 
+/** Saves the last point of a forecast under the exchange day of the last price it was made from. */
 export async function logForecastSnapshot({
-  symbol, lastClose, forecastModel, horizon, base, lower, upper, convictionScore, convictionLabel, probUp,
+  symbol, priceDate, lastClose, forecastModel, base, lower, upper, convictionScore, convictionLabel, probUp,
 }) {
   if (!supabaseAdmin) return false;
   try {
-    const snapshotDate = new Date().toISOString().slice(0, 10);
-    // One row per (symbol × date × model) — allows comparing multiple models on the same day.
+    // One row per symbol, price date and model. A later one replaces it, keeping a score that is not sent again.
     const { error } = await supabaseAdmin.from('forecast_log').upsert({
       symbol,
-      snapshot_date: snapshotDate,
+      snapshot_date: priceDate,
       last_close: lastClose,
       forecast_model: forecastModel,
-      horizon,
+      horizon: RECORDED_HORIZON,
       base,
       lower,
       upper,

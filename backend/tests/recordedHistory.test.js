@@ -56,7 +56,7 @@ describe('read-only recorded history', () => {
       { table: 'forecast_log', fields: 'snapshot_date,created_at,forecast_model,horizon,conviction_label,conviction_score,last_close', filter: ['symbol', 'AAPL'], order: ['snapshot_date', { ascending: false }], limit: 60 },
     ]);
     expect(result.notes.join(' ')).toMatch(/shared symbol records, not account-specific/);
-    expect(result.notes.join(' ')).toMatch(/different settings/);
+    expect(result.notes.join(' ')).toMatch(/replaced by a later one for the same symbol, price date and model/);
     expect(result.notes.join(' ')).toMatch(/completed daily bar/);
   });
 

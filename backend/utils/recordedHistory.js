@@ -121,8 +121,8 @@ export function createRecordedHistoryReader({ client = supabaseAdmin, timeoutMs 
       'These are shared symbol records, not account-specific history. Each source returns at most 60 rows.',
       'Daily ratings cover only symbols included in the daily summary. Missing dates do not imply a neutral rating.',
       'Daily-rating scores were stored to three decimal places; their displayed precision can obscure the threshold distinction behind a recorded label.',
-      'Forecast records can be replaced by later requests for the same symbol, UTC date and model, including requests with different settings. Their creation time is not proof of the latest replacement time.',
-      'Recorded dates use the legacy UTC recording day; they do not verify the market session or a completed daily bar. Original inputs, settings and calculation versions were not retained.',
+      'A forecast record is replaced by a later one for the same symbol, price date and model. Its creation time is not proof of the latest replacement time.',
+      'Forecast records are dated by the exchange day of their last price, and older ones by the UTC day they were saved. Daily ratings are dated by the UTC day. Neither proves a completed daily bar. Original inputs, settings and calculation versions were not retained.',
     ];
     if ([decisionLog, forecastLog].some((source) => source.status === 'not_configured')) {
       notes.push('Persistent storage is not configured on this server. No stored history was read.');

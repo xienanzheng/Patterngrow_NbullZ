@@ -1,8 +1,10 @@
 import express from 'express';
-import { fetchSnapshots, gradeSnapshots, isForecastRecordingConfigured, logForecastSnapshot } from '../utils/accountability.js';
+import {
+  fetchSnapshots, gradeSnapshots, isForecastRecordingConfigured, logForecastSnapshot, RECORDED_HORIZON,
+} from '../utils/accountability.js';
 import { buildAssistantContext } from '../utils/assistantContext.js';
 import { requireAdmin, requireAuth } from '../utils/authMiddleware.js';
-import { hasClose } from '../utils/backtesting.js';
+import { hasClose, normalizeEnsembleWeights } from '../utils/backtesting.js';
 import { directionalForecast } from '../utils/classifier.js';
 import { computeSignals } from '../utils/computeSignals.js';
 import { parseCsvRecords } from '../utils/csv.js';
@@ -33,6 +35,12 @@ function parseWeightsParam(raw) {
   } catch {
     return null;
   }
+}
+
+// The page always sends weights, usually the default ones as percentages.
+function usesDefaultWeights({ normalizedWeights }) {
+  return Object.entries(normalizeEnsembleWeights())
+    .every(([key, weight]) => Math.abs(normalizedWeights[key] - weight) < 1e-9);
 }
 
 // Separates a bad request, an unknown ticker and provider trouble. Provider text
@@ -255,23 +263,25 @@ router.get('/insights', async (req, res) => {
       },
       rating: { status: 'not_recorded_by_this_request', mode: 'daily_summary_first_observation' },
     };
-    // Accountability: record today's forecast so it can be graded later.
-    // Only a signed-in visitor writes to the shared record, and only daily observations with
-    // enough verified structure can produce a daily snapshot.
-    if (user && interval === '1d' && payload.research?.quality?.status === 'ok' && payload.dataSource === 'yahoo' && payload.forecast?.length && payload.latestClose != null) {
-      const lastPoint = payload.forecast.at(-1);
+    // Accountability: save the forecast so it can be graded when its date comes. Every visitor gets the same
+    // one, whatever the chart shows. Only a signed-in visitor writes to the shared record.
+    const { modelBasis: basis, conviction } = payload;
+    if (user && payload.forecast.length === RECORDED_HORIZON && basis.quality === 'ok' && basis.source === 'yahoo') {
+      const { value: base, lower, upper } = payload.forecast.at(-1);
+      // The shared record holds the score everyone sees, not one made with this visitor's own weights.
+      const score = usesDefaultWeights(conviction)
+        ? { convictionScore: conviction.score, convictionLabel: conviction.label } : {};
       // Awaited: on Vercel, un-awaited I/O can be frozen with the instance
       // before it completes, silently losing the snapshot.
       const saved = isForecastRecordingConfigured() && await logForecastSnapshot({
         symbol: payload.symbol,
-        lastClose: payload.latestClose,
+        priceDate: basis.priceDate,
+        lastClose: basis.lastClose,
         forecastModel: payload.forecastModel,
-        horizon: payload.forecast.length,
-        base: lastPoint.value,
-        lower: lastPoint.lower ?? null,
-        upper: lastPoint.upper ?? null,
-        convictionScore: payload.conviction?.score ?? null,
-        convictionLabel: payload.conviction?.label ?? null,
+        base,
+        lower,
+        upper,
+        ...score,
         probUp: payload.directional?.probUp ?? null,
       });
       recording.forecast.status = !isForecastRecordingConfigured() ? 'not_configured' : saved ? 'saved' : 'failed';

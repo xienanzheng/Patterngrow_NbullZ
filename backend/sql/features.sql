@@ -2,9 +2,11 @@
 -- The backend uses the service-role key (bypasses RLS), but RLS is enabled
 -- anyway so anon/authenticated Postgrest access stays locked down.
 
--- F3: replaceable forecast snapshot (one row per symbol/model/UTC recording day).
--- Later eligible requests overwrite this key. This is not a per-request audit
--- trail; created_at is the original insertion time, not the replacement time.
+-- F3: replaceable forecast snapshot (one row per symbol, model and price date).
+-- snapshot_date is the exchange day of the last price used; rows saved before
+-- December 2026 have the UTC day of the request instead. Later eligible requests
+-- overwrite this key. This is not a per-request audit trail; created_at is the
+-- original insertion time, not the replacement time.
 create table if not exists public.forecast_log (
   id uuid default gen_random_uuid() primary key,
   symbol text not null,

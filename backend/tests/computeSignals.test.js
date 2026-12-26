@@ -181,7 +181,10 @@ describe('one basis for every model', () => {
   it('gives the same score, forecast and direction on every chart range', async () => {
     const year = await computeSignals('AAPL', { range: '1y', interval: '1d' });
     expect(MODEL_BASIS).toEqual({ range: '1y', interval: '1d' });
-    expect(year.modelBasis).toEqual({ range: '1y', interval: '1d', bars: 250, asOf: '2026-01-30T14:30:00.000Z' });
+    expect(year.modelBasis).toEqual({
+      range: '1y', interval: '1d', bars: 250, asOf: '2026-01-30T14:30:00.000Z',
+      priceDate: '2026-01-30', lastClose: daily.at(-1), source: 'yahoo', quality: 'ok',
+    });
     expect(year.forecast).toHaveLength(60);
     expect(year.directional.probUp).toBeTypeOf('number');
 
@@ -217,7 +220,7 @@ describe('one basis for every model', () => {
   it('keeps the direction estimate when the newest bar has no price yet', async () => {
     daily = [...wave(249, 100), null];
     const payload = await computeSignals('AAPL');
-    expect(payload.modelBasis.bars).toBe(249);
+    expect(payload.modelBasis).toMatchObject({ bars: 249, priceDate: '2026-01-29', lastClose: daily.at(-2), quality: 'partial' });
     expect(payload.directional.probUp).toBeTypeOf('number');
   });
 

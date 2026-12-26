@@ -269,6 +269,7 @@ export async function computeSignals(symbol, options = {}) {
   const [research, basis] = await Promise.all([chartLoad, basisLoad]);
   const history = research.series;
   const modelHistory = modelBars(basis);
+  const lastModelBar = modelHistory.at(-1);
 
   let quote = null;
   try {
@@ -368,7 +369,15 @@ export async function computeSignals(symbol, options = {}) {
       costsPaid,
       sizing: hasStrategy ? POSITION_SIZING : null,
     },
-    modelBasis: { ...MODEL_BASIS, bars: modelHistory.length, asOf: modelHistory.at(-1).date },
+    modelBasis: {
+      ...MODEL_BASIS,
+      bars: modelHistory.length,
+      asOf: lastModelBar.date,
+      priceDate: sessionDate(lastModelBar),
+      lastClose: lastModelBar.close,
+      source: lastModelBar.source,
+      quality: basis.quality.status,
+    },
     forecastModel,
     forecast: prediction,
     forecastCloud: forecastCloud ?? null,

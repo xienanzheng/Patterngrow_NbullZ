@@ -11,12 +11,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe('legacy forecast recorder status', () => {
-  it('bounds the write and preserves the documented same-day replacement policy', async () => {
+describe('forecast recorder', () => {
+  it('saves one row per symbol, model and price date, within five seconds', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout');
-    expect(await logForecastSnapshot({ symbol: 'AAPL', lastClose: 100, forecastModel: 'drift', horizon: 5, base: 101 })).toBe(true);
+    expect(await logForecastSnapshot({
+      symbol: 'AAPL', priceDate: '2026-12-24', lastClose: 100, forecastModel: 'drift', base: 101, lower: 90, upper: 113, probUp: 0.6,
+    })).toBe(true);
     expect(from).toHaveBeenCalledWith('forecast_log');
-    expect(upsert.mock.calls[0][1]).toEqual({ onConflict: 'symbol,snapshot_date,forecast_model' });
+    const [row, options] = upsert.mock.calls[0];
+    // The database keeps a score already saved for the day when none is sent.
+    expect(JSON.parse(JSON.stringify(row))).toEqual({
+      symbol: 'AAPL', snapshot_date: '2026-12-24', last_close: 100, forecast_model: 'drift', horizon: 60, base: 101, lower: 90, upper: 113, prob_up: 0.6,
+    });
+    expect(options).toEqual({ onConflict: 'symbol,snapshot_date,forecast_model' });
     expect(timeout).toHaveBeenCalledWith(5_000);
     expect(abortSignal.mock.calls[0][0]).toBeInstanceOf(AbortSignal);
   });
