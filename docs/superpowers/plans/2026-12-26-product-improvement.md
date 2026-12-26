@@ -300,17 +300,17 @@ The gain over the old method is beyond chance for the price and for the range. N
 
 **Files:** `predictions.js`, `computeSignals.js`, `evaluation.js`, `accountability.js`, `recordedHistory.js`, `assistantContext.js`, `backend/routes/{analytics,watchlist,alerts,preferences}.js`, `backend/mcp/` where they name a model, README files, tests. Create `docs/forecast-test.md`.
 
-- [ ] Model `steady` is the default and the only one offered, recorded and scanned. For h = 1..60, `value` is the last price and the 80% range is `value * exp(-/+ w(h))`, with
+- [x] Model `steady` is the default and the only one offered, recorded and scanned. For h = 1..60, `value` is the last price and the 80% range is `value * exp(-/+ w(h))`, with
       `w(h) = max(0.001, 0.87 * sqrt(h) * sum(g_j * x_j) / sum(g_j))`, `g_j = 1 / (j + h)^2`, j = 1 for the newest day, then a running maximum over h.
       `x_j = ln(max(high, previous close, close, low) / min(high, previous close, close, low)) - 0.5 * ln(close / previous close)`; with no usable high or low, `x_j = 1.75 * |ln(close / previous close)| - 0.5 * ln(close / previous close)`.
       The 68 and 95% ranges scale `w` by 0.994 / 1.282 and 1.960 / 1.282.
-- [ ] Rows without a close above 0 are dropped first. An unfinished session sets the last price but is not one of the days x_j. Fewer than 126 finished days gives no forecast, with the "not enough history" reason.
-- [ ] Tests compare with fixed numbers from the reference Python version to 1e-9, on a calm, a volatile, a gapped and a flat series, one with missing highs, and one after a 90% fall. Every range is finite, above 0, ordered and never narrows with h.
-- [ ] Saved settings and links that say drift, ar, montecarlo, simple, arima, holt or prophet read as `steady`. Old rows in the record keep their names and still display and grade.
-- [ ] Monte Carlo and its cloud are deleted. Drift and AR stay only as comparisons in `/evaluate`, labelled "One-year trend (old method)" and "Autoregression (old method)", next to `steady`.
-- [ ] A forecast whose value equals the last price makes no direction call: its direction result is `null` and is left out of the direction rate. Range hits and size of miss are graded as before.
-- [ ] No text, summary, scan row, alert or assistant context calls the middle of the range a target or gives a 60-day return of 0%. They give the range: "80% range in 60 trading days: $90 to $112".
-- [ ] `docs/forecast-test.md` states the rules, both stock lists, the results above, and the limits: the stocks are ones still listed today; the 60-day range held 74 to 85% of prices depending on the year; no price-only method sees a crash coming.
+- [x] Rows without a close above 0 are dropped first. An unfinished session sets the last price but is not one of the days x_j. Fewer than 126 finished days gives no forecast, with the "not enough history" reason.
+- [x] Tests compare with fixed numbers from the reference Python version to 1e-9, on a calm, a volatile, a gapped and a flat series, one with missing highs, and one after a 90% fall. Every range is finite, above 0, ordered and never narrows with h.
+- [x] Saved settings and links that say drift, ar, montecarlo, simple, arima, holt or prophet read as `steady`. Old rows in the record keep their names and still display and grade.
+- [x] Monte Carlo and its cloud are deleted. Drift and AR stay only as comparisons in `/evaluate`, labelled "One-year trend (old method)" and "Autoregression (old method)", next to `steady`.
+- [x] A forecast whose value equals the last price makes no direction call: its direction result is `null` and is left out of the direction rate. Range hits and size of miss are graded as before.
+- [x] No text, summary, scan row, alert or assistant context calls the middle of the range a target or gives a 60-day return of 0%. They give the range: "80% range in 60 trading days: $90 to $112".
+- [x] `docs/forecast-test.md` states the rules, both stock lists, the results above, and the limits: the stocks are ones still listed today; the 60-day range held 75 to 83% of prices depending on the year; no price-only method sees a crash coming.
 
 ### A2: Page
 
@@ -320,3 +320,8 @@ The gain over the old method is beyond chance for the price and for the range. N
 - [ ] ForecastCard leads with the range: "In 60 trading days: $90 to $112", "8 times in 10, based on how much this stock has been moving", then the measured record. One line says: "This is a range, not a direction. In our test of 112 stocks, no method beat assuming the price stays put."
 - [ ] The scan shows the range as minus and plus percentages instead of a 60-day return.
 - [ ] The second-opinion text reads: "TimesFM, an AI model from Google. In testing it missed by slightly more than the main forecast (12.8% against 12.1% at 60 days)."
+- [ ] Fields to use: `forecastInputs {validCloseCount, requiredCloseCount}` for "not enough history" (a stock can have a score and no forecast); scan rows' `forecastRange {days, lower, upper, lowerPercent, upperPercent}`; `label` on each `/evaluate` row; `directionHit`, `directionHitRate`, `upShare` and `directionalAccuracy` are `null` for `steady` and read as "no direction call", never as 0% or a miss.
+- [ ] Nothing on the page shows `forecast[].value` or `priceTargets.base` as a forecast, a target or a 0.00% change. `forecastCloud`, `forecastVol` and the code that drew them are removed.
+- [ ] Evaluate Models shows `steady` and "price stays put" as one row, because they are the same number.
+- [ ] If a figure for the range is quoted, it is 79% of prices inside after 60 trading days, 75 to 83% depending on the year.
+- [ ] The folded record header, the assistant's suggested questions and the help text no longer mention Drift, AR, Monte Carlo or a price target. Old rows in the record still show the retired model's readable name.
