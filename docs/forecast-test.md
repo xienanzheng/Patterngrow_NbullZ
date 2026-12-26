@@ -33,7 +33,7 @@ developed, but before the second group was scored.
 | Last price kept, a more complex new range | 4.19% / 8.50% / 14.90% | 79 / 79 / 79% | 19.9 / 38.3 / 67.1 |
 | **Last price kept, new range (used now)** | 4.19% / 8.50% / 14.90% | 79 / 79 / 79% | 20.2 / 38.6 / 66.8 |
 
-- Against the old method, the miss is smaller by 5% (3.6 to 6.5%) and the range score better by 4.7% (2.4 to 7.1%), on
+- Against the old method, the miss is smaller by 4.7% (3.3 to 6.0%) and the range score better by 4.7% (2.4 to 7.1%), on
   average over the three distances. Both are more than chance.
 - Nothing beat assuming that the price stays put. That is why the forecast names no direction.
 - Most of the gain comes from dropping the trend. Against a range from one year of volatility around the same last price, the
