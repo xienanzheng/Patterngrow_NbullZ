@@ -54,6 +54,22 @@ describe('second opinion', () => {
     expect(await getSecondOpinion('BRK-B', SIXTH_SESSION)).toMatchObject({ status: 'stale', asOf: AS_OF, points: POINTS });
   });
 
+  it.each([
+    // Five sessions after Friday the 11th end on Friday the 18th, and the sixth is Monday the 21st.
+    ['a weekend', '2026-12-11', ['2026-12-18', '2026-12-19', '2026-12-20'], '2026-12-21'],
+    // The 18th, 21st, 22nd, 23rd and 24th are five. Christmas Day is a Friday, so the sixth is Monday the 28th.
+    ['a holiday and a weekend', '2026-12-17', ['2026-12-24', '2026-12-25', '2026-12-27'], '2026-12-28'],
+  ])('does not grow older over %s', async (_label, asOf, still, tooLate) => {
+    tables.model_forecasts = [forecast(asOf)];
+    tables.news_sentiment = [news(asOf)];
+    const statuses = async (day) => {
+      const noon = new Date(`${day}T17:00:00Z`);
+      return [(await getSecondOpinion('BRK-B', noon)).status, (await getNewsSentiment('BRK-B', noon)).status];
+    };
+    for (const day of still) expect(await statuses(day)).toEqual(['ok', 'ok']);
+    expect(await statuses(tooLate)).toEqual(['stale', 'stale']);
+  });
+
   it('is missing for a symbol the job has not done', async () => {
     expect(await getSecondOpinion('BRK-B', FIFTH_SESSION)).toEqual({
       symbol: 'BRK-B', status: 'missing', model: 'timesfm-2.5', asOf: null, lastClose: null, points: [],
