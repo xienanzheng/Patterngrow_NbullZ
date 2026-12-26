@@ -243,9 +243,17 @@ describe('scheduled runs', () => {
       expect(response.body).toEqual({ sent: false, symbols: 1, reason: 'Telegram is not set up or did not accept the message.' });
     });
 
+    it('gives the range of the forecast around the last price', async () => {
+      await run('daily-summary');
+      const [, lower, upper] = /\n {4}80% range in 60 trading days: \$(\d+\.\d\d) to \$(\d+\.\d\d)/.exec(telegram.messages[0]);
+      expect(Number(lower)).toBeLessThan(349);
+      expect(Number(upper)).toBeGreaterThan(349);
+    });
+
     it('never calls a new listing neutral', async () => {
       closes = closes.slice(0, 20);
       await run('daily-summary');
+      expect(telegram.messages[0]).toContain('Forecast: not enough history');
       expect(telegram.messages[0]).toContain('Signal score: not enough history');
       expect(telegram.messages[0]).not.toContain('Neutral');
       expect(writes.filter((write) => write.table === 'decision_log')).toEqual([]);

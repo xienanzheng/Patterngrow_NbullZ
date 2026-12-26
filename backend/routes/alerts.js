@@ -3,8 +3,9 @@ import express from 'express';
 import { buildAlertContext, evaluateAlertRule, RULE_TYPES } from '../utils/alertRules.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
-import { loadModelHistory } from '../utils/computeSignals.js';
+import { loadModelHistory, rangeText } from '../utils/computeSignals.js';
 import { normalizeSymbol } from '../utils/marketData.js';
+import { predictFuturePrices } from '../utils/predictions.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -289,6 +290,7 @@ const runDailySummary = async (req, res) => {
             close: latest?.close ?? null,
             changePercent,
             conviction: context.conviction,
+            range: rangeText(predictFuturePrices(history), latest?.currency),
             lastSignal,
           };
         } catch {
@@ -313,7 +315,7 @@ const runDailySummary = async (req, res) => {
       const rating = insufficientData ? 'not enough history' : `<b>${label}</b> (${score >= 0 ? '+' : ''}${score})`;
       const dot = convictionEmoji(insufficientData ? null : label);
       const lastSig = r.lastSignal ? `\n    ↳ Last signal: ${r.lastSignal}` : '';
-      return `${dot} <b>${r.symbol}</b>  ${price}  ${chg}\n    Signal score: ${rating}${lastSig}`;
+      return `${dot} <b>${r.symbol}</b>  ${price}  ${chg}\n    Signal score: ${rating}\n    ${r.range}${lastSig}`;
     });
 
     const text = `<b>📊 Daily Watchlist — ${date}</b>\n\n${lines.join('\n\n')}`;
