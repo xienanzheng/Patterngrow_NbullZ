@@ -3,14 +3,15 @@
 
 import { hasClose, sessionDate } from './backtesting.js';
 import { supabaseAdmin } from './supabaseClient.js';
-import { addTradingDays, isFinishedSession } from './tradingDays.js';
+import { addTradingDays, isFinishedSession, tradingCalendar } from './tradingDays.js';
 
 // One length only, so that a model's hit rates are about one thing. jobs/daily/run.py saves the same.
 export const RECORDED_HORIZON = 60;
 const DAILY_JOB_MODEL = 'timesfm-2.5';
-// Every model a forecast was ever saved for. Holt is retired.
-export const RECORDED_MODELS = ['drift', 'ar', 'montecarlo', DAILY_JOB_MODEL, 'holt'];
-const ROWS_PER_MODEL = 120;
+// Every name a forecast was ever saved under. The last four are retired.
+export const RECORDED_MODELS = ['drift', 'ar', 'montecarlo', DAILY_JOB_MODEL, 'holt', 'simple', 'arima', 'prophet'];
+// 120 price dates old enough to grade, after up to 24 that are not (see fetchSnapshots).
+const ROWS_PER_MODEL = 144;
 
 export function isForecastRecordingConfigured() {
   return Boolean(supabaseAdmin);
@@ -64,6 +65,7 @@ function summarise(rows) {
  */
 export function gradeSnapshots(snapshots, history, now = new Date()) {
   const latest = history.at(-1);
+  const calendar = tradingCalendar(history);
   const sessions = history.map(sessionDate);
   const closes = new Map(history.filter((bar) => hasClose(bar) && isFinishedSession(bar, now))
     .map((bar) => [sessionDate(bar), Number(bar.close)]));
@@ -83,7 +85,7 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
     // The same calendar that dated the forecast. The daily job uses the US one for every stock.
     const targetDate = model === DAILY_JOB_MODEL
       ? addTradingDays(priceDate, snap.horizon)
-      : addTradingDays(priceDate, snap.horizon, latest.exchangeTimezone);
+      : addTradingDays(priceDate, snap.horizon, calendar);
     const actualDate = closedDays.find((day) => day >= targetDate);
     if (!actualDate) return;
 
@@ -118,10 +120,10 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
   return { rows, models };
 }
 
-/** Saved forecasts old enough to have reached their date, newest first and as many of every model. */
+/** Saved forecasts that can have reached their date, newest first and as many of every model. */
 export async function fetchSnapshots(symbol, now = new Date()) {
-  // Sixty sessions are at least twelve weeks.
-  const newest = new Date(now.getTime() - (RECORDED_HORIZON / 5) * 7 * 86_400_000).toISOString().slice(0, 10);
+  // Sixty sessions are 60 days for crypto and at least 84 for a stock, whose newest 24 days grading leaves out.
+  const newest = new Date(now.getTime() - RECORDED_HORIZON * 86_400_000).toISOString().slice(0, 10);
   const byModel = await Promise.all(RECORDED_MODELS.map(async (model) => {
     const { data, error } = await supabaseAdmin
       .from('forecast_log')

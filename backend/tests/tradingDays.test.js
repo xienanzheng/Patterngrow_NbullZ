@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTradingDays, isFinishedSession, usMarketHolidays } from '../utils/tradingDays.js';
+import { addTradingDays, isFinishedSession, tradingCalendar, usMarketHolidays } from '../utils/tradingDays.js';
 
 describe('US trading calendar', () => {
   it.each([
@@ -26,6 +26,32 @@ describe('US trading calendar', () => {
 
   it.each(['Europe/London', 'UTC', null])('counts plain weekdays where the holidays are not known (%s)', (zone) => {
     expect(addTradingDays('2026-12-24', 2, zone)).toBe('2026-12-28');
+  });
+});
+
+describe('tradingCalendar', () => {
+  // 70 days up to Thursday 24 December 2026, so ten of each weekday. 0 is Sunday.
+  const tenWeeks = (open, exchangeTimezone) => Array.from({ length: 70 }, (_, i) => new Date(Date.UTC(2026, 9, 16 + i)))
+    .filter((date) => open.includes(date.getUTCDay()))
+    .map((date) => ({ date: date.toISOString(), datePrecision: 'date', exchangeTimezone }));
+  const next = (bars) => [1, 2, 3].map((count) => addTradingDays('2026-12-24', count, tradingCalendar(bars)));
+
+  it('counts every day for crypto, also when the source gives no time zone', () => {
+    for (const zone of ['UTC', null]) {
+      expect(next(tenWeeks([0, 1, 2, 3, 4, 5, 6], zone))).toEqual(['2026-12-25', '2026-12-26', '2026-12-27']);
+    }
+  });
+
+  it('follows the exchange for a stock', () => {
+    expect(next(tenWeeks([1, 2, 3, 4, 5], 'America/New_York'))).toEqual(['2026-12-28', '2026-12-29', '2026-12-30']);
+    expect(next(tenWeeks([1, 2, 3, 4, 5], undefined))).toEqual(['2026-12-25', '2026-12-28', '2026-12-29']);
+  });
+
+  it('does not take an exchange for crypto because it opens on Sundays, or on one Saturday', () => {
+    const riyadh = tenWeeks([0, 1, 2, 3, 4], 'Asia/Riyadh');
+    const mumbai = tenWeeks([1, 2, 3, 4, 5], 'Asia/Kolkata');
+    mumbai.splice(10, 0, { ...mumbai[0], date: '2026-10-31T00:00:00.000Z' });
+    for (const bars of [riyadh, mumbai]) expect(next(bars)).toEqual(['2026-12-25', '2026-12-28', '2026-12-29']);
   });
 });
 

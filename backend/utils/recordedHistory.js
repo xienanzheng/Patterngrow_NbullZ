@@ -1,3 +1,4 @@
+import { RECORDED_MODELS } from './accountability.js';
 import { normalizeSymbol } from './marketData.js';
 import { supabaseAdmin } from './supabaseClient.js';
 
@@ -5,8 +6,6 @@ export const RECORDED_HISTORY_LIMIT = 60;
 const READ_TIMEOUT_MS = 5000;
 const VOTE_KEYS = ['sma', 'rsi', 'macd', 'bollinger', 'stochastic', 'adx'];
 const LABELS = new Set(['Strong Buy', 'Medium Buy', 'Buy', 'Neutral', 'Sell', 'Medium Sell', 'Strong Sell']);
-// Every name ever recorded, including retired models.
-const MODELS = new Set(['simple', 'drift', 'ar', 'arima', 'holt', 'prophet', 'montecarlo', 'timesfm-2.5']);
 
 export function validateRecordedHistoryQuery(query = {}) {
   if (!query || typeof query !== 'object' || Array.isArray(query)
@@ -65,7 +64,7 @@ function forecastRow(row) {
   return {
     snapshotDate,
     createdAt: validTimestamp(row.created_at),
-    model: MODELS.has(row.forecast_model) ? row.forecast_model : null,
+    model: RECORDED_MODELS.includes(row.forecast_model) ? row.forecast_model : null,
     horizon: Number.isInteger(horizon) && horizon > 0 && horizon <= 365 ? horizon : null,
     label: LABELS.has(row.conviction_label) ? row.conviction_label : null,
     score: finiteNumber(row.conviction_score),

@@ -2,7 +2,7 @@
 // bands are volatility-derived, not fixed percentages.
 
 import { hasClose, sessionDate } from './backtesting.js';
-import { addTradingDays } from './tradingDays.js';
+import { addTradingDays, tradingCalendar } from './tradingDays.js';
 
 // Names still found in saved settings and old links. Holt is retired.
 const LEGACY_MODEL_MAP = { simple: 'drift', arima: 'ar', holt: 'drift', prophet: 'drift' };
@@ -125,10 +125,9 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
   const horizon = Math.max(1, Math.min(365, Number(days) || 60));
 
   // Dates run from the exchange day of the last bar with a price. An unknown exchange counts weekdays.
-  const lastBar = bars.at(-1);
-  const dates = Array.from({ length: horizon }, (_, i) => (
-    addTradingDays(sessionDate(lastBar), i + 1, lastBar.exchangeTimezone ?? null)
-  ));
+  const lastDay = sessionDate(bars.at(-1));
+  const calendar = tradingCalendar(bars);
+  const dates = Array.from({ length: horizon }, (_, i) => addTradingDays(lastDay, i + 1, calendar));
 
   const last = closes.at(-1);
   const returns = logReturns(closes);

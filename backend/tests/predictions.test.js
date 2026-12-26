@@ -39,8 +39,10 @@ describe('fitAR', () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('predictFuturePrices', () => {
+  // The days of a stock, weekdays only, from Monday 6 January 2025.
+  const weekday = (i) => new Date(Date.UTC(2025, 0, 6 + 7 * Math.floor(i / 5) + (i % 5))).toISOString();
   const points = Array.from({ length: 120 }, (_, i) => ({
-    date: new Date(Date.UTC(2025, 0, 1 + i)).toISOString(),
+    date: weekday(i),
     close: 100 * Math.exp(0.001 * i),
   }));
 
@@ -54,8 +56,8 @@ describe('predictFuturePrices', () => {
   });
 
   it('uses trading weekdays for every forecast horizon', () => {
-    const fridayPoints = points.map((point) => ({ ...point }));
-    fridayPoints.at(-1).date = '2025-05-02T00:00:00.000Z';
+    const fridayPoints = points.slice(0, 85);
+    expect(fridayPoints.at(-1).date).toBe('2025-05-02T00:00:00.000Z');
     const out = predictFuturePrices(fridayPoints, 'sma', 'drift', 3);
 
     expect(out.map((point) => point.date)).toEqual([
@@ -68,7 +70,7 @@ describe('predictFuturePrices', () => {
 
   // Bars whose log returns alternate between +size and -size, ending on 100.
   const swinging = (returns, size) => Array.from({ length: returns + 1 }, (_, i) => ({
-    date: new Date(Date.UTC(2025, 0, 1 + i)).toISOString(), close: 100 * Math.exp(i % 2 ? size : 0),
+    date: weekday(i), close: 100 * Math.exp(i % 2 ? size : 0),
   }));
 
   it.each(FORECAST_MODEL_IDS)('%s widens every range with the distance and with a short history', (model) => {
@@ -121,6 +123,16 @@ describe('predictFuturePrices', () => {
     for (const model of ['drift', 'montecarlo']) {
       expect(predictFuturePrices(history, 'sma', model, 2).map((point) => point.date)).toEqual(expected);
     }
+  });
+
+  it.each(['drift', 'ar', 'montecarlo'])('gives Bitcoin, which has a price every day, one %s step a day', (model) => {
+    const bitcoin = Array.from({ length: 366 }, (_, i) => ({
+      date: new Date(Date.UTC(2025, 11, 26 + i)).toISOString(), datePrecision: 'timestamp', exchangeTimezone: 'UTC', close: 90_000 + i,
+    }));
+    expect(bitcoin.at(-1).date).toBe('2026-12-26T00:00:00.000Z');
+    const dates = predictFuturePrices(bitcoin, 'sma', model, 60).map((point) => point.date);
+    // 5 days are left in December and 31 in January, which makes 36; day 60 is 24 February.
+    expect([dates[0], dates[5], dates[59]]).toEqual(['2026-12-27', '2027-01-01', '2027-02-24']);
   });
 
   it('uses true central 68%, 80%, and 95% Monte Carlo quantile bands', () => {

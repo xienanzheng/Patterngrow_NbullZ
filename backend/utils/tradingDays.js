@@ -57,11 +57,24 @@ export function usMarketHolidays(year) {
   return holidays.get(year);
 }
 
+const EVERY_DAY = 'every day';
+
 /**
- * The date `days` sessions after a date. US market holidays are left out; other exchanges' holidays
- * are not known here, so for them this counts weekdays and can be a few sessions early.
+ * The calendar that daily bars follow, for addTradingDays: every day for crypto, else the exchange's time zone.
+ * Crypto is told by its bars: one in seven is a Saturday. Sundays do not tell, because Riyadh trades on them, and
+ * neither does a single Saturday, because Mumbai opens on one now and then.
  */
-export function addTradingDays(dateInput, days, exchangeTimezone = NEW_YORK) {
+export function tradingCalendar(bars) {
+  const saturdays = bars.filter((bar) => new Date(sessionDate(bar)).getUTCDay() === 6).length;
+  return saturdays > bars.length / 20 ? EVERY_DAY : bars.at(-1).exchangeTimezone ?? null;
+}
+
+/**
+ * The date `days` sessions after a date, by a calendar from tradingCalendar or else the US one, which leaves
+ * out holidays. Other exchanges' holidays are not known here, so for them this counts weekdays and can be a
+ * few sessions early.
+ */
+export function addTradingDays(dateInput, days, calendar = NEW_YORK) {
   const steps = Number(days);
   if (!Number.isInteger(steps) || steps < 0) {
     throw new TypeError('Trading-day steps must be a non-negative integer.');
@@ -71,9 +84,8 @@ export function addTradingDays(dateInput, days, exchangeTimezone = NEW_YORK) {
   let remaining = steps;
   while (remaining > 0) {
     date.setUTCDate(date.getUTCDate() + 1);
-    const weekday = date.getUTCDay();
-    const closed = weekday === 0 || weekday === 6
-      || (exchangeTimezone === NEW_YORK && usMarketHolidays(date.getUTCFullYear()).has(formatUtcDate(date)));
+    const closed = calendar !== EVERY_DAY && ([0, 6].includes(date.getUTCDay())
+      || (calendar === NEW_YORK && usMarketHolidays(date.getUTCFullYear()).has(formatUtcDate(date))));
     if (!closed) remaining -= 1;
   }
   return formatUtcDate(date);

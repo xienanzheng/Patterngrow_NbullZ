@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchSnapshots, gradeSnapshots, RECORDED_MODELS } from '../utils/accountability.js';
+import { fetchSnapshots, gradeSnapshots } from '../utils/accountability.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { addTradingDays } from '../utils/tradingDays.js';
 
@@ -16,11 +16,11 @@ describe('addTradingDays', () => {
 });
 
 /** Every weekday session from one day to another at a close of 100, except where `closes` says otherwise. */
-function daily(from, to, closes = {}, { splits = [], exchangeTimezone = 'America/New_York', opensUtc = 14.5 } = {}) {
+function daily(from, to, closes = {}, { splits = [], exchangeTimezone = 'America/New_York', opensUtc = 14.5, weekends = false } = {}) {
   const bars = [];
   for (let time = Date.parse(from); time <= Date.parse(to); time += 86_400_000) {
     const day = new Date(time).toISOString().slice(0, 10);
-    if ([0, 6].includes(new Date(time).getUTCDay())) continue;
+    if (!weekends && [0, 6].includes(new Date(time).getUTCDay())) continue;
     const date = new Date(time + opensUtc * 3_600_000).toISOString();
     bars.push({ date, close: day in closes ? closes[day] : 100, exchangeTimezone, datePrecision: 'timestamp' });
   }
@@ -138,6 +138,16 @@ describe('gradeSnapshots', () => {
     expect(rows.map((row) => [row.model, row.targetDate])).toEqual([['drift', '2026-01-19'], ['timesfm-2.5', '2026-01-20']]);
   });
 
+  it('counts every day for crypto, except for the daily job, which uses the US calendar', () => {
+    // From Friday 2 January, five days on is Wednesday the 7th; five US sessions on is Friday the 9th.
+    const history = daily('2026-01-01', '2026-01-31', { '2026-01-07': 108, '2026-01-09': 96 },
+      { exchangeTimezone: 'UTC', opensUtc: 0, weekends: true });
+    const { rows } = gradeSnapshots([saved('2026-01-02'), saved('2026-01-02', { forecast_model: 'timesfm-2.5' })], history, LATER);
+    expect(rows.map((row) => [row.model, row.targetDate, row.actualDate, row.actual])).toEqual([
+      ['drift', '2026-01-07', '2026-01-07', 108], ['timesfm-2.5', '2026-01-09', '2026-01-09', 96],
+    ]);
+  });
+
   it('reads prices by the exchange\'s own day', () => {
     // A Sydney session starts at 23:00 UTC of the day before, so the bar of Monday the 12th says the 11th.
     const history = daily('2026-01-02', '2026-01-30', { '2026-01-12': 108 }, { exchangeTimezone: 'Australia/Sydney', opensUtc: -1 });
@@ -164,20 +174,25 @@ describe('fetchSnapshots', () => {
       };
       return query;
     });
-    // Four models saved on every weekday from September 2025 on.
-    const days = daily('2025-09-01', '2026-12-24').map((bar) => bar.date.slice(0, 10));
+    // Four models saved on every day from September 2025 on, as older versions did and crypto still does.
+    const days = daily('2025-09-01', '2026-12-24', {}, { weekends: true }).map((bar) => bar.date.slice(0, 10));
     table = ['drift', 'ar', 'montecarlo', 'timesfm-2.5']
       .flatMap((forecast_model) => days.map((day) => saved(day, { symbol: 'AAPL', forecast_model, horizon: 60 })));
   });
 
-  it('takes the forecasts old enough to grade, and as many of every model', async () => {
+  it('takes the newest forecasts that can be due, and as many of every model', async () => {
     const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
     const byModel = Map.groupBy(rows, (row) => row.forecast_model);
     expect([...byModel].map(([model, list]) => [model, list.length])).toEqual([
-      ['drift', 120], ['ar', 120], ['montecarlo', 120], ['timesfm-2.5', 120],
+      ['drift', 144], ['ar', 144], ['montecarlo', 144], ['timesfm-2.5', 144],
     ]);
-    // Sixty sessions are at least twelve weeks: 24 December less 84 days is 1 October.
-    for (const list of byModel.values()) expect(list[0].snapshot_date).toBe('2026-10-01');
+    for (const list of byModel.values()) {
+      // Crypto is due after 60 days: 24 December less 30 is 24 November, less 30 more is 25 October.
+      expect(list[0].snapshot_date).toBe('2026-10-25');
+      // Sixty US sessions are at least twelve weeks: 24 December less 84 days is 1 October. The 24 days from
+      // 2 to 25 October must not crowd out the forecasts of a stock.
+      expect(list.filter((row) => row.snapshot_date <= '2026-10-01')).toHaveLength(120);
+    }
   });
 
   it('leaves out other stocks and forecasts of another length', async () => {
@@ -187,8 +202,11 @@ describe('fetchSnapshots', () => {
     expect(await fetchSnapshots('NONE')).toEqual([]);
   });
 
-  it('knows every model that saves forecasts, and the retired one', () => {
-    expect(RECORDED_MODELS).toEqual(['drift', 'ar', 'montecarlo', 'timesfm-2.5', 'holt']);
+  it('takes forecasts saved under a retired name too', async () => {
+    const retired = ['holt', 'simple', 'arima', 'prophet'];
+    table = retired.map((forecast_model) => saved('2026-09-01', { symbol: 'AAPL', forecast_model, horizon: 60 }));
+    const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
+    expect(rows.map((row) => row.forecast_model)).toEqual(retired);
   });
 
   it('fails when one model cannot be read, instead of reporting it as having no record', async () => {
