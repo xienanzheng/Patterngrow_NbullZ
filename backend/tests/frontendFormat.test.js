@@ -3,6 +3,7 @@ import {
   formatChange,
   formatCompact,
   formatDay,
+  formatGain,
   formatLargeMoney,
   formatNumber,
   formatPrice,
@@ -79,6 +80,14 @@ describe('numbers and changes', () => {
     expect(formatChange(1234.5)).toBe('+1,234.50%');
     expect(formatSigned(0.35)).toBe('+0.35');
     expect(formatSigned(-0.2)).toBe('−0.20');
+  });
+
+  it('write a gain in money with its sign and in cents', () => {
+    expect(formatGain(1234.5, 'USD')).toBe('+$1,234.50');
+    expect(formatGain(-0.4, 'USD')).toBe('−$0.40');
+    expect(formatGain(0.001, 'USD')).toBe('$0.00');
+    expect(formatGain(12, 'CAD')).toBe('+CAD 12.00');
+    expect(formatGain(null, 'USD')).toBe('--');
   });
 
   it('write shares of one as whole percentages', () => {

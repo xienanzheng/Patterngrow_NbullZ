@@ -25,6 +25,12 @@ export function formatPrice(value, currency = null) {
   return `${value < 0 ? MINUS : ''}${unit(currency)}${digits(Math.abs(value), priceDecimals(value))}`;
 }
 
+/** Money made or lost, with its sign. */
+export function formatGain(value, currency = null) {
+  if (!isNumber(value)) return NO_VALUE;
+  return `${signOf(value, 2, '+')}${unit(currency)}${digits(Math.abs(value), 2)}`;
+}
+
 /** Market cap, revenue and the like: shortened from a million up. Not for prices. */
 export function formatLargeMoney(value, currency = null) {
   if (!isNumber(value)) return NO_VALUE;

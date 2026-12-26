@@ -1,369 +1,307 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Card, Figure, RetryButton } from './Card';
+import RemoveButton from './RemoveButton';
 import { connectBroker, disconnectBroker, getBrokerPortfolio, placeBrokerOrder } from '../services/api';
-import { formatChange, formatPrice, NO_VALUE } from '../utils/format';
+import { formatChange, formatGain, formatMoment, formatPrice } from '../utils/format';
+import { orderAmount, orderWords, readOrder, sideWords, statusWords } from '../utils/trading';
+import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY } from '../utils/ui';
+
+const FILL_WAIT_MS = 2000; // a paper order is usually filled by then
+const LABEL = 'block text-xs text-zinc-400';
 
 // The broker sends amounts as text.
-const money = (v) => (v == null ? NO_VALUE : formatPrice(Number(v), 'USD'));
-const pnlColor = (v) =>
-  v == null ? 'text-zinc-400' : Number(v) >= 0 ? 'text-emerald-300' : 'text-red-300';
+const number = (value) => (value == null || value === '' ? null : Number(value));
+const money = (value) => formatPrice(number(value), 'USD');
+
+function ConnectForm({ accessToken, onConnected }) {
+  const [form, setForm] = useState({ keyId: '', secretKey: '', isPaper: true });
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (change) => setForm((prev) => ({ ...prev, ...change }));
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const keyId = form.keyId.trim();
+    const secretKey = form.secretKey.trim();
+    if (!keyId || !secretKey) {
+      setProblem('Enter both the key ID and the secret key.');
+      return;
+    }
+    setBusy(true);
+    setProblem('');
+    try {
+      await connectBroker({ keyId, secretKey, isPaper: form.isPaper }, accessToken);
+      onConnected();
+    } catch (err) {
+      setProblem(err.message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Connect a paper account" className="max-w-2xl">
+      <p className="text-sm text-zinc-300">A paper account at Alpaca trades with practice money. Create one at alpaca.markets, open Paper Trading there and generate a pair of keys.</p>
+      <form onSubmit={submit} className="mt-4 space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={LABEL}>
+            Key ID
+            <input type="text" autoComplete="off" spellCheck="false" value={form.keyId} onChange={(event) => set({ keyId: event.target.value })} className={`mt-1 ${FIELD}`} />
+          </label>
+          <label className={LABEL}>
+            Secret key
+            <input type="password" autoComplete="off" value={form.secretKey} onChange={(event) => set({ secretKey: event.target.value })} className={`mt-1 ${FIELD}`} />
+          </label>
+        </div>
+        <label className="flex min-h-10 items-center gap-2 text-sm text-zinc-200">
+          <input type="checkbox" checked={form.isPaper} onChange={(event) => set({ isPaper: event.target.checked })} className={`h-4 w-4 accent-amber-400 ${FOCUS}`} />
+          These keys are for a paper account
+        </label>
+        {form.isPaper ? null : <p className="text-sm text-amber-200">Keys of a live account can move real money. You can look at a live account here, but orders for it are turned off.</p>}
+        <button type="submit" aria-disabled={busy} className={PRIMARY}>{busy ? 'Connecting…' : 'Connect'}</button>
+      </form>
+      <p role="alert" className="mt-2 text-sm text-red-300">{problem}</p>
+    </Card>
+  );
+}
+
+/** Asks before an order is sent. `order` is what will be sent, word for word; null keeps it closed. */
+function ConfirmOrder({ order, onCancel, onConfirm }) {
+  const ref = useRef(null);
+  const id = useId();
+  useEffect(() => {
+    if (order) ref.current.showModal();
+    else ref.current.close();
+  }, [order]);
+  return (
+    <dialog ref={ref} aria-labelledby={id} onClose={onCancel} className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-zinc-700 bg-zinc-900 p-5 text-zinc-100 backdrop:bg-black/70">
+      {order ? (
+        <>
+          <h2 id={id} className="text-base font-semibold">Send this paper order?</h2>
+          <dl className="mt-3 grid grid-cols-3 gap-3">
+            <Figure label="Side" value={sideWords(order.side)} />
+            <Figure label="Quantity" value={orderAmount(order)} />
+            <Figure label="Symbol" value={order.symbol} />
+          </dl>
+          <p className="mt-3 text-sm text-zinc-300">It is a market order for today. The price is whatever the market gives when it is filled.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={onCancel} className={BUTTON}>Cancel</button>
+            <button type="button" onClick={onConfirm} className={PRIMARY}>{orderWords(order)}</button>
+          </div>
+        </>
+      ) : null}
+    </dialog>
+  );
+}
+
+function PaperTrade({ accessToken, defaultSymbol, onSent }) {
+  const [typed, setTyped] = useState(null); // null follows the stock on the chart
+  const [side, setSide] = useState('buy');
+  const [qty, setQty] = useState('1');
+  const [asked, setAsked] = useState(null); // the order waiting for a yes
+  const [sending, setSending] = useState(false);
+  const [message, setMessage] = useState('');
+  const symbol = typed ?? defaultSymbol ?? '';
+
+  const review = (event) => {
+    event.preventDefault();
+    if (sending) return;
+    const { order, problem } = readOrder({ symbol, side, qty });
+    setMessage(problem ?? '');
+    if (order) setAsked(order);
+  };
+
+  const send = async () => {
+    const order = asked;
+    setAsked(null);
+    setSending(true);
+    setMessage(`Sending: ${orderWords(order)}…`);
+    try {
+      const { order: answer } = await placeBrokerOrder(order, accessToken);
+      setMessage(`Sent: ${orderWords(order)}. Status at Alpaca: ${statusWords(answer?.status).toLowerCase()}.`);
+    } catch (err) {
+      // No status means that no answer came back, and the order may be on its way.
+      setMessage(err.status == null
+        ? `No answer came back, so it is not known whether "${orderWords(order)}" was placed. Check the recent orders before you send it again.`
+        : `Not placed: ${orderWords(order)}. ${err.message}`);
+    } finally {
+      setSending(false);
+      onSent();
+    }
+  };
+
+  return (
+    <Card title="Paper trade">
+      <form onSubmit={review} className="space-y-3">
+        <label className={LABEL}>
+          Ticker
+          <input type="text" autoComplete="off" spellCheck="false" value={symbol} onChange={(event) => setTyped(event.target.value.toUpperCase())} className={`mt-1 ${FIELD}`} />
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={LABEL}>
+            Side
+            <select value={side} onChange={(event) => setSide(event.target.value)} className={`mt-1 ${FIELD}`}>
+              <option value="buy">Buy</option>
+              <option value="sell">Sell</option>
+            </select>
+          </label>
+          <label className={LABEL}>
+            Quantity
+            <input type="number" inputMode="decimal" min="0" step="any" value={qty} onChange={(event) => setQty(event.target.value)} className={`mt-1 ${FIELD}`} />
+          </label>
+        </div>
+        <button type="submit" aria-disabled={sending} className={`w-full ${PRIMARY}`}>{sending ? 'Sending…' : 'Review order'}</button>
+      </form>
+      <p role="status" className="mt-3 text-sm text-zinc-200">{message}</p>
+      <p className="mt-1 text-xs text-zinc-400">Practice money only. You confirm each order before it is sent.</p>
+      <ConfirmOrder order={asked} onCancel={() => setAsked(null)} onConfirm={send} />
+    </Card>
+  );
+}
+
+const HEAD = 'py-2 pl-3 text-right font-medium';
+const CELL = 'py-2 pl-3 text-right';
+
+function Positions({ positions, problem }) {
+  if (!positions) return <p className="text-sm text-amber-200">{problem ?? 'The positions could not be loaded.'}</p>;
+  if (!positions.length) return <p className="text-sm text-zinc-300">No open positions.</p>;
+  return (
+    <table className="w-full text-sm">
+      <thead className="border-b border-zinc-800 text-xs text-zinc-400">
+        <tr>
+          <th scope="col" className="py-2 text-left font-medium">Symbol</th>
+          <th scope="col" className={HEAD}>Quantity</th>
+          <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Average cost</th>
+          <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Price</th>
+          <th scope="col" className={HEAD}>Value</th>
+          <th scope="col" className={HEAD}>Gain</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-zinc-800 text-zinc-100">
+        {positions.map((row) => (
+          <tr key={row.asset_id ?? row.symbol}>
+            <th scope="row" className="py-2 text-left font-semibold">{row.symbol}</th>
+            <td className={CELL}>{orderAmount(row)}</td>
+            <td className={`${CELL} hidden sm:table-cell`}>{money(row.avg_entry_price)}</td>
+            <td className={`${CELL} hidden sm:table-cell`}>{money(row.current_price)}</td>
+            <td className={CELL}>{money(row.market_value)}</td>
+            <td className={`${CELL} font-medium ${directionColor(number(row.unrealized_pl))}`}>
+              <span className="block">{formatGain(number(row.unrealized_pl), 'USD')}</span>
+              {row.unrealized_plpc != null ? <span className="block text-xs font-normal">{formatChange(number(row.unrealized_plpc) * 100)}</span> : null}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Orders({ orders, problem }) {
+  if (!orders) return <p className="text-sm text-amber-200">{problem ?? 'The orders could not be loaded.'}</p>;
+  if (!orders.length) return <p className="text-sm text-zinc-300">No orders yet.</p>;
+  return (
+    <ul className="divide-y divide-zinc-800 text-sm">
+      {orders.map((order) => (
+        <li key={order.id} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
+          <span className="font-medium text-zinc-100">{sideWords(order.side)} {orderAmount(order)} {order.symbol}</span>
+          <span className="text-zinc-300">{statusWords(order.status)}{order.filled_avg_price != null ? ` at ${money(order.filled_avg_price)}` : ''}</span>
+          <span className="w-full text-xs text-zinc-400">{formatMoment(order.submitted_at)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default function BrokerPanel({ accessToken, defaultSymbol }) {
-  const [connected, setConnected] = useState(false);
-  const [isPaper, setIsPaper] = useState(true);
-  const [portfolio, setPortfolio] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState('');
-  const [connectForm, setConnectForm] = useState({ keyId: '', secretKey: '', isPaper: true });
-  const [orderForm, setOrderForm] = useState({ symbol: defaultSymbol ?? '', qty: '1', side: 'buy' });
-  const [orderStatus, setOrderStatus] = useState('');
-  const [placing, setPlacing] = useState(false);
+  const [view, setView] = useState({ status: 'loading' }); // 'loading', 'none', 'ready' or 'error'
+  const [message, setMessage] = useState('');
+  const mounted = useRef(true);
+  const timer = useRef(null);
 
-  const refresh = useCallback(async () => {
-    if (!accessToken) { setLoading(false); return; }
-    setLoading(true);
+  const load = useCallback(async () => {
+    setMessage('');
     try {
       const data = await getBrokerPortfolio(accessToken);
-      setPortfolio(data);
-      setConnected(true);
-      setIsPaper(data.isPaper);
+      if (mounted.current) setView({ status: 'ready', data });
     } catch (err) {
-      if (err.message === 'No Alpaca account connected.') {
-        setConnected(false);
-        setPortfolio(null);
-      } else {
-        setStatus(err.message);
-      }
-    } finally {
-      setLoading(false);
+      if (!mounted.current) return;
+      if (err.status === 404) setView({ status: 'none' });
+      // What was on the page stays there; only the first load has nothing to show.
+      else setView((prev) => (prev.data ? { ...prev, stale: err.message } : { status: 'error', error: err.message }));
     }
   }, [accessToken]);
 
-  useEffect(() => { refresh(); }, [refresh]);
-
-  // Keep the quick-trade symbol in sync when the active chart symbol changes,
-  // but never clobber a symbol the user has manually typed.
-  const prevDefaultSymbol = useRef(defaultSymbol);
   useEffect(() => {
-    if (!defaultSymbol) return;
-    // Only auto-fill if field is empty OR user hasn't deviated from the last auto-filled value.
-    setOrderForm((prev) =>
-      !prev.symbol || prev.symbol === prevDefaultSymbol.current
-        ? { ...prev, symbol: defaultSymbol }
-        : prev,
-    );
-    prevDefaultSymbol.current = defaultSymbol;
-  }, [defaultSymbol]);
+    mounted.current = true;
+    if (accessToken) load();
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, [accessToken, load]);
 
-  const handleConnect = async (e) => {
-    e.preventDefault();
-    setStatus('');
-    if (!connectForm.keyId.trim() || !connectForm.secretKey.trim()) {
-      setStatus('Both Key ID and Secret Key are required.');
-      return;
-    }
-    try {
-      await connectBroker(
-        { keyId: connectForm.keyId.trim(), secretKey: connectForm.secretKey.trim(), isPaper: connectForm.isPaper },
-        accessToken,
-      );
-      setConnectForm({ keyId: '', secretKey: '', isPaper: true });
-      await refresh();
-    } catch (err) {
-      setStatus(err.message);
-    }
+  const afterOrder = () => {
+    clearTimeout(timer.current);
+    if (mounted.current) timer.current = setTimeout(load, FILL_WAIT_MS);
   };
 
-  const handleDisconnect = async () => {
+  const disconnect = async () => {
     try {
       await disconnectBroker(accessToken);
-      setConnected(false);
-      setPortfolio(null);
+      setView({ status: 'none' });
     } catch (err) {
-      setStatus(err.message);
+      setMessage(`Still connected. ${err.message}`);
     }
   };
 
-  const handleOrder = async (e) => {
-    e.preventDefault();
-    setOrderStatus('');
-    const qty = Number(orderForm.qty);
-    if (!orderForm.symbol.trim()) { setOrderStatus('Symbol is required.'); return; }
-    if (!Number.isFinite(qty) || qty <= 0) { setOrderStatus('Qty must be a positive number.'); return; }
-    setPlacing(true);
-    try {
-      const { order } = await placeBrokerOrder(
-        { symbol: orderForm.symbol, side: orderForm.side, qty },
-        accessToken,
-      );
-      setOrderStatus(
-        `Order submitted: ${order.side?.toUpperCase()} ${order.qty} ${order.symbol} @ market (${order.status}).`,
-      );
-      setTimeout(() => refresh(), 2000);
-    } catch (err) {
-      setOrderStatus(err.message);
-    } finally {
-      setPlacing(false);
-    }
-  };
-
-  if (!accessToken) {
+  if (!accessToken) return <Card title="Trading"><p className="text-sm text-zinc-300">Sign in to connect a paper account.</p></Card>;
+  if (view.status === 'loading') return <Card title="Trading"><p role="status" className="min-h-20 text-sm text-zinc-400">Loading…</p></Card>;
+  if (view.status === 'none') return <ConnectForm accessToken={accessToken} onConnected={load} />;
+  if (view.status === 'error') {
     return (
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <p className="text-sm text-zinc-400">Sign in to connect your broker.</p>
-      </div>
+      <Card title="Trading">
+        <p role="alert" className="text-sm text-zinc-300">The Alpaca account could not be loaded. {view.error}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <RetryButton onRetry={load} />
+          <div className="mt-2"><RemoveButton name="the Alpaca account" action="Disconnect" onRemove={disconnect} /></div>
+        </div>
+        <p role="status" className="mt-2 text-sm text-zinc-200">{message}</p>
+      </Card>
     );
   }
 
-  if (loading) {
-    return (
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <p className="text-sm text-zinc-400">Loading broker connection…</p>
-      </div>
-    );
-  }
-
-  if (!connected) {
-    return (
-      <div className="space-y-6">
-        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-          <h2 className="text-lg font-semibold text-white">Connect Alpaca Paper Trading</h2>
-          <p className="mt-2 text-sm text-zinc-400">
-            Link your Alpaca paper account to execute trades directly from dashboard signals. Paper trading is free —
-            no real money involved.
-          </p>
-          <div className="mt-3 rounded-lg border border-zinc-700 bg-zinc-950/60 px-4 py-3 text-xs text-zinc-400 space-y-1">
-            <p className="font-semibold text-zinc-300">How to get your paper trading keys:</p>
-            <ol className="mt-1 list-decimal list-inside space-y-0.5">
-              <li>Go to <span className="text-zinc-200">app.alpaca.markets</span> and sign up (free)</li>
-              <li>Switch to <span className="text-zinc-200">Paper Trading</span> in the top navigation</li>
-              <li>Open the right-side panel → <span className="text-zinc-200">Your API Keys</span> → Generate New Key</li>
-              <li>Copy the Key ID and Secret Key into the form below</li>
-            </ol>
-          </div>
-          <form onSubmit={handleConnect} className="mt-4 grid gap-3 md:grid-cols-2">
-            <label className="text-xs font-medium text-zinc-500">
-              Key ID
-              <input
-                type="text"
-                value={connectForm.keyId}
-                onChange={(e) => setConnectForm((prev) => ({ ...prev, keyId: e.target.value }))}
-                placeholder="PKXXXXXXXXXXXXXXXX"
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-              />
-            </label>
-            <label className="text-xs font-medium text-zinc-500">
-              Secret Key
-              <input
-                type="password"
-                value={connectForm.secretKey}
-                onChange={(e) => setConnectForm((prev) => ({ ...prev, secretKey: e.target.value }))}
-                placeholder="••••••••••••••••••••••••••••••••••••••••"
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-              />
-            </label>
-            <label className="flex items-center gap-2 text-xs font-medium text-zinc-500">
-              <input
-                type="checkbox"
-                checked={connectForm.isPaper}
-                onChange={(e) => {
-                  const nextIsPaper = e.target.checked;
-                  if (!nextIsPaper) {
-                    const confirmed = window.confirm(
-                      'Warning: You are about to connect a LIVE trading account with real money. Paper trading mode will be disabled. Are you sure?',
-                    );
-                    if (!confirmed) return;
-                  }
-                  setConnectForm((prev) => ({ ...prev, isPaper: nextIsPaper }));
-                }}
-                className="h-4 w-4 accent-amber-400"
-              />
-              Paper trading account (recommended for testing)
-            </label>
-            <button
-              type="submit"
-              className="md:col-start-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-900 transition hover:bg-amber-300"
-            >
-              Connect
-            </button>
-          </form>
-          {status ? <p className="mt-3 text-sm text-red-400">{status}</p> : null}
-        </section>
-      </div>
-    );
-  }
-
-  const account = portfolio?.account;
-  const positions = portfolio?.positions ?? [];
-  const orders = portfolio?.orders ?? [];
-  const todayPnl = account?.equity != null && account?.last_equity != null
-    ? Number(account.equity) - Number(account.last_equity)
-    : null;
-
+  const { account, positions, orders, isPaper, errors = {} } = view.data;
+  const [equity, before] = [number(account?.equity), number(account?.last_equity)];
+  const change = equity != null && before != null ? equity - before : null;
   return (
-    <div className="space-y-6">
-      {/* Account summary */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold text-white">Alpaca</h2>
-            {isPaper ? (
-              <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-xs font-semibold text-amber-300">Paper</span>
-            ) : (
-              <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-xs font-semibold text-emerald-300">Live</span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={handleDisconnect}
-            className="text-xs text-zinc-500 transition hover:text-red-400"
-          >
-            Disconnect
-          </button>
-        </div>
-        <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
-          <div>
-            <p className="text-xs font-medium text-zinc-500">Portfolio Value</p>
-            <p className="mt-1 text-xl font-semibold text-white">{money(account?.portfolio_value)}</p>
-          </div>
-          <div>
-            <p className="text-xs font-medium text-zinc-500">Buying Power</p>
-            <p className="mt-1 text-xl font-semibold text-white">{money(account?.buying_power)}</p>
-          </div>
-          <div>
-            <p className="text-xs font-medium text-zinc-500">Cash</p>
-            <p className="mt-1 text-xl font-semibold text-white">{money(account?.cash)}</p>
-          </div>
-          <div>
-            <p className="text-xs font-medium text-zinc-500">Today&apos;s P&amp;L</p>
-            <p className={`mt-1 text-xl font-semibold ${pnlColor(todayPnl)}`}>{money(todayPnl)}</p>
-          </div>
-        </div>
-        {status ? <p className="mt-3 text-sm text-red-400">{status}</p> : null}
-      </section>
-
-      {/* Quick paper trade */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h3 className="text-sm font-semibold text-zinc-200">Quick Paper Trade</h3>
-        <p className="mt-1 text-xs text-zinc-400">
-          Submit a market order to your paper account. Fills at the next available price.
-        </p>
-        <form onSubmit={handleOrder} className="mt-3 grid gap-3 md:grid-cols-4">
-          <input
-            type="text"
-            value={orderForm.symbol}
-            onChange={(e) => setOrderForm((prev) => ({ ...prev, symbol: e.target.value.toUpperCase() }))}
-            placeholder="Symbol"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <input
-            type="number"
-            min="0.001"
-            step="any"
-            value={orderForm.qty}
-            onChange={(e) => setOrderForm((prev) => ({ ...prev, qty: e.target.value }))}
-            placeholder="Shares"
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          />
-          <select
-            value={orderForm.side}
-            onChange={(e) => setOrderForm((prev) => ({ ...prev, side: e.target.value }))}
-            className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
-          >
-            <option value="buy">Buy</option>
-            <option value="sell">Sell</option>
-          </select>
-          <button
-            type="submit"
-            disabled={placing}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
-              orderForm.side === 'buy'
-                ? 'bg-emerald-500 text-white hover:bg-emerald-400'
-                : 'bg-red-500 text-white hover:bg-red-400'
-            }`}
-          >
-            {placing ? 'Placing…' : orderForm.side === 'buy' ? 'Buy at Market' : 'Sell at Market'}
-          </button>
-        </form>
-        {orderStatus ? <p className="mt-2 text-xs text-amber-300">{orderStatus}</p> : null}
-      </section>
-
-      {/* Open positions */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h3 className="text-sm font-semibold text-zinc-200">
-          Open Positions{positions.length > 0 ? ` (${positions.length})` : ''}
-        </h3>
-        {positions.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-500">No open positions. Use Quick Paper Trade above to open one.</p>
-        ) : (
-          <div className="mt-3 overflow-x-auto rounded-xl border border-zinc-800">
-            <table className="min-w-full divide-y divide-zinc-800 text-sm text-zinc-200">
-              <thead className="bg-zinc-900/60 text-xs text-zinc-400">
-                <tr>
-                  <th className="px-4 py-2 text-left">Symbol</th>
-                  <th className="px-4 py-2 text-right">Qty</th>
-                  <th className="px-4 py-2 text-right">Avg Cost</th>
-                  <th className="px-4 py-2 text-right">Current Price</th>
-                  <th className="px-4 py-2 text-right">Market Value</th>
-                  <th className="px-4 py-2 text-right">Unrealized P&amp;L</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800">
-                {positions.map((pos) => (
-                  <tr key={pos.asset_id ?? pos.symbol}>
-                    <td className="px-4 py-2 font-semibold text-white">{pos.symbol}</td>
-                    <td className="px-4 py-2 text-right">{pos.qty}</td>
-                    <td className="px-4 py-2 text-right">{money(pos.avg_entry_price)}</td>
-                    <td className="px-4 py-2 text-right">{money(pos.current_price)}</td>
-                    <td className="px-4 py-2 text-right">{money(pos.market_value)}</td>
-                    <td className={`px-4 py-2 text-right font-semibold ${pnlColor(pos.unrealized_pl)}`}>
-                      {money(pos.unrealized_pl)}
-                      {pos.unrealized_plpc != null
-                        ? ` (${formatChange(Number(pos.unrealized_plpc) * 100)})`
-                        : ''}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Recent orders */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6">
-        <h3 className="text-sm font-semibold text-zinc-200">Recent Orders</h3>
-        {orders.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-500">No recent orders.</p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {orders.map((order) => (
-              <li
-                key={order.id}
-                className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-sm"
-              >
-                <span className="flex items-center gap-2">
-                  <span className={`font-semibold ${order.side === 'buy' ? 'text-emerald-300' : 'text-red-300'}`}>
-                    {order.side?.toUpperCase()}
-                  </span>
-                  <span className="text-white">{order.qty} {order.symbol}</span>
-                  <span className="text-zinc-400 text-xs">{order.type} · {order.time_in_force}</span>
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                    order.status === 'filled'
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : order.status === 'canceled'
-                        ? 'bg-red-500/20 text-red-300'
-                        : 'bg-zinc-700 text-zinc-300'
-                  }`}
-                >
-                  {order.status}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
+      <div className="lg:col-start-2 lg:row-start-1">
+        {isPaper === true
+          ? <PaperTrade accessToken={accessToken} defaultSymbol={defaultSymbol} onSent={afterOrder} />
+          : <Card title="Orders"><p className="text-sm text-zinc-300">Live orders are turned off. To practise, disconnect this account and connect a paper one.</p></Card>}
+      </div>
+      <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
+        <Card
+          title={isPaper === true ? 'Alpaca paper account' : 'Alpaca live account'}
+          aside={(
+            <div className="flex items-center gap-2">
+              <RemoveButton name="the Alpaca account" action="Disconnect" onRemove={disconnect} />
+              <button type="button" onClick={load} className={BUTTON}>Refresh</button>
+            </div>
+          )}
+        >
+          {view.stale ? <p role="alert" className="mb-3 text-sm text-amber-200">The account could not be refreshed, so these are the figures from before. {view.stale}</p> : null}
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Figure label="Portfolio value" value={money(account?.portfolio_value)} />
+            <Figure label="Change since the last close" value={formatGain(change, 'USD')} className={directionColor(change)} />
+            <Figure label="Cash" value={money(account?.cash)} />
+            <Figure label="Buying power" value={money(account?.buying_power)} />
+          </dl>
+          <p role="status" className={message ? 'mt-3 text-sm text-red-300' : 'sr-only'}>{message}</p>
+        </Card>
+        <Card title="Open positions"><Positions positions={positions} problem={errors.positions} /></Card>
+        <Card title="Recent orders"><Orders orders={orders} problem={errors.orders} /></Card>
+      </div>
     </div>
   );
 }
