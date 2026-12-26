@@ -3,6 +3,7 @@ import { requireAuth } from '../utils/authMiddleware.js';
 import { hasClose, sessionDate } from '../utils/backtesting.js';
 import { fetchQuote, fetchYahooHistory, majorCurrency, normalizeSymbol } from '../utils/marketData.js';
 import { portfolioLimiter } from '../utils/rateLimits.js';
+import { createRequestCache } from '../utils/requestCache.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -10,15 +11,44 @@ const router = express.Router();
 router.use(requireAuth);
 
 const QUOTE_CAP = 30;
+const HOUR_MS = 3_600_000;
 
 function priceInMajorUnit(symbol, quote) {
   const price = quote?.regularMarketPrice ?? null;
   const major = majorCurrency(quote?.currency);
   if (major) return { currency: major, price: price == null ? null : price / 100 };
-  // Without a quote, only a plain US ticker is known to be in dollars: Yahoo adds a
-  // suffix (.TO, .L) to every other listing.
-  const usListing = /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(normalizeSymbol(symbol));
-  return { currency: quote?.currency ?? (usListing ? 'USD' : null), price };
+  // Without a quote the name has to do. Yahoo adds a suffix (.TO, .L) to every listing outside
+  // the US, and a coin names the currency it is priced in (BTC-USD, BTC-EUR).
+  const name = normalizeSymbol(symbol);
+  const fromName = /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(name) ? 'USD' : name.match(/^[A-Z0-9]+-([A-Z]{3})$/)?.[1];
+  return { currency: quote?.currency ?? fromName ?? null, price };
+}
+
+const splitCache = createRequestCache();
+
+/** Every known split of a symbol as `{ date, day, ratio }`; empty when they cannot be read. */
+async function loadSplits(symbol) {
+  try {
+    return await splitCache(symbol, async () => {
+      const history = await fetchYahooHistory(symbol, '10y', '1mo');
+      return (history.splits ?? []).map((split) => ({ ...split, day: sessionDate({ ...history.at(-1), date: split.date }) }));
+    }, () => HOUR_MS);
+  } catch (err) {
+    console.warn('Splits unavailable for position', symbol, err.message);
+    return [];
+  }
+}
+
+const splitTerms = ({ ratio, day }) => {
+  const count = (value) => Number(value.toFixed(4));
+  return `${ratio >= 1 ? `${count(ratio)} for 1` : `1 for ${count(1 / ratio)}`} on ${day}`;
+};
+
+// Prices are adjusted for splits; a saved number of shares is not, and is never changed here.
+function splitNotice(position, splits) {
+  const since = splits.filter((split) => Date.parse(split.date) > Date.parse(position.created_at));
+  if (!since.length) return null;
+  return `Split${since.length > 1 ? 's' : ''} listed after you saved this: ${since.map(splitTerms).join(', ')}. Check your shares and cost per share.`;
 }
 
 function pickSpyRange(earliestOpenedAt) {
@@ -41,14 +71,18 @@ router.get('/', portfolioLimiter, async (req, res) => {
     const positions = data ?? [];
     const symbols = [...new Set(positions.map((p) => p.symbol))].slice(0, QUOTE_CAP);
     const quotes = {};
-    await Promise.all(symbols.map(async (symbol) => {
-      try {
-        quotes[symbol] = await fetchQuote(symbol);
-      } catch (err) {
-        console.warn('Quote unavailable for position', symbol, err.message);
-        quotes[symbol] = null;
-      }
-    }));
+    const splits = {};
+    await Promise.all(symbols.flatMap((symbol) => [
+      (async () => {
+        try {
+          quotes[symbol] = await fetchQuote(symbol);
+        } catch (err) {
+          console.warn('Quote unavailable for position', symbol, err.message);
+          quotes[symbol] = null;
+        }
+      })(),
+      (async () => { splits[symbol] = await loadSplits(symbol); })(),
+    ]));
 
     let totalCost = 0;
     // P&L aggregates only over positions with a live price — otherwise one
@@ -87,6 +121,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
         value,
         pnl: value != null ? value - cost : null,
         pnlPct: value != null && cost > 0 ? ((value - cost) / cost) * 100 : null,
+        splitNotice: splitNotice(p, splits[p.symbol] ?? []),
       };
     });
 
@@ -127,6 +162,21 @@ router.get('/', portfolioLimiter, async (req, res) => {
   }
 });
 
+const dateAtOffset = (hours) => new Date(Date.now() + hours * HOUR_MS).toISOString().slice(0, 10);
+
+/** Today at the exchange of a symbol, or `null` when its time zone cannot be read. */
+async function exchangeToday(symbol) {
+  try {
+    const latest = (await fetchYahooHistory(symbol, '5d', '1d')).at(-1);
+    return latest?.exchangeTimezone
+      ? sessionDate({ date: new Date().toISOString(), datePrecision: 'timestamp', exchangeTimezone: latest.exchangeTimezone })
+      : null;
+  } catch (err) {
+    console.warn('Exchange time zone unavailable for', symbol, err.message);
+    return null;
+  }
+}
+
 router.post('/', async (req, res) => {
   try {
     const { symbol, shares, costBasis, openedAt } = req.body ?? {};
@@ -142,10 +192,15 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: 'Cost basis must be a positive price per share.' });
     }
     const openDate = /^\d{4}-\d{2}-\d{2}$/.test(openedAt) ? openedAt : null;
-    // Somewhere it can already be tomorrow, so allow the latest date in use on Earth (UTC+14).
-    const latestDate = new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
-    if (openDate && openDate > latestDate) {
+    // UTC+14 is the first place on Earth to reach a date and UTC-12 the last. In between, it depends on the exchange.
+    if (openDate && openDate > dateAtOffset(14)) {
       return res.status(400).json({ error: 'Open date cannot be in the future.' });
+    }
+    if (openDate && openDate > dateAtOffset(-12)) {
+      const today = await exchangeToday(symbol);
+      if (today && openDate > today) {
+        return res.status(400).json({ error: `Open date cannot be after today at the exchange, ${today}.` });
+      }
     }
 
     const row = {
@@ -178,7 +233,8 @@ router.put('/:id', async (req, res) => {
 
     const { data, error } = await supabaseAdmin
       .from('positions')
-      .update({ shares: parsedShares, cost_basis: parsedCost })
+      // The numbers are as of now, so a split notice for the old ones is over.
+      .update({ shares: parsedShares, cost_basis: parsedCost, created_at: new Date().toISOString() })
       .eq('id', req.params.id)
       .eq('user_id', req.user.id)
       .select()

@@ -187,7 +187,7 @@ Feature map:
 - **Classification audit** — the dashboard's “Explain this state” panel shows current calculation inputs and recording status. Authenticated `GET /api/analytics/recorded-history?symbol=AAPL` reads up to 60 existing daily-summary and forecast records per archive, with separate availability states and retention limitations. Daily ratings keep the first observation per symbol/UTC date; they are not written by dashboard page requests. Legacy archives lack full settings and source snapshots, so an exact past reversal cannot always be reconstructed. See the [classification audit](docs/market-research-roadmap.md#classification-consistency-and-recording-audit).
 - **Alerts** — CRUD under `/api/alerts` (auth), rules: price above/below, confirmed RSI overbought/oversold, and the signal score turning from buy to sell or back (a neutral spell in between does not reset it). Events surface in the Alerts tab and, if `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, on Telegram. The daily summary answers `sent: true` only if Telegram accepted it.
 - **Ensemble weights** — `?weights={"sma":0.3,...}` on `/insights` and `/evaluate`; `indicator=ensemble` backtests the weighted vote as a strategy (±0.3 score crossings).
-- **Portfolio** — `/api/positions` (auth) with live P&L and a same-period SPY benchmark.
+- **Portfolio** — `/api/positions` (auth) with live P&L and a same-period SPY benchmark. Each row has `splitNotice`: `null`, or a sentence when Yahoo lists a stock split after the holding was last saved. Shares are never changed automatically; saving an edit clears the notice.
 
 ## Backend tests
 

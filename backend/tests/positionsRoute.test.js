@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
 const fetchQuote = vi.fn();
@@ -88,6 +88,16 @@ describe('GET /api/positions currencies (BT-E13)', () => {
     expect(summary).toMatchObject({ totalCost: 1500, unpricedCount: 0, excludedFromTotals: 1 });
   });
 
+  it.each([
+    ['BTC-USD', 'USD', { totalCost: 2000, unpricedCount: 1, excludedFromTotals: 0 }],
+    ['BTC-EUR', 'EUR', { totalCost: 1500, unpricedCount: 0, excludedFromTotals: 1 }],
+  ])('reads the currency of %s from its name when it has no price', async (symbol, currency, totals) => {
+    // AAPL costs 10 x 150 = 1500; the coin 5 x 100 = 500, which counts only in dollars.
+    const { rows, summary } = await list([position('AAPL', 10, 150), position(symbol, 5, 100)]);
+    expect(rows[1]).toMatchObject({ currency, price: null });
+    expect(summary).toMatchObject(totals);
+  });
+
   it('returns zeros, not gaps, when there are no positions', async () => {
     const { summary } = await list([]);
     expect(summary).toMatchObject({ totalCost: 0, totalValue: null, spyReturnPct: null, excludedFromTotals: 0 });
@@ -118,7 +128,7 @@ describe('GET /api/positions SPY figure (BT-E5, BT-E18)', () => {
 
   it('is empty when no holding is in US dollars', async () => {
     expect((await list([position('VOD.L', 1000, 0.7)])).summary.spyReturnPct).toBeNull();
-    expect(fetchYahooHistory).not.toHaveBeenCalled();
+    expect(fetchYahooHistory).not.toHaveBeenCalledWith('SPY', expect.anything(), '1d');
   });
 
   it.each(['2026-12-26', '2027-01-05'])('is empty when no session has followed %s', async (openedAt) => {
@@ -144,6 +154,79 @@ describe('GET /api/positions SPY figure (BT-E5, BT-E18)', () => {
   });
 });
 
+describe('GET /api/positions splits (BT-E14)', () => {
+  const NVDA_SPLITS = [
+    { date: '2021-07-20T13:30:00.000Z', ratio: 4 },
+    { date: '2024-06-10T13:30:00.000Z', ratio: 10 },
+  ];
+  const saved = async (symbol, created_at, splits) => {
+    fetchQuote.mockResolvedValue({ regularMarketPrice: 120, currency: 'USD' });
+    fetchYahooHistory.mockImplementation(async (asked) => {
+      const history = [spy('2026-06-01', 600), spy('2026-12-24', 660)];
+      if (asked === symbol && splits) Object.defineProperty(history, 'splits', { value: splits });
+      return history;
+    });
+    return (await list([{ ...position(symbol, 10, 1200), created_at }])).rows[0];
+  };
+
+  it('points out a split after the position was saved and leaves the shares alone', async () => {
+    const row = await saved('NVDC', '2024-01-02T10:00:00Z', NVDA_SPLITS);
+    expect(row).toMatchObject({
+      shares: 10, costBasis: 1200, value: 1200,
+      splitNotice: 'Split listed after you saved this: 10 for 1 on 2024-06-10. Check your shares and cost per share.',
+    });
+  });
+
+  it('names every one of them', async () => {
+    expect((await saved('NVDB', '2020-01-02T10:00:00Z', NVDA_SPLITS)).splitNotice)
+      .toBe('Splits listed after you saved this: 4 for 1 on 2021-07-20, 10 for 1 on 2024-06-10. Check your shares and cost per share.');
+  });
+
+  it('reads a reverse split', async () => {
+    // 1 new share for 20 old ones is a ratio of 1/20.
+    expect((await saved('RVRS', '2026-01-02T10:00:00Z', [{ date: '2026-06-10T13:30:00.000Z', ratio: 1 / 20 }])).splitNotice)
+      .toMatch(/ 1 for 20 on 2026-06-10\./);
+  });
+
+  it('dates a split by the calendar of the exchange', async () => {
+    // A Sydney session on 10 June starts at 10:00 there, 00:00 UTC; in summer time at 23:00 UTC the day before.
+    fetchQuote.mockResolvedValue({ regularMarketPrice: 50, currency: 'AUD' });
+    const history = [{ ...spy('2026-12-24', 50), exchangeTimezone: 'Australia/Sydney' }];
+    Object.defineProperty(history, 'splits', { value: [{ date: '2026-02-09T23:00:00.000Z', ratio: 2 }] });
+    fetchYahooHistory.mockResolvedValue(history);
+    const { rows: [row] } = await list([{ ...position('SPLT.AX', 1, 100), created_at: '2026-01-02T10:00:00Z' }]);
+    expect(row.splitNotice).toMatch(/ 2 for 1 on 2026-02-10\./);
+  });
+
+  it.each([
+    ['saved after the split', 'AFTR', '2024-06-11T10:00:00Z', NVDA_SPLITS],
+    ['without splits', 'NONE', '2020-01-02T10:00:00Z', []],
+    ['from a provider that does not report splits', 'UNKN', '2020-01-02T10:00:00Z', undefined],
+  ])('has no notice for a position %s', async (_label, symbol, createdAt, splits) => {
+    expect((await saved(symbol, createdAt, splits)).splitNotice).toBeNull();
+  });
+
+  it('still lists the position when the splits cannot be read', async () => {
+    fetchYahooHistory.mockRejectedValue(new Error('Yahoo is down'));
+    const { rows } = await list([{ ...position('AAPL', 10, 150), created_at: '2020-01-02T10:00:00Z' }]);
+    expect(rows).toEqual([expect.objectContaining({ symbol: 'AAPL', value: 2000, splitNotice: null })]);
+  });
+
+  it('starts over when the holding is edited', async () => {
+    const update = vi.fn((values) => {
+      const chain = { eq: () => chain, select: () => ({ single: async () => ({ data: { id: 'NVDA', ...values }, error: null }) }) };
+      return chain;
+    });
+    supabaseAdmin.from.mockImplementation(() => ({ update }));
+    const before = Date.now();
+    const res = await auth(request(app).put('/api/positions/NVDA')).send({ shares: 100, costBasis: 120 });
+    expect(res.status).toBe(200);
+    const [{ created_at: savedAt, ...values }] = update.mock.calls[0];
+    expect(values).toEqual({ shares: 100, cost_basis: 120 });
+    expect(Date.parse(savedAt)).toBeGreaterThanOrEqual(before);
+  });
+});
+
 describe('POST /api/positions open date (BT-E5)', () => {
   const add = (openedAt) => auth(request(app).post('/api/positions')).send({ symbol: 'aapl', shares: 1, costBasis: 100, openedAt });
   const daysFromNow = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
@@ -159,5 +242,35 @@ describe('POST /api/positions open date (BT-E5)', () => {
     const res = await add(daysFromNow(0));
     expect(res.status).toBe(201);
     expect(insert.mock.calls[0][0]).toMatchObject({ symbol: 'AAPL', opened_at: daysFromNow(0) });
+  });
+
+  describe('when it is still 26 December in New York and already the 27th in Tokyo', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-26T20:00:00Z') });
+    });
+    afterEach(() => vi.useRealTimers());
+    const exchange = (zone) => fetchYahooHistory.mockResolvedValue([{ ...spy('2026-12-24', 660), exchangeTimezone: zone }]);
+
+    it('goes by the date at the exchange', async () => {
+      exchange('America/New_York');
+      const res = await add('2026-12-27');
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('Open date cannot be after today at the exchange, 2026-12-26.');
+      expect(insert).not.toHaveBeenCalled();
+
+      exchange('Asia/Tokyo');
+      expect((await add('2026-12-27')).status).toBe(201);
+    });
+
+    it('does not block the holding when the exchange is unknown', async () => {
+      fetchYahooHistory.mockRejectedValue(new Error('Yahoo is down'));
+      expect((await add('2026-12-27')).status).toBe(201);
+    });
+
+    it('asks nobody about a date that is over or has begun everywhere', async () => {
+      // At 20:00 UTC on the 26th it is 08:00 on the 26th at UTC-12, the last place on Earth.
+      expect((await add('2026-12-26')).status).toBe(201);
+      expect(fetchYahooHistory).not.toHaveBeenCalled();
+    });
   });
 });
