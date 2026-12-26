@@ -17,10 +17,11 @@ import {
 } from './backtesting.js';
 import { calculateStochasticOscillator, calculateVWAP } from './indicators.js';
 import { directionalForecast } from './classifier.js';
-import { predictFuturePrices, resolveForecastModel } from './predictions.js';
+import { FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 import { limitHistory } from './researchService.js';
+import { finishedSessions } from './tradingDays.js';
 import { within } from './within.js';
 
 // The score, forecasts and direction model always read this history, whatever the chart shows,
@@ -248,13 +249,10 @@ export async function computeSignals(symbol, options = {}) {
     range = '1y',
     interval = '1d',
     indicator = 'sma',
-    forecastModel: requestedModel = 'drift',
     forecastHorizon = 60,
     initialCapital = 10000,
     weights = null,
   } = options;
-
-  const forecastModel = resolveForecastModel(requestedModel);
 
   const chartLoad = loadResearch(symbol, range, interval);
   const chartIsBasis = range === MODEL_BASIS.range && interval === MODEL_BASIS.interval;
@@ -302,10 +300,7 @@ export async function computeSignals(symbol, options = {}) {
   const { portfolio: simulation, trades, costsPaid } = hasStrategy
     ? runTradingSimulationDetailed(history, signals, initialCapital, { priorSignal: allSignals[warmup.length - 1] })
     : { portfolio: [], trades: null, costsPaid: null };
-  const prediction = modelHistory.length < MIN_MODEL_BARS
-    ? [] : predictFuturePrices(modelHistory, indicator, forecastModel, forecastHorizon);
-  const forecastCloud = prediction.forecastCloud ?? null;
-  const forecastVol = prediction.forecastVol ?? null;
+  const prediction = predictFuturePrices(modelHistory, forecastHorizon);
 
   const summary = summariseSignals(signals);
   const finalValue = simulation.at(-1)?.value ?? null;
@@ -372,10 +367,10 @@ export async function computeSignals(symbol, options = {}) {
       source: lastModelBar.source,
       quality: basis.quality.status,
     },
-    forecastModel,
+    forecastModel: FORECAST_MODEL,
     forecast: prediction,
-    forecastCloud: forecastCloud ?? null,
-    forecastVol: forecastVol ?? null,
+    // Says why when the forecast is empty: finished days with a price, against how many it needs.
+    forecastInputs: { validCloseCount: finishedSessions(modelHistory).length, requiredCloseCount: MIN_FORECAST_DAYS },
     priceTargets,
     conviction,
     directional,

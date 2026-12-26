@@ -9,10 +9,13 @@ import {
   runTradingSimulationDetailed,
   sessionDate,
 } from './backtesting.js';
-import { predictFuturePrices } from './predictions.js';
+import { EVALUATED_METHODS, MIN_FORECAST_DAYS } from './predictions.js';
+
+// The site forecasts from one year of daily bars, so every method gets one here too.
+const YEAR_OF_BARS = 252;
 
 // Rows without a close are dropped here, so no fold ever reads one as a price of $0.
-export function walkForwardSplits(rows, { folds = 4, horizon = 10, minTrain = 60 } = {}) {
+export function walkForwardSplits(rows, { folds = 4, horizon = 10, minTrain = MIN_FORECAST_DAYS } = {}) {
   const history = rows.filter(hasClose);
   const n = history.length;
   const required = minTrain + folds * horizon;
@@ -75,11 +78,11 @@ function averageMetrics(perFold) {
   };
 }
 
-export function evaluateForecastModel(history, model, { folds = 4, horizon = 10, minTrain = 60 } = {}) {
-  const splits = walkForwardSplits(history, { folds, horizon, minTrain });
+export function evaluateForecastModel(history, model, { folds = 4, horizon = 10 } = {}) {
+  const splits = walkForwardSplits(history, { folds, horizon });
   const perFold = splits.map(({ train, test }) => {
     const lastTrainClose = Number(train.at(-1).close);
-    const predicted = predictFuturePrices(train, 'sma', model, horizon).map((p) => p.value);
+    const predicted = EVALUATED_METHODS[model].predict(train.slice(-YEAR_OF_BARS), horizon);
     const actual = test.map((r) => Number(r.close));
     return forecastMetrics(predicted, actual, lastTrainClose);
   });
@@ -89,8 +92,8 @@ export function evaluateForecastModel(history, model, { folds = 4, horizon = 10,
   return { model, folds: contributing, horizon, ...averageMetrics(perFold) };
 }
 
-export function evaluateNaiveBaseline(history, { folds = 4, horizon = 10, minTrain = 60 } = {}) {
-  const splits = walkForwardSplits(history, { folds, horizon, minTrain });
+export function evaluateNaiveBaseline(history, { folds = 4, horizon = 10 } = {}) {
+  const splits = walkForwardSplits(history, { folds, horizon });
   const perFold = splits.map(({ train, test }) => {
     const last = Number(train.at(-1).close);
     const actual = test.map((r) => Number(r.close));

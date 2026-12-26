@@ -61,6 +61,29 @@ describe('evaluateForecastModel', () => {
     expect(drift.mae).toBeLessThan(naive.mae);
     expect(drift.directionalAccuracy).toBe(1);
   });
+
+  it('gives the last price kept the same miss as no change in price, and no direction', () => {
+    const history = mkHistory(200, (i) => 100 + Math.sin(i / 6) * 12);
+    const { model, directionalAccuracy, ...misses } = evaluateForecastModel(history, 'steady');
+    const naive = evaluateNaiveBaseline(history);
+    expect(model).toBe('steady');
+    expect(directionalAccuracy).toBeNull();
+    expect(misses).toEqual({ folds: 4, horizon: 10, mae: naive.mae, rmse: naive.rmse, mape: naive.mape });
+  });
+
+  it('forecasts from one year of prices, as the site does', () => {
+    // Rising 1% a day for 250 days, then level for 350. The last year before each fold is level.
+    const history = mkHistory(600, (i) => 100 * 1.01 ** Math.min(i, 250));
+    expect(evaluateForecastModel(history, 'drift').mae).toBe(0);
+  });
+
+  it('asks for enough history that every model is tested on the same days', () => {
+    // 126 days for the first forecast and 4 folds of 10.
+    const history = mkHistory(170, (i) => 100 + Math.sin(i / 6) * 12);
+    for (const model of ['steady', 'drift', 'ar']) expect(evaluateForecastModel(history, model).folds).toBe(4);
+    expect(() => evaluateForecastModel(history.slice(5), 'drift')).toThrow('Need at least 166 bars for 4 folds of horizon 10; got 165.');
+    expect(() => evaluateNaiveBaseline(history.slice(5))).toThrow('Need at least 166 bars');
+  });
 });
 
 describe('evaluateStrategy', () => {
@@ -82,12 +105,12 @@ describe('maxDrawdownPct', () => {
 });
 
 describe('rows without a close (BT-E9, FC-P12)', () => {
-  const history = mkHistory(140, (i) => 100 + Math.sin(i / 6) * 12);
+  const history = mkHistory(180, (i) => 100 + Math.sin(i / 6) * 12);
   const blank = (at) => [...history.slice(0, at), { ...history[at], date: `${history[at].date}x`, close: null }, ...history.slice(at)];
 
-  it.each([135, 100, 140])('gives the same evaluation with an empty row at %i', (at) => {
-    const gappy = at === 140 ? [...history, { ...history[139], close: null }] : blank(at);
-    for (const model of ['drift', 'ar']) {
+  it.each([175, 100, 180])('gives the same evaluation with an empty row at %i', (at) => {
+    const gappy = at === 180 ? [...history, { ...history[179], close: null }] : blank(at);
+    for (const model of ['steady', 'drift', 'ar']) {
       expect(evaluateForecastModel(gappy, model)).toEqual(evaluateForecastModel(history, model));
     }
     expect(evaluateNaiveBaseline(gappy)).toEqual(evaluateNaiveBaseline(history));

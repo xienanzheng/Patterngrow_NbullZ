@@ -1,5 +1,5 @@
 import express from 'express';
-import { resolveForecastModel, SUPPORTED_MODEL_IDS } from '../utils/predictions.js';
+import { FORECAST_MODEL, resolveForecastModel } from '../utils/predictions.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 
@@ -7,7 +7,7 @@ const router = express.Router();
 
 router.use(requireAuth);
 
-// Settings saved before a model was retired read back as the model that replaced it.
+// Settings saved under a retired model read back as the one there is now.
 const withCurrentModel = (row) => row && { ...row, forecast_model: resolveForecastModel(row.forecast_model) };
 
 router.get('/', async (req, res) => {
@@ -43,9 +43,8 @@ router.put('/', async (req, res) => {
     if (Array.isArray(selectedIndicators)) {
       payload.selected_indicators = selectedIndicators;
     }
-    const model = typeof forecastModel === 'string' ? resolveForecastModel(forecastModel.trim()) : null;
-    if (SUPPORTED_MODEL_IDS.includes(model)) {
-      payload.forecast_model = model;
+    if (typeof forecastModel === 'string' && resolveForecastModel(forecastModel.trim()) === FORECAST_MODEL) {
+      payload.forecast_model = FORECAST_MODEL;
     }
     if (typeof initialCapital === 'number' && initialCapital > 0) {
       payload.initial_capital = initialCapital;

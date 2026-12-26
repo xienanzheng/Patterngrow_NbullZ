@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  fitAR, FORECAST_MODEL_IDS, predictFuturePrices, resolveForecastModel, solveLinearSystem,
+  EVALUATED_METHODS, fitAR, FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices, resolveForecastModel, solveLinearSystem,
 } from '../utils/predictions.js';
 
 const seeded = (seed) => {
@@ -36,79 +36,119 @@ describe('fitAR', () => {
   });
 });
 
-afterEach(() => vi.restoreAllMocks());
+// A New York session, weekdays only, counted from Monday 6 January 2025.
+const session = (i) => ({
+  date: new Date(Date.UTC(2025, 0, 6 + 7 * Math.floor(i / 5) + (i % 5), 14, 30)).toISOString(),
+  datePrecision: 'timestamp', exchangeTimezone: 'America/New_York',
+});
+const LATER = new Date('2026-12-24T22:00:00Z');
+
+/** Made-up prices from plain arithmetic, so that Python makes the same ones to the last bit. */
+function priced({ seed, size, gap = 0, fallAt = null, holes = false, days = 251 }) {
+  const random = seeded(seed);
+  let close = 100;
+  return Array.from({ length: days }, (_, i) => {
+    const open = close * (i === fallAt ? 0.1 : 1) * (1 + gap * (2 * random() - 1));
+    close = open * (1 + size * (2 * random() - 1));
+    const high = Math.max(open, close) * (1 + (size * random()) / 2);
+    const low = Math.min(open, close) * (1 - (size * random()) / 2);
+    return { ...session(i), open, high: holes && i % 7 === 3 ? null : high, low: holes && i % 11 === 5 ? null : low, close };
+  });
+}
+
+const CALM = { seed: 1, size: 0.005 };
+// What the Python version scored in docs/forecast-test.md gives for these prices: the last price, both ends of the
+// 80% range after 1, 5, 20 and 60 days, and the sum of all sixty upper ends, which covers the days between.
+const REFERENCE = [
+  ['calm', CALM, 102.31005424351002,
+    [101.99298419320378, 101.4586456241217, 100.53639404561831, 99.18664801276827],
+    [102.62810998334773, 103.16860761268985, 104.11500530405351, 105.53181712484633], 6266.460529436154],
+  ['volatile', { seed: 2, size: 0.08, gap: 0.02 }, 40.95940196809063,
+    [38.13612672961027, 34.93875600626033, 29.621067078104332, 23.340735260760614],
+    [43.99168854977139, 48.01752556052715, 56.6378181164091, 71.87745333815828], 3619.0584919967887],
+  ['gapped', { seed: 3, size: 0.004, gap: 0.06 }, 38.0540773313117,
+    [37.35256368560044, 36.28718781067846, 34.108141957434285, 30.9581369197016],
+    [38.76876601366199, 39.90699993321902, 42.45651385363187, 46.77648416936484], 2610.204918228715],
+  ['flat', { seed: 4, size: 0 }, 100,
+    [99.9000499833375, 99.9000499833375, 99.9000499833375, 99.9000499833375],
+    [100.10005001667083, 100.10005001667083, 100.10005001667083, 100.10005001667083], 6006.003001000251],
+  ['one with missing highs and lows', { seed: 5, size: 0.02, holes: true }, 86.9969261248529,
+    [85.88869074826704, 84.4470669108055, 81.3773653087622, 76.82853970882019],
+    [88.11946123798401, 89.62377773483905, 93.00454894867664, 98.51111558097502], 5659.789142585768],
+  // The fall two days ago outweighs all else at first, so the range stops widening after nine more days.
+  ['one after a 90% fall', { seed: 6, size: 0.02, fallAt: 248 }, 10.993367310044038,
+    [8.104294190929426, 5.903014143049837, 5.6724614874146075, 5.6724614874146075],
+    [14.912356581133063, 20.473290743481886, 21.305411254299713, 21.305411254299713], 1262.4103536166735],
+];
 
 describe('predictFuturePrices', () => {
-  // The days of a stock, weekdays only, from Monday 6 January 2025.
-  const weekday = (i) => new Date(Date.UTC(2025, 0, 6 + 7 * Math.floor(i / 5) + (i % 5))).toISOString();
-  const points = Array.from({ length: 120 }, (_, i) => ({
-    date: weekday(i),
-    close: 100 * Math.exp(0.001 * i),
-  }));
-
-  it.each(FORECAST_MODEL_IDS)('%s returns bands with lower<value<upper', (model) => {
-    const out = predictFuturePrices(points, 'sma', model, 20);
-    expect(out).toHaveLength(20);
-    out.forEach((p) => {
-      expect(p.lower).toBeLessThan(p.value);
-      expect(p.upper).toBeGreaterThan(p.value);
+  it.each(REFERENCE)('gives a %s series the numbers of the tested Python version', (_label, series, last, lower, upper, sum) => {
+    const forecast = predictFuturePrices(priced(series), 60, LATER);
+    expect(forecast).toHaveLength(60);
+    expect(forecast.every((point) => point.value === last)).toBe(true);
+    const near = (actual, expected) => expect(Math.abs(actual / expected - 1)).toBeLessThan(1e-9);
+    [1, 5, 20, 60].forEach((day, i) => {
+      near(forecast[day - 1].lower, lower[i]);
+      near(forecast[day - 1].upper, upper[i]);
     });
+    near(forecast.reduce((total, point) => total + point.upper, 0), sum);
   });
 
-  it('uses trading weekdays for every forecast horizon', () => {
-    const fridayPoints = points.slice(0, 85);
-    expect(fridayPoints.at(-1).date).toBe('2025-05-02T00:00:00.000Z');
-    const out = predictFuturePrices(fridayPoints, 'sma', 'drift', 3);
-
-    expect(out.map((point) => point.date)).toEqual([
-      '2025-05-05',
-      '2025-05-06',
-      '2025-05-07',
-    ]);
-    expect(out.every((point) => ![0, 6].includes(new Date(`${point.date}T00:00:00Z`).getUTCDay()))).toBe(true);
-  });
-
-  // Bars whose log returns alternate between +size and -size, ending on 100.
-  const swinging = (returns, size) => Array.from({ length: returns + 1 }, (_, i) => ({
-    date: weekday(i), close: 100 * Math.exp(i % 2 ? size : 0),
-  }));
-
-  it.each(FORECAST_MODEL_IDS)('%s widens every range with the distance and with a short history', (model) => {
-    // T = 10 returns of +/-3% have mean 0 and variance 10 x 0.03^2 / 9 = 0.001. The forecast stays at 100 on even days.
-    // Day 10: spread = sqrt(0.001 x 10 x (1 + 10/10)) = sqrt(0.02) = 0.141421
-    //   68%: exp(0.994 x 0.141421) = exp(0.140573) = 1.150933
-    //   80%: exp(1.282 x 0.141421) = exp(0.181302) = 1.198777
-    //   95%: exp(1.960 x 0.141421) = exp(0.277186) = 1.319412
-    // Day 60: spread = sqrt(0.001 x 60 x (1 + 60/10)) = sqrt(0.42) = 0.648074, so 80%: exp(0.830831) = 2.295225
-    const out = predictFuturePrices(swinging(10, 0.03), 'sma', model, 60);
-    const day10 = out[9];
-    expect(day10.value).toBeCloseTo(100, 6);
-    expect([day10.lower68, day10.upper68].map((v) => v.toFixed(2))).toEqual(['86.89', '115.09']);
-    expect([day10.lower, day10.upper].map((v) => v.toFixed(2))).toEqual(['83.42', '119.88']);
-    expect([day10.lower95, day10.upper95].map((v) => v.toFixed(2))).toEqual(['75.79', '131.94']);
-    expect([out[59].lower, out[59].upper].map((v) => v.toFixed(2))).toEqual(['43.57', '229.52']);
-  });
-
-  it('keeps the 68% range inside the 80% one and that inside the 95% one for a very volatile stock', () => {
-    // 8% a day. With percentages added and subtracted, the lower edges crossed above about 5.2% a day.
-    for (const point of predictFuturePrices(swinging(250, 0.08), 'sma', 'drift', 60)) {
+  it.each(REFERENCE)('keeps every range of a %s series above 0, in order and never narrower further out', (_label, series) => {
+    const forecast = predictFuturePrices(priced(series), 60, LATER);
+    forecast.forEach((point, i) => {
       const edges = [point.lower95, point.lower, point.lower68, point.value, point.upper68, point.upper, point.upper95];
-      expect(edges[0]).toBeGreaterThan(0);
-      expect(edges).toEqual([...edges].sort((a, b) => a - b));
-    }
+      expect(edges.every((edge) => Number.isFinite(edge) && edge > 0)).toBe(true);
+      for (let k = 1; k < edges.length; k += 1) expect(edges[k]).toBeGreaterThan(edges[k - 1]);
+      const before = forecast[i - 1] ?? point;
+      for (const edge of ['lower95', 'lower', 'lower68']) expect(point[edge]).toBeLessThanOrEqual(before[edge]);
+      for (const edge of ['upper68', 'upper', 'upper95']) expect(point[edge]).toBeGreaterThanOrEqual(before[edge]);
+    });
   });
 
-  it('gives Monte Carlo the same 80% range as the other models', () => {
-    // 60 returns of +/-2%: sigma = 0.02 x sqrt(60/59) = 0.020169. Day 60: spread = sigma x sqrt(60 x (1 + 60/60)) = 0.220937,
-    // so half the 80% range is 1.282 x 0.220937 = 0.28324 in logs.
-    vi.spyOn(Math, 'random').mockImplementation(seeded(11));
-    // The average of 40 runs of 300 paths; one run alone is off by several percent by chance.
-    const widths = Array.from({ length: 40 }, () => {
-      const { lower, upper } = predictFuturePrices(swinging(60, 0.02), 'sma', 'montecarlo', 60).at(-1);
-      return Math.log(upper / lower) / 2;
+  it('scales the 80% range to 68 and 95%', () => {
+    const { value, ...edges } = predictFuturePrices(priced(CALM), 60, LATER).at(-1);
+    const width = (edge) => Math.log(edges[edge] / value);
+    expect(width('upper68') / width('upper')).toBeCloseTo(0.994 / 1.282, 12);
+    expect(width('lower68') / width('lower')).toBeCloseTo(0.994 / 1.282, 12);
+    expect(width('upper95') / width('upper')).toBeCloseTo(1.960 / 1.282, 12);
+    expect(width('lower95') / width('lower')).toBeCloseTo(1.960 / 1.282, 12);
+  });
+
+  it('drops days without a price before anything else', () => {
+    const bars = priced(CALM);
+    const blank = (i, close) => ({ ...bars[i], high: 900, low: 1, close });
+    const gappy = [...bars.slice(0, 100), blank(100, null), blank(100, 0), ...bars.slice(100), blank(250, null)];
+    expect(predictFuturePrices(gappy, 60, LATER)).toEqual(predictFuturePrices(bars, 60, LATER));
+  });
+
+  it('starts from the price of a session still trading, but measures finished days only', () => {
+    const bars = priced(CALM);
+    // Tuesday 23 December 2025 opens after 251 sessions and has fallen by a quarter at noon.
+    const today = { ...session(251), open: 100, high: 104, low: 74, close: 75 };
+    expect(today.date).toBe('2025-12-23T14:30:00.000Z');
+    const open = predictFuturePrices([...bars, today], 60, new Date('2025-12-23T17:00:00Z'));
+    const yesterday = predictFuturePrices(bars, 60, LATER);
+    open.forEach((point, i) => {
+      expect(point.value).toBe(75);
+      expect(point.upper / 75).toBeCloseTo(yesterday[i].upper / yesterday[i].value, 12);
+      expect(point.lower / 75).toBeCloseTo(yesterday[i].lower / yesterday[i].value, 12);
     });
-    const width = widths.reduce((sum, value) => sum + value, 0) / widths.length;
-    expect(Math.abs(width / 0.28324 - 1)).toBeLessThan(0.03);
+    // The next session after the one still open.
+    expect(open[0].date).toBe('2025-12-24');
+    // Once it has closed the fall counts.
+    const closed = predictFuturePrices([...bars, today], 60, new Date('2025-12-23T22:00:00Z'));
+    expect(closed[0].upper).toBeGreaterThan(open[0].upper * 1.05);
+  });
+
+  it('needs 126 finished days', () => {
+    expect(MIN_FORECAST_DAYS).toBe(126);
+    const bars = priced({ ...CALM, days: 126 });
+    const newest = Date.parse(bars.at(-1).date);
+    expect(predictFuturePrices(bars.slice(1), 60, LATER)).toEqual([]);
+    expect(predictFuturePrices(bars, 60, LATER)).toHaveLength(60);
+    expect(predictFuturePrices(bars, 60, new Date(newest + 3_600_000))).toEqual([]);
+    expect(predictFuturePrices([], 60, LATER)).toEqual([]);
   });
 
   it.each([
@@ -117,77 +157,50 @@ describe('predictFuturePrices', () => {
     // A Sydney session starts at 23:00 UTC of the day before, so this bar is 22 December, a Tuesday.
     ['a Sydney stock from its own calendar day', 'Australia/Sydney', '2026-12-21T23:00:00.000Z', ['2026-12-23', '2026-12-24']],
   ])('dates the forecast of %s', (_label, exchangeTimezone, date, expected) => {
-    const bars = swinging(20, 0.01).map((bar) => ({ ...bar, exchangeTimezone, datePrecision: 'timestamp' }));
+    const bars = priced(CALM).map((bar) => ({ ...bar, exchangeTimezone }));
     // A last bar without a price does not move the start.
     const history = [...bars.slice(0, -1), { ...bars.at(-1), date }, { ...bars.at(-1), date: '2026-12-30T14:30:00.000Z', close: null }];
-    for (const model of ['drift', 'montecarlo']) {
-      expect(predictFuturePrices(history, 'sma', model, 2).map((point) => point.date)).toEqual(expected);
-    }
+    expect(predictFuturePrices(history, 2, LATER).map((point) => point.date)).toEqual(expected);
   });
 
-  it.each(['drift', 'ar', 'montecarlo'])('gives Bitcoin, which has a price every day, one %s step a day', (model) => {
+  it('gives Bitcoin, which has a price every day, one step a day', () => {
     const bitcoin = Array.from({ length: 366 }, (_, i) => ({
       date: new Date(Date.UTC(2025, 11, 26 + i)).toISOString(), datePrecision: 'timestamp', exchangeTimezone: 'UTC', close: 90_000 + i,
     }));
     expect(bitcoin.at(-1).date).toBe('2026-12-26T00:00:00.000Z');
-    const dates = predictFuturePrices(bitcoin, 'sma', model, 60).map((point) => point.date);
+    const dates = predictFuturePrices(bitcoin, 60, LATER).map((point) => point.date);
     // 5 days are left in December and 31 in January, which makes 36; day 60 is 24 February.
     expect([dates[0], dates[5], dates[59]]).toEqual(['2026-12-27', '2027-01-01', '2027-02-24']);
   });
+});
 
-  it('uses true central 68%, 80%, and 95% Monte Carlo quantile bands', () => {
-    const out = predictFuturePrices(points, 'sma', 'montecarlo', 5);
-    const cloud = out.forecastCloud;
-
-    expect(cloud).not.toBeNull();
-    out.forEach((point, index) => {
-      expect(point.lower68).toBe(cloud.p16[index]);
-      expect(point.upper68).toBe(cloud.p84[index]);
-      expect(point.lower).toBe(cloud.p10[index]);
-      expect(point.upper).toBe(cloud.p90[index]);
-      expect(point.lower95).toBe(cloud.p2_5[index]);
-      expect(point.upper95).toBe(cloud.p97_5[index]);
-      expect(point.lower95).toBeLessThanOrEqual(point.lower);
-      expect(point.lower).toBeLessThanOrEqual(point.lower68);
-      expect(point.lower68).toBeLessThanOrEqual(point.value);
-      expect(point.value).toBeLessThanOrEqual(point.upper68);
-      expect(point.upper68).toBeLessThanOrEqual(point.upper);
-      expect(point.upper).toBeLessThanOrEqual(point.upper95);
-    });
-  });
-
-  it('centres Monte Carlo on the average log return', () => {
-    // Log returns alternate between +4.1% and -3.9%: average 0.1%, daily volatility exactly 4%.
-    vi.spyOn(Math, 'random').mockImplementation(seeded(7));
-    let logPrice = Math.log(100);
-    const volatile = [{ date: '2025-01-01', close: 100 }];
-    for (let i = 0; i < 250; i += 1) {
-      logPrice += 0.001 + (i % 2 ? -0.04 : 0.04);
-      volatile.push({ date: new Date(Date.UTC(2025, 0, 2 + i)).toISOString(), close: Math.exp(logPrice) });
+describe('model names', () => {
+  it('reads every retired name as the one model there is', () => {
+    expect(FORECAST_MODEL).toBe('steady');
+    for (const name of ['steady', 'drift', 'ar', 'montecarlo', 'simple', 'arima', 'holt', 'prophet']) {
+      expect(resolveForecastModel(name)).toBe('steady');
     }
-    // 40 runs of 300 paths; one run alone is off by about 2% by chance.
-    const medians = Array.from({ length: 40 }, () => (
-      Math.log(predictFuturePrices(volatile, 'sma', 'montecarlo', 60).at(-1).value)
-    ));
-    const median = Math.exp(medians.reduce((sum, value) => sum + value, 0) / medians.length);
-    const expected = volatile.at(-1).close * Math.exp(60 * 0.001);
-    expect(Math.abs(median / expected - 1)).toBeLessThan(0.01);
+    expect(resolveForecastModel('lstm')).toBe('lstm');
+    expect(resolveForecastModel(null)).toBeNull();
   });
 
-  it('evaluates drift and AR, and reads retired and legacy names as one of them', () => {
-    expect(FORECAST_MODEL_IDS).toEqual(['drift', 'ar']);
-    expect(Object.fromEntries(['simple', 'holt', 'prophet', 'arima', 'drift', 'ar', 'montecarlo']
-      .map((name) => [name, resolveForecastModel(name)]))).toEqual({
-      simple: 'drift', holt: 'drift', prophet: 'drift', arima: 'ar', drift: 'drift', ar: 'ar', montecarlo: 'montecarlo',
-    });
-    expect(predictFuturePrices(points, 'sma', 'arima', 5)).toEqual(predictFuturePrices(points, 'sma', 'ar', 5));
-    for (const name of ['simple', 'holt', 'prophet']) {
-      expect(predictFuturePrices(points, 'sma', name, 5)).toEqual(predictFuturePrices(points, 'sma', 'drift', 5));
+  it('compares it with the two old methods', () => {
+    expect(Object.entries(EVALUATED_METHODS).map(([id, { label }]) => [id, label])).toEqual([
+      ['steady', 'Last price kept (used now)'],
+      ['drift', 'One-year trend (old method)'],
+      ['ar', 'Autoregression (old method)'],
+    ]);
+  });
+
+  it('keeps the arithmetic of the old methods', () => {
+    // Every return is 0.1%, so both continue it: day 5 is exp(0.005) above the last price.
+    const rising = Array.from({ length: 150 }, (_, i) => ({ ...session(i), close: 100 * Math.exp(0.001 * i) }));
+    const last = rising.at(-1).close;
+    for (const method of ['drift', 'ar']) {
+      const path = EVALUATED_METHODS[method].predict(rising, 5);
+      expect(path).toHaveLength(5);
+      expect(path[4] / last).toBeCloseTo(Math.exp(0.005), 9);
     }
-  });
-
-  it('returns [] on insufficient data or unknown model', () => {
-    expect(predictFuturePrices(points.slice(0, 5), 'sma', 'drift', 10)).toEqual([]);
-    expect(predictFuturePrices(points, 'sma', 'lstm', 10)).toEqual([]);
+    expect(EVALUATED_METHODS.steady.predict(rising, 5)).toEqual(Array(5).fill(last));
   });
 });

@@ -40,8 +40,12 @@ describe('GET /api/analytics/evaluate', () => {
   it('returns forecast table, baseline, strategy and directional block', async () => {
     const res = await request(app).get('/api/analytics/evaluate?symbol=TEST&horizon=10&folds=3');
     expect(res.status).toBe(200);
-    expect(res.body.forecasts.map((f) => f.model).sort()).toEqual(['ar', 'drift']);
+    expect(res.body.forecasts.map((f) => [f.model, f.label])).toEqual([
+      ['steady', 'Last price kept (used now)'], ['drift', 'One-year trend (old method)'], ['ar', 'Autoregression (old method)'],
+    ]);
     expect(res.body.baseline.model).toBe('naive');
+    expect(res.body.forecasts[0]).toMatchObject({ mae: res.body.baseline.mae, directionalAccuracy: null, folds: 3 });
+    expect(res.body.forecasts[1].directionalAccuracy).toBeTypeOf('number');
     expect(res.body.strategy.indicator).toBe('sma');
     expect(res.body.forecasts[0].mae).toBeTypeOf('number');
     expect(res.body.directional).toMatchObject({ accuracy: expect.any(Number), baselineUpShare: expect.any(Number) });

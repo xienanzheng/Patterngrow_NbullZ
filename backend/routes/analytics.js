@@ -9,7 +9,7 @@ import { directionalForecast } from '../utils/classifier.js';
 import { computeSignals } from '../utils/computeSignals.js';
 import { parseCsvRecords } from '../utils/csv.js';
 import { evaluateForecastModel, evaluateNaiveBaseline, evaluateStrategy } from '../utils/evaluation.js';
-import { FORECAST_MODEL_IDS } from '../utils/predictions.js';
+import { EVALUATED_METHODS } from '../utils/predictions.js';
 import {
   fetchFundamentals, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
 } from '../utils/marketData.js';
@@ -237,7 +237,6 @@ router.get('/insights', async (req, res) => {
       range = '1y',
       interval = '1d',
       indicator = 'sma',
-      forecastModel = 'simple',
       forecastHorizon,
       initialCapital,
     } = req.query;
@@ -258,7 +257,6 @@ router.get('/insights', async (req, res) => {
         range: query.range,
         interval: query.interval,
         indicator,
-        forecastModel,
         forecastHorizon: forecastHorizon ? Number(forecastHorizon) : undefined,
         initialCapital: initialCapital ? Number(initialCapital) : undefined,
         weights: parseWeightsParam(req.query.weights),
@@ -344,8 +342,8 @@ router.get('/evaluate', evaluateLimiter, async (req, res) => {
     // `max` is loaded as 100 years of these bars; see fetchYahooHistory.
     const history = (await fetchYahooHistory(symbol, range, interval)).filter(hasClose);
 
-    const forecasts = FORECAST_MODEL_IDS.map((model) =>
-      evaluateForecastModel(history, model, { folds, horizon }));
+    const forecasts = Object.entries(EVALUATED_METHODS).map(([model, { label }]) => (
+      { ...evaluateForecastModel(history, model, { folds, horizon }), label }));
     const baseline = evaluateNaiveBaseline(history, { folds, horizon });
     const strategy = evaluateStrategy(history, indicator, { weights: parseWeightsParam(req.query.weights) });
     let directional = null;

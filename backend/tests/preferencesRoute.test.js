@@ -37,7 +37,7 @@ describe('preferences route', () => {
         last_symbol: 'MSFT',
         last_range: '1y',
         selected_indicators: ['sma'],
-        forecast_model: 'drift',
+        forecast_model: 'steady',
         initial_capital: 25_000,
       },
       error: null,
@@ -56,13 +56,13 @@ describe('preferences route', () => {
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
       user_id: 'user-1',
       last_symbol: 'MSFT',
-      forecast_model: 'drift',
+      forecast_model: 'steady',
       initial_capital: 25_000,
     }), { onConflict: 'user_id' });
     expect(res.body.preferences.last_symbol).toBe('MSFT');
   });
 
-  it.each([['holt', 'drift'], ['montecarlo', 'montecarlo'], [null, null]])(
+  it.each([...['drift', 'ar', 'montecarlo', 'simple', 'arima', 'holt', 'prophet', 'steady'].map((name) => [name, 'steady']), [null, null]])(
     'reads a saved forecast model of %s as %s', async (saved, shown) => {
       vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
       vi.spyOn(supabaseAdmin, 'from').mockReturnValue({
@@ -75,14 +75,14 @@ describe('preferences route', () => {
     },
   );
 
-  it('saves the retired Holt model as drift and ignores an unknown one', async () => {
+  it('saves a retired model as the one there is now and ignores an unknown one', async () => {
     vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
     const upsert = vi.fn(() => ({ select: () => ({ single: async () => ({ data: {}, error: null }) }) }));
     vi.spyOn(supabaseAdmin, 'from').mockReturnValue({ upsert });
     for (const forecastModel of ['holt', 'lstm']) {
       await request(app).put('/api/user/preferences').set('Authorization', 'Bearer fake-token').send({ forecastModel });
     }
-    expect(upsert.mock.calls[0][0].forecast_model).toBe('drift');
+    expect(upsert.mock.calls[0][0].forecast_model).toBe('steady');
     expect(upsert.mock.calls[1][0]).not.toHaveProperty('forecast_model');
   });
 });

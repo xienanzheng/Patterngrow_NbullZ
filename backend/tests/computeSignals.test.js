@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import app from '../index.js';
 import { buildTechnicalSummary, computeConvictionScore, computeSignals, confirmedState, MODEL_BASIS } from '../utils/computeSignals.js';
 import { computeEnsembleScoreSeries, DEFAULT_ENSEMBLE_WEIGHTS, normalizeEnsembleWeights, POSITION_SIZING } from '../utils/backtesting.js';
 import { calculateADX, calculateBollingerBands, calculateMACD, calculateRSI, calculateSMA, calculateStochasticOscillator, ema } from '../utils/indicators.js';
@@ -186,11 +188,14 @@ describe('one basis for every model', () => {
       priceDate: '2026-01-30', lastClose: daily.at(-1), source: 'yahoo', quality: 'ok',
     });
     expect(year.forecast).toHaveLength(60);
+    expect(year.forecast.every((point) => point.value === daily.at(-1))).toBe(true);
+    expect(year.priceTargets).toEqual({ base: daily.at(-1), conservative: year.forecast[59].lower, optimistic: year.forecast[59].upper });
+    expect(year.forecastInputs).toEqual({ validCloseCount: 250, requiredCloseCount: 126 });
     expect(year.directional.probUp).toBeTypeOf('number');
 
     for (const [range, interval, bars] of [['1d', '5m', 78], ['3mo', '1d', 63], ['5y', '1wk', 260]]) {
       const other = await computeSignals('AAPL', { range, interval });
-      for (const key of ['forecast', 'priceTargets', 'conviction', 'directional', 'modelBasis']) {
+      for (const key of ['forecast', 'forecastInputs', 'priceTargets', 'conviction', 'directional', 'modelBasis']) {
         expect(other[key], `${key} on ${range}`).toEqual(year[key]);
       }
       // The chart itself still follows the request.
@@ -212,9 +217,26 @@ describe('one basis for every model', () => {
     expect(payload.history).toHaveLength(20);
     expect(payload.latestClose).toBe(daily.at(-1));
     expect(payload.modelBasis.bars).toBe(20);
-    expect(payload).toMatchObject({ forecast: [], priceTargets: null, directional: null, conviction: { insufficientData: true } });
+    expect(payload).toMatchObject({
+      forecast: [], forecastInputs: { validCloseCount: 20, requiredCloseCount: 126 },
+      priceTargets: null, directional: null, conviction: { insufficientData: true },
+    });
     expect(payload.technicalSummary).toContain('Signal score: not enough history.');
     expect(payload.technicalSummary).not.toContain('Neutral');
+  });
+
+  it('counts finished days only towards a forecast', async () => {
+    daily = wave(126, 100);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-30T18:00:00Z') }); // 13:00 in New York on the last day
+    try {
+      const trading = await computeSignals('AAPL');
+      expect(trading).toMatchObject({ forecast: [], forecastInputs: { validCloseCount: 125, requiredCloseCount: 126 } });
+      expect(trading.conviction).not.toHaveProperty('insufficientData');
+      vi.setSystemTime(new Date('2026-01-30T22:00:00Z'));
+      expect((await computeSignals('AAPL')).forecast).toHaveLength(60);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the direction estimate when the newest bar has no price yet', async () => {
@@ -231,8 +253,12 @@ describe('one basis for every model', () => {
     await expect(computeSignals('AAPL', { range: '1d', interval: '5m' })).rejects.toThrow('Market data is unavailable');
   });
 
-  it.each([['holt', 'drift'], ['simple', 'drift'], ['ar', 'ar']])('reports forecast model %s as %s', async (requested, used) => {
-    expect((await computeSignals('AAPL', { forecastModel: requested })).forecastModel).toBe(used);
+  it.each(['drift', 'ar', 'montecarlo', 'simple', 'arima', 'holt', 'prophet', 'lstm'])('gives the one forecast there is to a link that says %s', async (forecastModel) => {
+    const response = await request(app).get(`/api/analytics/insights?symbol=AAPL&forecastModel=${forecastModel}`);
+    expect(response.status).toBe(200);
+    expect(response.body.forecastModel).toBe('steady');
+    expect(response.body.forecast).toHaveLength(60);
+    for (const gone of ['forecastCloud', 'forecastVol']) expect(response.body).not.toHaveProperty(gone);
   });
 });
 

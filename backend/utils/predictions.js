@@ -1,28 +1,83 @@
-// Forecast models operating on daily closes. No model here sees future data;
-// bands are volatility-derived, not fixed percentages.
+// The forecast: the last price, with a range as wide as this stock's own recent days suggest. Nothing tested
+// beat assuming that the price stays put, so it names no direction. Rules and results: docs/forecast-test.md.
 
 import { hasClose, sessionDate } from './backtesting.js';
-import { addTradingDays, tradingCalendar } from './tradingDays.js';
+import { addTradingDays, finishedSessions, tradingCalendar } from './tradingDays.js';
 
-// Names still found in saved settings and old links. Holt is retired.
-const LEGACY_MODEL_MAP = { simple: 'drift', arima: 'ar', holt: 'drift', prophet: 'drift' };
-export const resolveForecastModel = (model) => LEGACY_MODEL_MAP[model] ?? model;
-// Deterministic models used for walk-forward evaluation / accountability.
-export const FORECAST_MODEL_IDS = ['drift', 'ar'];
-// All models predictFuturePrices can produce, including the stochastic
-// Monte Carlo GBM forecast (which isn't part of walk-forward evaluation).
-export const SUPPORTED_MODEL_IDS = [...FORECAST_MODEL_IDS, 'montecarlo'];
+export const FORECAST_MODEL = 'steady';
+// Names still found in saved settings, old links and the forecast record.
+export const RETIRED_MODELS = ['drift', 'ar', 'montecarlo', 'holt', 'simple', 'arima', 'prophet'];
+export const resolveForecastModel = (name) => (RETIRED_MODELS.includes(name) ? FORECAST_MODEL : name);
+
+// Fewest finished days with a price for a forecast. The daily job asks the same of its model.
+export const MIN_FORECAST_DAYS = 126;
+
+const isPrice = (value) => Number(value) > 0 && Number.isFinite(Number(value));
+
+/** How far each day moved, newest first: the true range less half the return, so that a fall counts for more than a rise. */
+function dayMoves(days) {
+  return days.slice(1).map(({ high, low, close }, i) => {
+    const prices = [days[i].close, close].map(Number);
+    const change = Math.log(prices[1] / prices[0]);
+    if (!isPrice(high) || !isPrice(low)) return 1.75 * Math.abs(change) - 0.5 * change;
+    prices.push(Number(high), Number(low));
+    return Math.log(Math.max(...prices) / Math.min(...prices)) - 0.5 * change;
+  }).reverse();
+}
+
+/**
+ * Half the width of the 80% range, in logs, for each of the next `horizon` days. Day j back counts 1 / (j + h)^2, so a
+ * near day leans on the latest moves and a far one on many. It never narrows further out.
+ */
+function halfWidths(moves, horizon) {
+  let widest = 0.001;
+  return Array.from({ length: horizon }, (_, i) => {
+    const h = i + 1;
+    let total = 0;
+    let weights = 0;
+    moves.forEach((move, k) => {
+      const weight = 1 / (k + 1 + h) ** 2;
+      total += weight * move;
+      weights += weight;
+    });
+    widest = Math.max(widest, (0.87 * Math.sqrt(h) * total) / weights);
+    return widest;
+  });
+}
+
+/**
+ * One point for each of the next `days` trading days: `value` is the last price, `lower` and `upper` the 80% range,
+ * with the 68 and 95% ones beside it. Empty when there is not enough history. `points` are daily bars, oldest first.
+ */
+export function predictFuturePrices(points, days = 60, now = new Date()) {
+  const bars = points.filter(hasClose);
+  // A session still trading sets the last price, but its range so far says little about a whole day.
+  const finished = finishedSessions(bars, now);
+  if (finished.length < MIN_FORECAST_DAYS) return [];
+
+  const last = Number(bars.at(-1).close);
+  // Dates run from the exchange day of the last bar with a price. An unknown exchange counts weekdays.
+  const lastDay = sessionDate(bars.at(-1));
+  const calendar = tradingCalendar(bars);
+  return halfWidths(dayMoves(finished), days).map((width, i) => {
+    const edge = (z) => last * Math.exp((z / 1.282) * width);
+    return {
+      date: addTradingDays(lastDay, i + 1, calendar),
+      value: last,
+      lower: edge(-1.282),
+      upper: edge(1.282),
+      lower68: edge(-0.994),
+      upper68: edge(0.994),
+      lower95: edge(-1.960),
+      upper95: edge(1.960),
+    };
+  });
+}
 
 // ---------------------------------------------------------------------------
-// Shared statistical helpers (from remote's real model implementations)
+// The two methods the site used before, which /evaluate still compares with it
 // ---------------------------------------------------------------------------
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-
-const stdDev = (xs) => {
-  if (xs.length < 2) return 0;
-  const m = mean(xs);
-  return Math.sqrt(xs.reduce((acc, x) => acc + (x - m) ** 2, 0) / (xs.length - 1));
-};
 
 const logReturns = (closes) => {
   const out = [];
@@ -69,157 +124,43 @@ export function fitAR(series, p) {
   return { intercept: beta[0], coefficients: beta.slice(1) };
 }
 
-/**
- * The 68, 80 and 95% ranges `h` sessions ahead, in logs so that they stay above 0 and inside one another.
- * The daily moves add up to sigma^2 * h. The average return comes from only `count` returns, and that
- * uncertainty adds sigma^2 * h^2 / count.
- */
-function rangesAround(value, sigma, h, count) {
-  const spread = sigma * Math.sqrt(h * (1 + h / count));
-  const edge = (z) => value * Math.exp(z * spread);
-  return {
-    lower: edge(-1.282),
-    upper: edge(1.282),
-    lower68: edge(-0.994),
-    upper68: edge(0.994),
-    lower95: edge(-1.960),
-    upper95: edge(1.960),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Monte Carlo helpers (from HEAD — GBM forecast with confidence bands)
-// ---------------------------------------------------------------------------
-function boxMullerNormal() {
-  const u1 = Math.max(1e-10, Math.random());
-  const u2 = Math.random();
-  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-}
-
-function percentileAt(sorted, p) {
-  const idx = Math.floor(p * (sorted.length - 1));
-  return sorted[Math.min(idx, sorted.length - 1)];
-}
-
-// Return the forecast as a bare array (the public contract the test suite and
-// route handlers depend on) while attaching the Monte Carlo `forecastCloud`
-// and `forecastVol` as non-enumerable metadata. This keeps `toEqual([...])`
-// deep-equality clean while letting computeSignals read `forecast.forecastCloud`.
-function withMeta(forecast, forecastCloud = null, forecastVol = null) {
-  Object.defineProperty(forecast, 'forecastCloud', { value: forecastCloud, enumerable: false });
-  Object.defineProperty(forecast, 'forecastVol', { value: forecastVol, enumerable: false });
-  return forecast;
-}
-
-// ---------------------------------------------------------------------------
-// Forecast entry point. Returns an array of forecast points, with
-// `.forecastCloud` / `.forecastVol` attached as non-enumerable metadata.
-// ---------------------------------------------------------------------------
-export function predictFuturePrices(points, _indicator = 'sma', model = 'drift', days = 60) {
-  const resolved = resolveForecastModel(model);
-
-  const bars = points.filter(hasClose);
+function continueReturns(bars, nextReturns) {
   const closes = bars.map((row) => Number(row.close));
-  if (closes.length < 10 || !SUPPORTED_MODEL_IDS.includes(resolved)) return [];
-
-  const horizon = Math.max(1, Math.min(365, Number(days) || 60));
-
-  // Dates run from the exchange day of the last bar with a price. An unknown exchange counts weekdays.
-  const lastDay = sessionDate(bars.at(-1));
-  const calendar = tradingCalendar(bars);
-  const dates = Array.from({ length: horizon }, (_, i) => addTradingDays(lastDay, i + 1, calendar));
-
-  const last = closes.at(-1);
-  const returns = logReturns(closes);
-  const mu = mean(returns);
-  const sigma = stdDev(returns);
-
-  // Monte Carlo GBM forecast with percentile confidence cloud.
-  if (resolved === 'montecarlo') {
-    const N_PATHS = 300;
-
-    const allPaths = Array.from({ length: N_PATHS }, () => {
-      const path = [];
-      let price = last;
-      // Each path has its own average return, as uncertain as in rangesAround. The average is of log
-      // returns, so the usual volatility correction is already in it.
-      const pathMean = mu + (sigma / Math.sqrt(returns.length)) * boxMullerNormal();
-      for (let d = 0; d < horizon; d += 1) {
-        price *= Math.exp(pathMean + sigma * boxMullerNormal());
-        path.push(price);
-      }
-      return path;
-    });
-
-    const p2_5 = [], p5 = [], p10 = [], p16 = [], p25 = [];
-    const p50 = [];
-    const p75 = [], p84 = [], p90 = [], p95 = [], p97_5 = [];
-    for (let d = 0; d < horizon; d += 1) {
-      const dayVals = allPaths.map((p) => p[d]).sort((a, b) => a - b);
-      p2_5.push(percentileAt(dayVals, 0.025));
-      p5.push(percentileAt(dayVals, 0.05));
-      p10.push(percentileAt(dayVals, 0.10));
-      p16.push(percentileAt(dayVals, 0.16));
-      p25.push(percentileAt(dayVals, 0.25));
-      p50.push(percentileAt(dayVals, 0.50));
-      p75.push(percentileAt(dayVals, 0.75));
-      p84.push(percentileAt(dayVals, 0.84));
-      p90.push(percentileAt(dayVals, 0.90));
-      p95.push(percentileAt(dayVals, 0.95));
-      p97_5.push(percentileAt(dayVals, 0.975));
-    }
-
-    const forecastCloud = {
-      dates,
-      p2_5, p5, p10, p16, p25,
-      p50,
-      p75, p84, p90, p95, p97_5,
-    };
-    const forecast = dates.map((date, i) => ({
-      date,
-      value: p50[i],
-      // Central quantile intervals. `lower`/`upper` are the 80% band used by
-      // price targets and forecast accountability throughout the product.
-      lower: p10[i],
-      upper: p90[i],
-      lower68: p16[i],
-      upper68: p84[i],
-      lower95: p2_5[i],
-      upper95: p97_5[i],
-    }));
-
-    return withMeta(forecast, forecastCloud, sigma);
-  }
-
-  // Real statistical models: drift / ar (from remote).
-  let forecastReturns = null;
-  if (resolved === 'ar') {
-    const p = Math.min(5, Math.floor(returns.length / 20) || 1);
-    const fit = fitAR(returns, p);
-    if (fit) {
-      const buf = returns.slice(-p);
-      forecastReturns = [];
-      for (let h = 1; h <= horizon; h += 1) {
-        let r = fit.intercept;
-        for (let j = 0; j < p; j += 1) r += fit.coefficients[j] * buf[buf.length - 1 - j];
-        buf.push(r);
-        forecastReturns.push(r);
-      }
-    }
-  }
-  forecastReturns ??= Array.from({ length: horizon }, () => mu);
-  const values = [];
-  let price = last;
-  forecastReturns.forEach((r) => {
+  let price = closes.at(-1);
+  return nextReturns(logReturns(closes)).map((r) => {
     price *= Math.exp(r);
-    values.push(price);
+    return price;
   });
-
-  const forecast = values.map((value, i) => ({
-    date: dates[i],
-    value,
-    ...rangesAround(value, sigma, i + 1, returns.length),
-  }));
-
-  return withMeta(forecast, null, sigma);
 }
+
+function averageReturn(returns, days) {
+  const average = mean(returns);
+  return Array.from({ length: days }, () => average);
+}
+
+function autoregression(returns, days) {
+  const p = Math.min(5, Math.floor(returns.length / 20) || 1);
+  const fit = fitAR(returns, p);
+  if (!fit) return averageReturn(returns, days);
+  const buf = returns.slice(-p);
+  for (let h = 0; h < days; h += 1) {
+    buf.push(fit.coefficients.reduce((sum, phi, j) => sum + phi * buf[buf.length - 1 - j], fit.intercept));
+  }
+  return buf.slice(p);
+}
+
+/** What /evaluate compares. `predict` takes daily bars that all have a price and gives one for each of the next `days`. */
+export const EVALUATED_METHODS = {
+  [FORECAST_MODEL]: {
+    label: 'Last price kept (used now)',
+    predict: (bars, days) => predictFuturePrices(bars, days).map((point) => point.value),
+  },
+  drift: {
+    label: 'One-year trend (old method)',
+    predict: (bars, days) => continueReturns(bars, (returns) => averageReturn(returns, days)),
+  },
+  ar: {
+    label: 'Autoregression (old method)',
+    predict: (bars, days) => continueReturns(bars, (returns) => autoregression(returns, days)),
+  },
+};
