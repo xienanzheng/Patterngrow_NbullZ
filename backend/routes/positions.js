@@ -1,7 +1,7 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { hasClose, sessionDate } from '../utils/backtesting.js';
-import { fetchQuote, fetchYahooHistory, normalizeSymbol } from '../utils/marketData.js';
+import { fetchQuote, fetchYahooHistory, majorCurrency, normalizeSymbol } from '../utils/marketData.js';
 import { portfolioLimiter } from '../utils/rateLimits.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
@@ -11,12 +11,9 @@ router.use(requireAuth);
 
 const QUOTE_CAP = 30;
 
-// Some exchanges quote in a hundredth of the currency people hold and pay in.
-const MINOR_UNITS = { GBp: 'GBP', GBX: 'GBP', ZAc: 'ZAR', ILA: 'ILS' };
-
 function priceInMajorUnit(symbol, quote) {
   const price = quote?.regularMarketPrice ?? null;
-  const major = MINOR_UNITS[quote?.currency];
+  const major = majorCurrency(quote?.currency);
   if (major) return { currency: major, price: price == null ? null : price / 100 };
   // Without a quote, only a plain US ticker is known to be in dollars: Yahoo adds a
   // suffix (.TO, .L) to every other listing.

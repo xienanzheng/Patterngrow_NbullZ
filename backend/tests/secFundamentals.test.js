@@ -495,14 +495,14 @@ describe('GET /api/analytics/fundamentals', () => {
     const body = await fundamentals(' exmp ');
     expect(body.symbol).toBe('EXMP');
     expect(body.fundamentals).toMatchObject({
-      currency: 'USD', volume: 3000, averageVolume: 2000, observedRangeHigh: 95, partial: true, dataSource: 'yahoo',
+      currency: 'USD', financialCurrency: 'USD', marketCapCurrency: 'USD', volume: 3000, observedRangeHigh: 95, partial: true, dataSource: 'yahoo',
       marketCap: 9400, trailingEps: 4.7, trailingPE: 20, totalRevenue: 4700, netIncome: 470, forwardPE: null,
       filing: { form: '10-Q', periodEnd: '2026-09-30', filed: '2026-10-30', url: expect.stringMatching(/^https:\/\/www\.sec\.gov\//) },
       reasons: {},
     });
     expect(body.fundamentals.sources).toEqual({
       trailingEps: 'sec', totalRevenue: 'sec', netIncome: 'sec', marketCap: 'derived', trailingPE: 'derived',
-      volume: 'derived', averageVolume: 'derived', observedRangeHigh: 'derived', observedRangeLow: 'derived',
+      volume: 'derived', observedRangeHigh: 'derived', observedRangeLow: 'derived',
     });
   });
 

@@ -18,7 +18,7 @@ import {
 } from './indicators.js';
 import { directionalForecast } from './classifier.js';
 import { predictFuturePrices, resolveForecastModel } from './predictions.js';
-import { fetchQuote, fetchYahooHistory } from './marketData.js';
+import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 
 // The score, forecasts and direction model always read this history, whatever the chart shows,
@@ -319,7 +319,6 @@ export async function computeSignals(symbol, options = {}) {
     // Daily bars, so the change is against yesterday's close even on an intraday chart.
     const latest = modelHistory.at(-1);
     const previous = modelHistory.at(-2);
-    const dailyVolumes = modelHistory.slice(-10).map((row) => row.volume).filter(Number.isFinite);
     quote = {
       symbol,
       source: latest?.source ?? 'unknown',
@@ -332,7 +331,7 @@ export async function computeSignals(symbol, options = {}) {
       regularMarketChangePercent:
         latest?.close && previous?.close ? ((latest.close - previous.close) / previous.close) * 100 : null,
       marketCap: null,
-      averageDailyVolume10Day: dailyVolumes.length === 10 ? dailyVolumes.reduce((sum, value) => sum + value, 0) / 10 : null,
+      averageDailyVolume10Day: priorAverageVolume(modelHistory, 10),
     };
   }
 

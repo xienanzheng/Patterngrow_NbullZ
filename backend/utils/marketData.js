@@ -33,6 +33,21 @@ const priceOrNull = (value) => {
   return price > 0 ? price : null;
 };
 
+// Some exchanges quote in a hundredth of the currency people hold and pay in.
+const MINOR_UNITS = { GBp: 'GBP', GBX: 'GBP', ZAc: 'ZAR', ILA: 'ILS' };
+
+/** The whole currency a price quoted in hundredths belongs to; `undefined` for any other currency. */
+export const majorCurrency = (currency) => MINOR_UNITS[currency];
+
+/**
+ * Mean volume of the `count` bars before the latest one, which may still be trading.
+ * `null` unless all of them have a volume.
+ */
+export function priorAverageVolume(rows, count) {
+  const volumes = rows.slice(0, -1).slice(-count).map((row) => finiteNumber(row.volume)).filter((volume) => volume != null);
+  return volumes.length === count ? volumes.reduce((sum, volume) => sum + volume, 0) / count : null;
+}
+
 const safeDate = (timestamp) => {
   const seconds = finiteNumber(timestamp);
   if (seconds == null) return null;
@@ -207,8 +222,6 @@ export async function fetchQuote(rawSymbol) {
   const latest = valid.at(-1);
   const latestIndex = history.indexOf(latest);
   const previous = history[latestIndex - 1];
-  const volumes = history.slice(0, latestIndex + 1).slice(-10)
-    .map((row) => finiteNumber(row.volume)).filter((value) => value != null);
   return {
     symbol,
     regularMarketPrice: latest.close,
@@ -217,7 +230,7 @@ export async function fetchQuote(rawSymbol) {
       previous?.close != null && previous.close !== 0 ? ((latest.close - previous.close) / previous.close) * 100 : null,
     regularMarketVolume: latest.volume,
     marketCap: null,
-    averageDailyVolume10Day: volumes.length ? volumes.reduce((sum, volume) => sum + volume, 0) / volumes.length : null,
+    averageDailyVolume10Day: priorAverageVolume(history.slice(0, latestIndex + 1), 10),
     source: latest.source,
     asOf: latest.date,
     asOfPrecision: latest.datePrecision,
@@ -280,10 +293,9 @@ async function fetchTwelveQuote(symbol) {
 function chartDerivedFundamentals(history) {
   const valid = history.filter((row) => finiteNumber(row.close) != null);
   const latest = valid.at(-1);
-  const recent = valid.slice(-30);
   const highs = valid.map((row) => finiteNumber(row.high)).filter((value) => value != null);
   const lows = valid.map((row) => finiteNumber(row.low)).filter((value) => value != null);
-  const volumes = recent.map((row) => finiteNumber(row.volume)).filter((value) => value != null);
+  const averageVolume = priorAverageVolume(valid, 30);
   const observedRangeHigh = highs.length ? Math.max(...highs) : null;
   const observedRangeLow = lows.length ? Math.min(...lows) : null;
   const spanDays = (Date.parse(latest?.date) - Date.parse(valid[0]?.date)) / 86_400_000;
@@ -294,15 +306,16 @@ function chartDerivedFundamentals(history) {
 
   return {
     currency: latest?.currency ?? null,
+    financialCurrency: null,
+    marketCapCurrency: null,
     marketCap: null,
     trailingPE: null,
     forwardPE: null,
     trailingEps: null,
     forwardEps: null,
     volume: finiteNumber(latest?.volume),
-    averageVolume: volumes.length
-      ? volumes.reduce((sum, volume) => sum + volume, 0) / volumes.length
-      : null,
+    averageVolume,
+    averageVolumeWindow: averageVolume == null ? null : '30 sessions',
     fiftyTwoWeekHigh: coversYear ? observedRangeHigh : null,
     fiftyTwoWeekLow: coversYear ? observedRangeLow : null,
     observedRangeHigh,
@@ -342,7 +355,8 @@ async function chartAndFilingFundamentals(symbol, history) {
     splits: history.splits,
   }) : null;
   const { filing = null, reasons = {}, ...figures } = filed ?? {};
-  const fundamentals = { ...chart, ...figures };
+  const currencies = filing ? { financialCurrency: 'USD', marketCapCurrency: 'USD' } : {};
+  const fundamentals = { ...chart, ...figures, ...currencies };
   const sources = figureSources(fundamentals, (field) => (FILED_FIGURES.includes(field) ? 'sec' : 'derived'));
   return { ...fundamentals, sources, filing, reasons };
 }
@@ -444,6 +458,9 @@ export async function fetchFundamentals(rawSymbol) {
 
   const fundamentals = {
     currency:        price.currency                  ?? null,
+    // The accounts (revenue, debt, statement rows) are in the currency the company reports in.
+    financialCurrency: fd.financialCurrency          ?? null,
+    marketCapCurrency: majorCurrency(price.currency) ?? price.currency ?? null,
     marketCap:       price.marketCap?.raw            ?? null,
     trailingPE:      sd.trailingPE?.raw              ?? null,
     forwardPE:       sd.forwardPE?.raw               ?? null,
@@ -451,6 +468,7 @@ export async function fetchFundamentals(rawSymbol) {
     forwardEps:      ks.forwardEps?.raw              ?? null,
     volume:          price.regularMarketVolume?.raw  ?? null,
     averageVolume:   sd.averageVolume?.raw           ?? null,
+    averageVolumeWindow: sd.averageVolume?.raw == null ? null : '3 months',
     fiftyTwoWeekHigh: sd.fiftyTwoWeekHigh?.raw      ?? null,
     fiftyTwoWeekLow:  sd.fiftyTwoWeekLow?.raw       ?? null,
     beta:            sd.beta?.raw                    ?? null,

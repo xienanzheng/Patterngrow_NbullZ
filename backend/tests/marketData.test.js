@@ -74,7 +74,6 @@ describe('market data fallbacks', () => {
       regularMarketPrice: 102,
       regularMarketPreviousClose: 100,
       regularMarketChangePercent: 2,
-      averageDailyVolume10Day: 1_500,
       source: 'yahoo',
       asOf: '2023-11-15T22:13:20.000Z',
       currency: null,
@@ -90,7 +89,6 @@ describe('market data fallbacks', () => {
       partial: true,
       dataSource: 'yahoo',
       volume: 2_000,
-      averageVolume: 1_500,
       fiftyTwoWeekHigh: null,
       fiftyTwoWeekLow: null,
       observedRangeHigh: 106,
@@ -128,19 +126,67 @@ describe('market data fallbacks', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it('averages only reported volumes and keeps entirely missing volume unavailable', async () => {
-    const payload = structuredClone(chartPayload);
-    payload.chart.result[0].indicators.quote[0].volume = [null, '2000'];
-    vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(unauthorizedResponse('Unavailable'))
-      .mockResolvedValueOnce(new Response(JSON.stringify(payload)))
-      .mockResolvedValueOnce(unauthorizedResponse('Unavailable'))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        chart: { result: [{ ...payload.chart.result[0], indicators: { quote: [{ close: [100, 102] }] } }] },
-      })));
+  describe('average volume (MR-5)', () => {
+    // Yahoo refuses its quote and company endpoints, so both figures come from this many daily bars.
+    const answer = (volumes) => {
+      const payload = { chart: { result: [{
+        timestamp: volumes.map((_, i) => 1_700_000_000 + i * 86_400),
+        indicators: { quote: [{ close: volumes.map(() => 100), volume: volumes }] },
+      }] } };
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => (new URL(url).pathname.startsWith('/v8/')
+        ? new Response(JSON.stringify(payload)) : unauthorizedResponse('Unavailable')));
+    };
+    const FULL_DAY = 50_000_000;
+    const full = (days) => Array(days).fill(FULL_DAY);
 
-    await expect(fetchQuote('AAPL')).resolves.toMatchObject({ averageDailyVolume10Day: 2000 });
-    await expect(fetchQuote('AAPL')).resolves.toMatchObject({ averageDailyVolume10Day: null, regularMarketVolume: null });
+    it('leaves out the latest day, which may still be trading', async () => {
+      // 2.5 million so far today. Counting it would give (9 x 50 + 2.5) / 10 = 45.25 and (29 x 50 + 2.5) / 30 = 48.42 million.
+      answer([...full(30), 2_500_000]);
+      expect((await fetchQuote('AAPL')).averageDailyVolume10Day).toBe(FULL_DAY);
+      expect(await fetchFundamentals('AAPL')).toMatchObject({ averageVolume: FULL_DAY, averageVolumeWindow: '30 sessions' });
+    });
+
+    it('covers exactly the days it names', async () => {
+      // The 10 days before the latest are 10 x 100; the 30 before it are 20 x 400 and those 10: (8000 + 1000) / 30 = 300.
+      answer([9_999, ...Array(20).fill(400), ...Array(10).fill(100), 7]);
+      expect((await fetchQuote('AAPL')).averageDailyVolume10Day).toBe(100);
+      expect((await fetchFundamentals('AAPL')).averageVolume).toBe(300);
+    });
+
+    it.each([
+      ['a listing too new for it', full(10)],
+      ['a day without a volume', [...full(28), null, FULL_DAY, FULL_DAY]],
+    ])('is blank for %s', async (_label, volumes) => {
+      answer(volumes);
+      expect((await fetchQuote('AAPL')).averageDailyVolume10Day).toBeNull();
+      expect(await fetchFundamentals('AAPL')).toMatchObject({ averageVolume: null, averageVolumeWindow: null });
+    });
+  });
+
+  describe('currency of company accounts (MR-6)', () => {
+    const company = async (price, financialData) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ quoteSummary: { result: [{
+        price, financialData, summaryDetail: { averageVolume: { raw: 5_000 } },
+      }] } })));
+      return fetchFundamentals('TEST');
+    };
+
+    it('is the reporting currency, not the currency of the share price', async () => {
+      // A Taiwanese company whose US shares trade in dollars reports in Taiwan dollars.
+      await expect(company({ currency: 'USD', marketCap: { raw: 9e11 } }, { totalRevenue: { raw: 2.894e12 }, financialCurrency: 'TWD' }))
+        .resolves.toMatchObject({ currency: 'USD', marketCapCurrency: 'USD', financialCurrency: 'TWD', averageVolumeWindow: '3 months' });
+    });
+
+    it.each([['GBp', 'GBP'], ['ZAc', 'ZAR'], ['ILA', 'ILS']])('gives market cap in whole units when the price is in %s', async (quoted, major) => {
+      await expect(company({ currency: quoted, marketCap: { raw: 1.7e11 } }, {}))
+        .resolves.toMatchObject({ currency: quoted, marketCapCurrency: major, financialCurrency: null });
+    });
+
+    it('is unknown when no accounts were found', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(unauthorizedResponse('Unavailable'))
+        .mockResolvedValueOnce(new Response(JSON.stringify(chartPayload)));
+      await expect(fetchFundamentals('TEST')).resolves.toMatchObject({ financialCurrency: null, marketCapCurrency: null });
+    });
   });
 
   it('does not bridge missing closes when calculating a fallback daily change', async () => {
