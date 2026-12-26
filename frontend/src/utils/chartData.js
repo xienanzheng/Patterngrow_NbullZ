@@ -64,17 +64,20 @@ export function chartHeight(indicators) {
   return chartPanes(indicators).reduce((sum, pane) => sum + pane.height, TIME_AXIS_HEIGHT);
 }
 
+// In the order of the panes: the chart adds a new pane below the ones it already has.
 const INDICATOR_LINES = {
   sma: (bars) => [{ id: 'sma', label: 'SMA 20', pane: 'price', color: '#22d3ee', values: calculateSMA(bars, 20) }],
   bollinger: (bars) => {
     const { upper, lower } = calculateBollingerBands(bars, 20, 2);
-    const style = { pane: 'price', color: '#8b5cf6', dash: 'dashed', width: 1 };
+    const style = { pane: 'price', color: '#8b5cf6', dash: 'dashed', thickness: 1 };
     return [
       { id: 'bollingerUpper', label: 'Bollinger upper', ...style, values: upper },
       { id: 'bollingerLower', label: 'Bollinger lower', ...style, values: lower },
     ];
   },
-  vwap: (bars) => [{ id: 'vwap', label: 'VWAP', pane: 'price', color: '#db2777', values: calculateVWAP(bars) }],
+  vwap: (bars, interval) => [{
+    id: 'vwap', label: isIntraday(interval) ? 'VWAP' : 'VWAP (14-bar rolling)', pane: 'price', color: '#db2777', values: calculateVWAP(bars),
+  }],
   rsi: (bars) => [{ id: 'rsi', label: 'RSI 14', pane: 'rsi', color: '#f97316', values: calculateRSI(bars) }],
   macd: (bars) => {
     const { macd, signal } = calculateMACD(bars);
@@ -92,14 +95,19 @@ const INDICATOR_LINES = {
   },
 };
 
-/** Lines for the chosen indicators, worked out from the bars that have a price. */
-export function indicatorSeries(bars, indicators) {
-  const priced = bars.filter(hasPrice);
-  return indicators.flatMap((id) => INDICATOR_LINES[id]?.(priced) ?? []).map(({ values, ...line }) => ({
+/**
+ * Lines for the chosen indicators, worked out from the bars that have a price.
+ * `warmup` are the bars before the chart starts: the averages need them to settle,
+ * but nothing is drawn for them.
+ */
+export function indicatorSeries(bars, indicators, { warmup = [], interval } = {}) {
+  const start = bars[0]?.time;
+  const priced = [...warmup.filter((bar) => bar.time < start), ...bars].filter(hasPrice);
+  return Object.keys(INDICATOR_LINES).filter((id) => indicators.includes(id)).flatMap((id) => INDICATOR_LINES[id](priced, interval)).map(({ values, ...line }) => ({
     ...line,
     points: priced
       .map((bar, index) => ({ time: bar.time, value: values[index] }))
-      .filter((point) => Number.isFinite(point.value)),
+      .filter((point) => point.time >= start && Number.isFinite(point.value)),
   }));
 }
 
@@ -195,19 +203,30 @@ export function moveView(view, key) {
 
 /**
  * Headlines on each bar: the last one that started by the time of publication.
- * Weekend news counts for the last session. An intraday chart takes only
- * headlines from the day of the bar.
+ * Weekend news counts for the last session. An intraday chart takes only headlines
+ * from a day it shows; those from before the open belong to the first bar.
  */
 export function headlineCounts(news, bars, timeZone) {
   const priced = bars.filter(hasPrice);
-  const intraday = typeof priced[0]?.time === 'number';
   const dayOf = (date) => barTime({ date, exchangeTimezone: timeZone }, '1d');
+  const barsOfDay = new Map();
+  if (typeof priced[0]?.time === 'number') {
+    for (const bar of priced) {
+      const day = dayOf(new Date(bar.time * 1000).toISOString());
+      barsOfDay.set(day, [...(barsOfDay.get(day) ?? []), bar]);
+    }
+  }
+  const barFor = (publishedAt) => {
+    const day = dayOf(publishedAt);
+    if (day == null) return null;
+    if (!barsOfDay.size) return priced.findLast((bar) => bar.time <= day);
+    const session = barsOfDay.get(day);
+    return session?.findLast((bar) => bar.time <= Date.parse(publishedAt) / 1000) ?? session?.[0];
+  };
   const counts = new Map();
   for (const { publishedAt } of news ?? []) {
-    const published = intraday ? barTime({ date: publishedAt }, '1m') : dayOf(publishedAt);
-    const bar = published == null ? null : priced.findLast((item) => item.time <= published);
-    if (!bar || (intraday && dayOf(new Date(bar.time * 1000).toISOString()) !== dayOf(publishedAt))) continue;
-    counts.set(bar.time, (counts.get(bar.time) ?? 0) + 1);
+    const bar = barFor(publishedAt);
+    if (bar) counts.set(bar.time, (counts.get(bar.time) ?? 0) + 1);
   }
   return counts;
 }
@@ -229,10 +248,10 @@ export function buildMarkers({ signals, news, bars, timeZone }) {
 // Words and numbers
 // ---------------------------------------------------------------------------
 
-/** Decimals the price axis needs for the closes it shows. */
-export function pricePrecision(bars) {
-  const closes = bars.filter(hasPrice).map((bar) => bar.close);
-  return closes.length ? priceDecimals(Math.min(...closes)) : 2;
+/** Decimals for an axis that shows `low` to `high`: as a price, and enough to tell its labels apart. */
+export function axisDecimals(low, high) {
+  const step = (high - low) / 10;
+  return Math.max(priceDecimals(Math.max(Math.abs(low), Math.abs(high))), step > 0 ? Math.ceil(-Math.log10(step)) : 0);
 }
 
 const intradayFormat = (timeZone, options) => {

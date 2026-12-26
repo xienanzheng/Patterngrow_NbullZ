@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   alignCompare,
+  axisDecimals,
   barSummary,
   barTime,
   buildMarkers,
   chartHeight,
+  chartPanes,
   chartTimes,
   describeView,
   forecastLine,
@@ -13,7 +15,6 @@ import {
   indicatorSeries,
   logicalToTime,
   moveView,
-  pricePrecision,
   timeToLogical,
   toBars,
   viewChange,
@@ -124,6 +125,32 @@ describe('indicator lines', () => {
   it('has no line to draw for a stock listed a few days ago', () => {
     const lines = indicatorSeries(toBars(days([10, 11, 12]), '1d'), ['sma', 'bollinger', 'rsi']);
     expect(lines.every((line) => line.points.length === 0)).toBe(true);
+  });
+
+  it('lists the lines from the top pane down, in whatever order they were chosen', () => {
+    // The chart can only add a pane below the ones it has: MACD first ended up in the RSI pane.
+    const bars = toBars(days(Array.from({ length: 60 }, (_, index) => 100 + index)), '1d');
+    const chosen = ['stochastic', 'macd', 'rsi', 'vwap'];
+    const panes = indicatorSeries(bars, chosen).map((line) => line.pane);
+    expect([...new Set(panes)]).toEqual(chartPanes(chosen).map((pane) => pane.id).filter((id) => id !== 'volume'));
+  });
+
+  it('settles on the earlier bars and never draws them', () => {
+    const rows = days(Array.from({ length: 60 }, (_, index) => 100 + index));
+    const [warmup, bars] = [toBars(rows.slice(0, 40), '1d'), toBars(rows.slice(40), '1d')];
+    expect(indicatorSeries(bars, ['sma'])[0].points).toHaveLength(1); // only the 20th of 20 bars
+    const [sma] = indicatorSeries(bars, ['sma'], { warmup, interval: '1d' });
+    expect(sma.points).toHaveLength(20);
+    expect(sma.points[0]).toEqual({ time: bars[0].time, value: 130.5 }); // closes 121 to 140
+    for (const line of indicatorSeries(bars, ['bollinger', 'rsi', 'macd', 'stochastic', 'vwap'], { warmup, interval: '1d' })) {
+      expect(line.points.map((point) => point.time)).toEqual(bars.map((bar) => bar.time));
+    }
+  });
+
+  it('names VWAP for what it is on each kind of chart', () => {
+    const label = (interval) => indicatorSeries(toBars(days([1, 2]), '1d'), ['vwap'], { interval })[0].label;
+    expect(['1d', '1wk', '1mo'].map(label)).toEqual(Array(3).fill('VWAP (14-bar rolling)'));
+    expect(['5m', '15m'].map(label)).toEqual(['VWAP', 'VWAP']);
   });
 
   it('reserves height for the panes that will be shown', () => {
@@ -265,6 +292,15 @@ describe('markers', () => {
     expect([...headlineCounts(news, fiveMinutes, NEW_YORK).keys()]).toEqual([fiveMinutes[0].time]);
   });
 
+  it('puts headlines from before the open on the first bar of that day', () => {
+    const at = (iso) => ({ time: Date.parse(iso) / 1000, close: 1 });
+    const bars = [at('2026-12-23T14:30Z'), at('2026-12-23T20:45Z'), at('2026-12-24T14:30Z'), at('2026-12-24T14:45Z')];
+    const barFor = (publishedAt) => [...headlineCounts([{ publishedAt }], bars, NEW_YORK).keys()];
+    expect(barFor('2026-12-24T11:00:00.000Z')).toEqual([bars[2].time]); // 6:00 in New York
+    expect(barFor('2026-12-23T12:00:00.000Z')).toEqual([bars[0].time]);
+    expect(barFor('2026-12-24T02:00:00.000Z')).toEqual([bars[1].time]); // the evening of the 23rd
+  });
+
   it('leaves a headline from another day off an intraday chart', () => {
     const lastBar = [{ time: Date.parse('2026-12-24T18:00Z') / 1000, close: 1 }];
     const published = (publishedAt) => headlineCounts([{ publishedAt }], lastBar, NEW_YORK).size;
@@ -322,18 +358,27 @@ describe('legend', () => {
     expect(barSummary([], null)).toBeNull();
   });
 
-  it('gives the price axis the decimals its prices need', () => {
-    expect(pricePrecision([{ time: 'a' }, { close: 210 }])).toBe(2);
-    expect(pricePrecision([{ close: 0.42 }, { close: 1.2 }])).toBe(4);
-    expect(pricePrecision([])).toBe(2);
-  });
-
   it('writes dates without shifting them and intraday times in the exchange zone', () => {
     expect(formatBarTime('2026-12-24', { interval: '1d' })).toBe('Dec 24, 2026');
     expect(formatBarTime('2026-12-01', { interval: '1mo' })).toBe('Dec 2026');
     expect(formatBarTime(Date.UTC(2026, 11, 24, 15, 30) / 1000, { interval: '5m', timeZone: NEW_YORK })).toBe('Dec 24, 10:30 EST');
     expect(formatBarTime(Date.UTC(2026, 11, 24, 15, 30) / 1000, { interval: '5m' })).toBe('Dec 24, 15:30 UTC');
     expect(formatBarTime(Date.UTC(2026, 11, 24, 15, 30) / 1000, { interval: '5m', timeZone: 'Not/AZone' })).toBe('Dec 24, 15:30 UTC');
+  });
+});
+
+describe('axis decimals', () => {
+  it('follow the prices in view, not the oldest price of the whole history', () => {
+    expect(axisDecimals(240, 257)).toBe(2);
+    expect(axisDecimals(0.1, 257)).toBe(2); // was 4, so today's price read 257.2414
+    expect(axisDecimals(0.42, 0.61)).toBe(4);
+    expect(axisDecimals(0.00000812, 0.00000905)).toBe(9);
+  });
+
+  it('are enough to tell neighbouring labels apart when the view is narrow', () => {
+    expect(axisDecimals(1.084, 1.0862)).toBe(4);
+    expect(axisDecimals(-0.004, 0.006)).toBe(6);
+    expect(axisDecimals(50, 50)).toBe(2); // one flat price
   });
 });
 

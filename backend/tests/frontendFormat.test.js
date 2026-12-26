@@ -69,6 +69,7 @@ describe('numbers and changes', () => {
     expect(formatChange(-0.003)).toBe('0.00%');
     expect(formatNumber(-0.003)).toBe('0');
     expect(formatNumber(-0.00001, 4)).toBe('0');
+    expect(formatNumber(-0.003, 2, { fixed: true })).toBe('0.00');
     expect(formatSigned(-0.001)).toBe('0.00');
   });
 

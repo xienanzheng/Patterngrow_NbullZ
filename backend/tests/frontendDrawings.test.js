@@ -4,6 +4,7 @@ import {
   describeDrawing,
   drawingShape,
   hitDrawing,
+  hasOneBar,
   isComplete,
   loadDrawings,
   MAX_DRAWINGS,
@@ -108,6 +109,13 @@ describe('drawing a line', () => {
     expect(addPoint(pending, 'trend-line', { ...start })).toBe(pending);
   });
 
+  it('needs two different bars for an extended line, because one bar gives it no slope', () => {
+    const pending = addPoint(null, 'extended-line', start);
+    expect(addPoint(pending, 'extended-line', { ...start, price: 140 })).toBe(pending);
+    const line = addPoint(pending, 'extended-line', end);
+    expect(moveHandle(line, 1, { ...start, price: 140 })).toBe(line);
+  });
+
   it('moves one end and leaves the other', () => {
     const moved = moveHandle(trend, 1, { time: '2026-07-01', price: 130 });
     expect(moved.points).toEqual([start, { time: '2026-07-01', price: 130 }]);
@@ -127,11 +135,22 @@ describe('line shapes on screen', () => {
     });
   });
 
-  it('carries an extended line to both edges, also when it is vertical', () => {
+  it('carries an extended line to both edges', () => {
     const { from, to } = drawingShape(line('extended-line'), project, size);
     expect([from.x, from.y, to.x, to.y]).toEqual([0, 125, 400, -75]);
-    const vertical = { ...line('extended-line'), points: [{ time: '2026-04-20', price: 100 }, { time: '2026-04-20', price: 120 }] };
-    expect(drawingShape(vertical, project, size)).toMatchObject({ from: { x: 50, y: 0 }, to: { x: 50, y: 200 } });
+  });
+
+  it('does not draw an extended line whose ends fall on one bar, and says which lines those are', () => {
+    const extended = line('extended-line'); // 20 April to 9 June
+    const oneBar = ({ price }) => ({ x: 50, y: 200 - price });
+    expect(drawingShape(extended, oneBar, size)).toBeNull();
+    expect(hitDrawing([extended], oneBar, size, { x: 50, y: 90 })).toBeNull();
+    const [months, years] = [['2026-04-01', '2026-05-01', '2026-06-01'], ['2025-01-01', '2026-01-01', '2027-01-01']];
+    expect(hasOneBar(extended, months)).toBe(false);
+    expect(hasOneBar(extended, years)).toBe(true);
+    // These still have something to show.
+    expect(hasOneBar(line('trend-line'), years)).toBe(false);
+    expect(hasOneBar(horizontal, years)).toBe(false);
   });
 
   it('draws a horizontal line across the chart, without end handles', () => {

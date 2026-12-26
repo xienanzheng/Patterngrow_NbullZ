@@ -879,6 +879,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                 <PriceChart
                   symbol={symbol}
                   history={stockData}
+                  warmup={payload?.warmup}
                   interval={shownInterval}
                   indicators={selectedIndicators}
                   forecast={showForecast ? forecastPoints : NO_ROWS}

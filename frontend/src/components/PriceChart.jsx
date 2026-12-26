@@ -14,6 +14,7 @@ import {
 } from 'lightweight-charts';
 import {
   alignCompare,
+  axisDecimals,
   barSummary,
   barTime,
   buildMarkers,
@@ -29,13 +30,12 @@ import {
   isIntraday,
   logicalToTime,
   moveView,
-  pricePrecision,
   toBars,
   viewChange,
 } from '../utils/chartData';
 import { BandPrimitive, DrawingsPrimitive, setScaleModes } from '../utils/chartPrimitives';
-import { addPoint, describeDrawing, isComplete, MAX_DRAWINGS, moveHandle } from '../utils/drawings';
-import { formatChange, formatCompact, formatPrice } from '../utils/format';
+import { addPoint, describeDrawing, hasOneBar, isComplete, MAX_DRAWINGS, moveHandle } from '../utils/drawings';
+import { formatChange, formatCompact, formatNumber, formatPrice } from '../utils/format';
 
 const NONE = [];
 const FONT = 'ui-sans-serif, system-ui, sans-serif';
@@ -67,15 +67,37 @@ const CHART_OPTIONS = {
 };
 
 
+const extent = (values) => (values.length ? [Math.min(...values), Math.max(...values)] : null);
+
+// Characters the longest value needs. The numbers in the legend keep this width, so
+// its lines do not wrap differently, and move the chart, from one bar to the next.
+const widest = (values, format) => Math.max(2, ...(extent(values) ?? []).map((value) => format(value).length));
+
+function legendWidths(bars, dateOf) {
+  const priced = bars.filter((bar) => bar.close != null);
+  const changes = priced.slice(1).map((bar, index) => (bar.close / priced[index].close - 1) * 100);
+  return {
+    date: bars.length ? dateOf(bars.at(-1).time).length + 1 : 0,
+    price: widest(priced.flatMap((bar) => [bar.low, bar.high]), formatPrice),
+    change: widest(changes, formatChange),
+    volume: 6, // 999.9M
+  };
+}
+
 /** Everything the chart draws, worked out from the props. */
-function buildModel({ history, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol }) {
+function buildModel({ history, warmup, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol }) {
   const bars = toBars(history, interval);
   const timeZone = history.at(-1)?.exchangeTimezone ?? null;
   const comparePoints = compare ? alignCompare(compare.history, bars, interval) : NONE;
   // In % mode every line starts from its own first value, so an average or a
   // forecast would no longer sit where it belongs on the price.
   const comparing = comparePoints.some((point) => point.value != null);
-  const lines = indicatorSeries(bars, indicators);
+  const lines = indicatorSeries(bars, indicators, { warmup: toBars(warmup, interval), interval }).map((line) => {
+    const range = extent(line.points.map((point) => point.value));
+    const decimals = line.pane === 'macd' && range ? axisDecimals(...range) : 2;
+    const format = line.pane === 'price' ? formatPrice : (value) => formatNumber(value, decimals, { fixed: true });
+    return { ...line, decimals, format, width: widest(range ?? [], format) };
+  });
   const source = { history, bars, interval };
   const forecastPoints = comparing ? NONE : forecastLine(forecast, source);
   const secondPoints = comparing ? NONE : forecastLine(secondOpinion, source);
@@ -99,9 +121,24 @@ function buildModel({ history, interval, indicators, forecast, secondOpinion, si
     }),
     headlines: headlineCounts(news, bars, timeZone),
     times: chartTimes(bars, forecastPoints, secondPoints),
-    precision: pricePrecision(bars),
+    widths: legendWidths(bars, (time) => formatBarTime(time, { interval, timeZone })),
     viewKey: `${symbol} ${interval} ${bars[0]?.time}`,
   };
+}
+
+const axisFormat = (decimals) => ({
+  type: 'custom', formatter: (value) => formatNumber(value, decimals, { fixed: true }), minMove: 10 ** -decimals,
+});
+
+/** Gives the price axis the decimals that the prices in view need. */
+function fitAxis(handle) {
+  const { view, bars } = handle;
+  const inView = view ? bars.slice(Math.max(Math.ceil(view.from), 0), Math.max(Math.floor(view.to) + 1, 0)) : bars;
+  const range = extent(inView.flatMap((bar) => (bar.close == null ? [] : [bar.low, bar.high])));
+  const decimals = range ? axisDecimals(...range) : handle.decimals; // only the forecast is in view
+  if (decimals === handle.decimals) return;
+  handle.decimals = decimals;
+  handle.priceSeries.forEach((series) => series.applyOptions({ priceFormat: axisFormat(decimals) }));
 }
 
 /** Replaces every series on the chart. The chart itself, its size and its view stay. */
@@ -114,22 +151,21 @@ function drawModel(handle, model) {
   });
 
   const { bars, times, timeZone, interval } = model;
-  const decimals = { minimumFractionDigits: model.precision, maximumFractionDigits: model.precision };
-  const priceNumber = new Intl.NumberFormat('en-US', decimals);
-  const priceFormat = { type: 'custom', formatter: (value) => priceNumber.format(value), minMove: 10 ** -model.precision };
   const paneAt = (id) => model.panes.findIndex((pane) => pane.id === id);
-  const addLine = ({ color, dash, width = 2, points, pane = 'price', ...options }) => {
+  const priceSeries = [];
+  handle.priceSeries = NONE; // the view can change while the new series are being added
+  const addLine = ({ color, dash, thickness = 2, points, pane = 'price', ...options }) => {
     const series = chart.addSeries(LineSeries, {
       color,
-      lineWidth: width,
+      lineWidth: thickness,
       lineStyle: LINE_STYLES[dash] ?? LineStyle.Solid,
       lastValueVisible: false,
       priceLineVisible: false,
       crosshairMarkerVisible: false,
-      ...(pane === 'price' ? { priceFormat } : {}),
       ...options,
     }, paneAt(pane));
     series.setData(points);
+    if (pane === 'price') priceSeries.push(series);
     return series;
   };
 
@@ -150,19 +186,20 @@ function drawModel(handle, model) {
       downColor: '#ef4444',
       borderDownColor: '#ef4444',
       wickDownColor: '#ef4444',
-      priceFormat,
     }, 0);
     main.setData(bars);
+    priceSeries.push(main);
   }
 
   chart.addSeries(HistogramSeries, {
     color: '#71717a', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
   }, paneAt('volume')).setData(bars.map(({ time, volume }) => (volume == null ? { time } : { time, value: volume })));
 
-  for (const { id, pane, color, dash, width, points } of model.lines) {
+  for (const { id, pane, color, dash, thickness, points, decimals } of model.lines) {
     const percent = pane === 'rsi' || pane === 'stochastic';
     const series = addLine({
-      pane, color, dash, width, points,
+      pane, color, dash, thickness, points,
+      ...(pane === 'macd' ? { priceFormat: axisFormat(decimals) } : {}),
       ...(percent ? { autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) } : {}),
     });
     if (id === 'rsi') {
@@ -218,6 +255,8 @@ function drawModel(handle, model) {
     handle.viewKey = model.viewKey;
     resetView(handle);
   }
+  Object.assign(handle, { bars, priceSeries, decimals: null });
+  fitAxis(handle);
 }
 
 function resetView(handle) {
@@ -234,12 +273,13 @@ function Swatch({ color, dash }) {
   );
 }
 
-function LegendItem({ label, color, dash, children }) {
+/** `width` is in characters; see legendWidths. */
+function LegendItem({ label, color, dash, width, children }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       {color ? <Swatch color={color} dash={dash} /> : null}
       <span className="text-zinc-400">{label}</span>
-      <span className="text-zinc-100">{children}</span>
+      <span className="inline-block text-zinc-100" style={{ minWidth: width ? `${width}ch` : undefined }}>{children}</span>
     </span>
   );
 }
@@ -247,22 +287,19 @@ function LegendItem({ label, color, dash, children }) {
 const pointAt = (points, time) => points.find((point) => point.time === time);
 
 function Legend({ model, time, view }) {
-  const { bars, interval, timeZone, compare } = model;
+  const { bars, interval, timeZone, compare, widths } = model;
   const bar = barSummary(bars, time);
   const at = bar?.time;
   const date = (value) => formatBarTime(value, { interval, timeZone });
   const change = bar?.changePercent ?? null;
-  const headlines = model.headlines.get(at);
 
   // Under the pointer inside the forecast; otherwise where the forecast ends.
   const ahead = ({ label, color, dash }, points) => {
+    const text = ({ time: day, value, lower, upper }) => `${formatPrice(value)}${
+      lower != null && upper != null ? ` (80% range ${formatPrice(lower)} to ${formatPrice(upper)})` : ''} on ${date(day)}`;
     const point = points.slice(1).find((item) => item.time === time) ?? points.at(-1);
     return point ? (
-      <LegendItem label={`${label} ${date(point.time)}`} color={color} dash={dash}>
-        {formatPrice(point.value)}
-        {point.lower != null && point.upper != null
-          ? ` (80% range ${formatPrice(point.lower)} to ${formatPrice(point.upper)})` : ''}
-      </LegendItem>
+      <LegendItem label={label} color={color} dash={dash} width={text(points.at(-1)).length}>{text(point)}</LegendItem>
     ) : null;
   };
 
@@ -274,30 +311,27 @@ function Legend({ model, time, view }) {
   return (
     <div className="space-y-1 text-xs">
       <p className="flex flex-wrap gap-x-3 gap-y-1">
-        <span className="font-semibold text-zinc-100">{date(at)}</span>
+        <span className="font-semibold text-zinc-100" style={{ minWidth: `${widths.date}ch` }}>{date(at)}</span>
         {['Open', 'High', 'Low', 'Close'].map((label) => (
-          <LegendItem key={label} label={label}>{formatPrice(bar?.[label.toLowerCase()])}</LegendItem>
+          <LegendItem key={label} label={label} width={widths.price}>{formatPrice(bar?.[label.toLowerCase()])}</LegendItem>
         ))}
-        <LegendItem label="Change">
+        <LegendItem label="Change" width={widths.change}>
           <span className={!change ? '' : change > 0 ? 'text-emerald-400' : 'text-red-400'}>{formatChange(change)}</span>
         </LegendItem>
-        <LegendItem label="Volume">{formatCompact(bar?.volume)}</LegendItem>
-        {model.headlines.size ? <LegendItem label="Headlines">{headlines ?? '--'}</LegendItem> : null}
+        <LegendItem label="Volume" width={widths.volume}>{formatCompact(bar?.volume)}</LegendItem>
+        {model.headlines.size ? <LegendItem label="Headlines" width={2}>{model.headlines.get(at) ?? '--'}</LegendItem> : null}
       </p>
       <p className="flex flex-wrap gap-x-3 gap-y-1">
         {compared.map((item) => (
-          <LegendItem key={item.symbol} label={item.symbol} color={item.color}>
+          <LegendItem key={item.symbol} label={item.symbol} color={item.color} width={widths.date + 14}>
             {formatChange(item.change?.percent)}{item.change ? ` since ${date(item.change.from)}` : ''}
           </LegendItem>
         ))}
-        {model.lines.map((line) => {
-          const value = pointAt(line.points, at)?.value;
-          return (
-            <LegendItem key={line.id} label={line.label} color={line.color} dash={line.dash}>
-              {formatPrice(value)}
-            </LegendItem>
-          );
-        })}
+        {model.lines.map((line) => (
+          <LegendItem key={line.id} label={line.label} color={line.color} dash={line.dash} width={line.width}>
+            {line.format(pointAt(line.points, at)?.value)}
+          </LegendItem>
+        ))}
         {ahead(FORECAST, model.forecast)}
         {ahead(SECOND_OPINION, model.secondOpinion)}
       </p>
@@ -311,6 +345,7 @@ const CONTROL = 'min-h-10 shrink-0 rounded-md bg-zinc-800 px-3 text-xs font-semi
  * Price, volume and oscillators on one time axis.
  *
  * - `history` and `signals` are the server's rows, one signal for each row.
+ * - `warmup` are earlier rows that only settle the indicators; they are never drawn.
  * - `forecast` and `secondOpinion` are points `{ date, value, lower, upper }`
  *   already spaced for `interval` (see forecastForInterval).
  * - `compare` is `{ symbol, history }` or null.
@@ -318,6 +353,7 @@ const CONTROL = 'min-h-10 shrink-0 rounded-md bg-zinc-800 px-3 text-xs font-semi
  */
 export default function PriceChart({
   history = NONE,
+  warmup = NONE,
   interval,
   indicators = NONE,
   forecast = NONE,
@@ -342,10 +378,11 @@ export default function PriceChart({
   const [selectedId, setSelectedId] = useState(null);
 
   const model = useMemo(
-    () => buildModel({ history, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol }),
-    [history, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol],
+    () => buildModel({ history, warmup, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol }),
+    [history, warmup, interval, indicators, forecast, secondOpinion, signals, news, compare, chartType, symbol],
   );
   const selected = drawings.find((line) => line.id === selectedId) ?? null;
+  const notDrawn = model.times.length ? drawings.filter((line) => hasOneBar(line, model.times)).length : 0;
 
   // The chart's own event handlers live as long as the chart and read the newest props here.
   useEffect(() => {
@@ -357,7 +394,9 @@ export default function PriceChart({
     const chart = createChart(container, CHART_OPTIONS);
     const layer = new DrawingsPrimitive();
     // `moved` means the user zoomed or panned, so a redraw must keep their view.
-    const handle = { chart, layer, main: null, view: null, viewKey: null, moved: false };
+    const handle = {
+      chart, layer, main: null, bars: NONE, priceSeries: NONE, decimals: null, view: null, viewKey: null, moved: false,
+    };
     handleRef.current = handle;
     let press = null;
 
@@ -369,11 +408,11 @@ export default function PriceChart({
       return { x, y, inside: x >= 0 && y >= 0 && x <= chart.timeScale().width() && y <= rect.height };
     };
     const anchorAt = ({ x, y }) => {
-      const { times, precision } = latest.current.model;
+      const { times } = latest.current.model;
       const logical = chart.timeScale().coordinateToLogical(x);
       const price = handle.main?.coordinateToPrice(y);
       if (logical == null || price == null || !times.length) return null;
-      const rounded = Number(price.toFixed(precision));
+      const rounded = Number(price.toFixed(handle.decimals ?? 2));
       return rounded > 0 ? { time: logicalToTime(logical, times), price: rounded } : null;
     };
 
@@ -452,6 +491,7 @@ export default function PriceChart({
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       if (!range) return;
       handle.view = range;
+      fitAxis(handle);
       setVisible(range);
     });
 
@@ -551,6 +591,12 @@ export default function PriceChart({
       </p>
       {model.linesHidden ? (
         <p className="mt-2 text-xs text-zinc-400">Price averages, bands and the forecast are hidden while you compare.</p>
+      ) : null}
+      {notDrawn ? (
+        <p role="status" className="mt-2 text-xs text-zinc-400">
+          {notDrawn === 1 ? '1 extended line is not drawn here, because both of its ends fall on the same bar.'
+            : `${notDrawn} extended lines are not drawn here, because both ends of each fall on the same bar.`} Choose a shorter period to see {notDrawn === 1 ? 'it' : 'them'}.
+        </p>
       ) : null}
       {compare && !model.compare && model.bars.length ? (
         <p role="status" className="mt-2 text-xs text-amber-200">{compare.symbol} has no prices for the dates on this chart.</p>

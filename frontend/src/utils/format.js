@@ -40,10 +40,10 @@ export function formatCompact(value) {
   return value.toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1, signDisplay: 'negative' }).replace('-', MINUS);
 }
 
-/** A plain number with at most `decimals` decimals. */
-export function formatNumber(value, decimals = 2) {
+/** A plain number with at most `decimals` decimals, or exactly that many when `fixed`. */
+export function formatNumber(value, decimals = 2, { fixed = false } = {}) {
   if (!isNumber(value)) return NO_VALUE;
-  return `${signOf(value, decimals, '')}${digits(Math.abs(value), 0, decimals)}`;
+  return `${signOf(value, decimals, '')}${digits(Math.abs(value), fixed ? decimals : 0, decimals)}`;
 }
 
 /** A score or a difference, always with its sign. */

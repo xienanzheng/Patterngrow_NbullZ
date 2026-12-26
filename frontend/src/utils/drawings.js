@@ -1,4 +1,4 @@
-import { formatBarTime } from './chartData.js';
+import { formatBarTime, timeToLogical } from './chartData.js';
 import { formatPrice } from './format.js';
 
 // A drawing is `{ id, type, points: [{ time, price }] }`: one point for a
@@ -55,24 +55,35 @@ export function addPoint(pending, type, point) {
   }
   const [start] = pending.points;
   if (start.time === point.time && start.price === point.price) return pending;
-  return { ...pending, points: [start, point] };
+  const line = { ...pending, points: [start, point] };
+  return hasOneTime(line) ? pending : line;
 }
 
+/** The line with one end somewhere else; unchanged where it could not be drawn. */
 export function moveHandle(line, handle, point) {
-  return { ...line, points: line.points.map((current, index) => (index === handle ? point : current)) };
+  const moved = { ...line, points: line.points.map((current, index) => (index === handle ? point : current)) };
+  return hasOneTime(moved) ? line : moved;
+}
+
+// An extended line gets its slope from two different bars.
+const hasOneTime = ({ type, points: [start, end] }) => type === 'extended-line' && start.time === end.time;
+
+/** Whether an extended line cannot be drawn on this chart, because one bar covers both of its ends. */
+export function hasOneBar({ type, points: [start, end] }, times) {
+  return type === 'extended-line' && timeToLogical(start.time, times) === timeToLogical(end.time, times);
 }
 
 /**
- * Where a line runs on screen, or null while the chart cannot place it.
+ * Where a line runs on screen, or null where the chart cannot place it.
  * `project` turns `{ time, price }` into `{ x, y }`, or null.
  */
-export function drawingShape(line, project, { width, height }) {
+export function drawingShape(line, project, { width }) {
   const [start, end] = line.points.map(project);
   if (!start || (line.points.length > 1 && !end)) return null;
   if (line.type === 'horizontal') return { from: { x: 0, y: start.y }, to: { x: width, y: start.y }, handles: [] };
   const handles = [start, end];
   if (line.type !== 'extended-line') return { from: start, to: end, handles };
-  if (start.x === end.x) return { from: { x: start.x, y: 0 }, to: { x: start.x, y: height }, handles };
+  if (start.x === end.x) return null; // one bar covers both ends, so there is no slope to extend
   const slope = (end.y - start.y) / (end.x - start.x);
   const yAt = (x) => start.y + slope * (x - start.x);
   return { from: { x: 0, y: yAt(0) }, to: { x: width, y: yAt(width) }, handles };
