@@ -39,3 +39,26 @@ describe('assistant headlines', () => {
     expect((await buildAssistantContext('AAPL')).split('\n')).toContain(line);
   });
 });
+
+describe('assistant figures', () => {
+  const lines = async (insights) => {
+    getNews.mockResolvedValue({ status: 'empty', news: [] });
+    computeSignals.mockResolvedValue({ dataSource: 'yahoo', generatedAt: '2026-12-01T15:00:00.000Z', ...insights });
+    return (await buildAssistantContext('AAPL')).split('\n');
+  };
+
+  it('gives the signal score with its votes', async () => {
+    expect(await lines({ conviction: { label: 'Buy', score: 0.2, votes: { sma: 1, rsi: 0 } } }))
+      .toContain('Signal score (-1 to +1): 0.2, Buy (votes sma:1 rsi:0).');
+  });
+
+  it('says a score was not calculated instead of neutral', async () => {
+    const context = await lines({ conviction: { label: 'Not enough history', score: 0, votes: { sma: 0 }, insufficientData: true } });
+    expect(context).toContain('Signal score: not calculated, not enough price history.');
+    expect(context.join()).not.toMatch(/neutral|score 0/i);
+  });
+
+  it('names the MACD histogram', async () => {
+    expect((await lines({ indicatorSnapshots: { macd: { divergence: 0.5 } } })).join()).toContain('MACD histogram 0.50,');
+  });
+});

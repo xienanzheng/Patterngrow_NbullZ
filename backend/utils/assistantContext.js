@@ -37,10 +37,10 @@ export async function buildAssistantContext(symbol) {
     const lines = [
       `Research observations for ${symbol} (source: ${insights.dataSource}, generated ${insights.generatedAt}; bar as-of ${insights.research?.quality?.asOf ?? "unknown"}; feed delay unverified):`,
       `Quote: last ${fmt(q.regularMarketPrice)}, day change ${fmt(q.regularMarketChangePercent)}%, avg 10d volume ${q.averageDailyVolume10Day ? Math.round(q.averageDailyVolume10Day).toLocaleString() : 'n/a'}.`,
-      `Indicators: RSI ${fmt(snap.rsi)}, MACD divergence ${fmt(snap.macd?.divergence)}, ADX ${fmt(snap.adx?.adx)} (+DI ${fmt(snap.adx?.plusDI)} / -DI ${fmt(snap.adx?.minusDI)}), Bollinger mid ${fmt(snap.bollinger?.middle)} [${fmt(snap.bollinger?.lower)}-${fmt(snap.bollinger?.upper)}], Stochastic K ${fmt(snap.stochastic?.percentK, 1)} / D ${fmt(snap.stochastic?.percentD, 1)}.`,
-      conviction
-        ? `Ensemble conviction: ${conviction.label} (score ${conviction.score}; votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}).`
-        : null,
+      `Indicators: RSI ${fmt(snap.rsi)}, MACD histogram ${fmt(snap.macd?.divergence)}, ADX ${fmt(snap.adx?.adx)} (+DI ${fmt(snap.adx?.plusDI)} / -DI ${fmt(snap.adx?.minusDI)}), Bollinger mid ${fmt(snap.bollinger?.middle)} [${fmt(snap.bollinger?.lower)}-${fmt(snap.bollinger?.upper)}], Stochastic K ${fmt(snap.stochastic?.percentK, 1)} / D ${fmt(snap.stochastic?.percentD, 1)}.`,
+      !conviction || conviction.insufficientData
+        ? 'Signal score: not calculated, not enough price history.'
+        : `Signal score (-1 to +1): ${conviction.score}, ${conviction.label} (votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}).`,
       directional
         ? `Direction model: P(up over ${directional.horizon} days) = ${directional.probUp != null ? `${(directional.probUp * 100).toFixed(0)}%` : 'N/A'} — holdout accuracy ${(directional.accuracy * 100).toFixed(0)}% on ${directional.testSamples} samples (treat sub-55% as noise).`
         : 'Direction model: insufficient history.',

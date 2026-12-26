@@ -237,7 +237,7 @@ async function writeDecisionLog(symbol, conviction, lastCommitted) {
     const row = {
       symbol,
       decision_date: today,
-      conviction_label: conviction?.label ?? 'Neutral',
+      conviction_label: conviction.label,
       conviction_score: conviction?.score ?? null,
       votes: conviction?.votes ?? null,
       last_signal: lastCommitted?.signal ?? null,
