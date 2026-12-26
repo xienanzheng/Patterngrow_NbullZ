@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DASHBOARD_DEFAULTS,
   buildDashboardUrl,
+  changeDashboardUrl,
   forecastForInterval,
   intervalForRange,
   matchesMarketCapBucket,
@@ -95,6 +96,27 @@ describe('initial state', () => {
 
   it('reads the retired Holt model as drift', () => {
     expect(open('', { forecast_model: 'holt' }).forecastModel).toBe('drift');
+  });
+});
+
+describe('changing the address', () => {
+  const saved = { last_symbol: 'TSLA', last_range: '6mo' };
+  const query = (url) => url.slice(url.indexOf('?'));
+
+  it('writes only what the link or the user chose, so saved settings that arrive later still apply', () => {
+    const clicked = changeDashboardUrl('', { tab: 'watchlist' });
+    expect(clicked).toBe('/dashboard?tab=watchlist');
+    expect(open(query(clicked), saved)).toMatchObject({ tab: 'watchlist', symbol: 'TSLA', range: '6mo' });
+  });
+
+  it('keeps the parts of a shared link and drops the ones it could not use', () => {
+    const clicked = changeDashboardUrl('?tab=orders&symbol=NVDA&range=99y', { tab: 'alerts' });
+    expect(clicked).toBe('/dashboard?tab=alerts&symbol=NVDA');
+    expect(open(query(clicked), saved)).toMatchObject({ tab: 'alerts', symbol: 'NVDA', range: '6mo' });
+  });
+
+  it('changes one part of a complete address and keeps the rest', () => {
+    expect(changeDashboardUrl('?tab=overview&symbol=AAPL&range=1y', { range: '5y' })).toBe('/dashboard?tab=overview&symbol=AAPL&range=5y');
   });
 });
 

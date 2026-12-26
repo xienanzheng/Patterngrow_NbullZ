@@ -73,8 +73,16 @@ export function parseDashboardUrl(search) {
   };
 }
 
+// Leaves out the parts that are not known yet.
 export function buildDashboardUrl({ tab, symbol, range }) {
-  return `${DASHBOARD_PATH}?${new URLSearchParams({ tab, symbol, range })}`;
+  const known = Object.entries({ tab, symbol, range }).filter(([, value]) => value != null);
+  return `${DASHBOARD_PATH}?${new URLSearchParams(known)}`;
+}
+
+// The address after the user changes one part of it. Never fills in defaults: the
+// address beats saved settings, so a default written here would replace them.
+export function changeDashboardUrl(search, change) {
+  return buildDashboardUrl({ ...parseDashboardUrl(search), ...change });
 }
 
 // The link beats saved preferences, and saved preferences beat defaults.

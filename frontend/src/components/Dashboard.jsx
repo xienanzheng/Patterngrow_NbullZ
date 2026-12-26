@@ -18,6 +18,7 @@ import { createLatestRequestGate, getAccountability, getInsights, getNews } from
 import AlgoExplainer from './AlgoExplainer';
 import {
   buildDashboardUrl,
+  changeDashboardUrl,
   CHART_PERIODS,
   DASHBOARD_DEFAULTS,
   DASHBOARD_PATH,
@@ -162,10 +163,9 @@ export default function Dashboard({ user, session, onSignOut }) {
   // finish after the user has changed the range or left the page.
   const goTo = useCallback((next) => {
     if (window.location.pathname !== DASHBOARD_PATH) return;
-    const url = { ...parseDashboardUrl(window.location.search), ...next };
-    const target = buildDashboardUrl(mergeInitialState({ url, preferences, defaults: DASHBOARD_DEFAULTS }));
+    const target = changeDashboardUrl(window.location.search, next);
     if (target !== `${window.location.pathname}${window.location.search}`) navigate(target);
-  }, [navigate, preferences]);
+  }, [navigate]);
 
   const selectSymbol = useCallback((raw, next = {}) => {
     const ticker = normalizeTicker(raw);
@@ -174,11 +174,13 @@ export default function Dashboard({ user, session, onSignOut }) {
   }, [goTo]);
 
   // Completes or corrects the address without adding a step to the browser history.
+  // Not when the saved settings failed to load: after a refresh, the defaults in the
+  // address would beat the saved values and then be stored over them.
   useEffect(() => {
-    if (!ready) return;
+    if (!prefsLoaded) return;
     const target = buildDashboardUrl({ tab: activeTab, symbol, range });
     if (target !== `${location.pathname}${location.search}`) navigate(target, { replace: true });
-  }, [ready, activeTab, symbol, range, location.pathname, location.search, navigate]);
+  }, [prefsLoaded, activeTab, symbol, range, location.pathname, location.search, navigate]);
 
   useEffect(() => {
     if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
