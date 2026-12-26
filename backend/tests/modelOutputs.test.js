@@ -8,13 +8,16 @@ const POINTS = [
   { date: '2026-12-28', value: 101, lower: 96, upper: 106 },
   { date: '2026-12-29', value: 102, lower: 95, upper: 109 },
 ];
+const SPAN = { first_headline: '2026-12-23T14:00:00+00:00', last_headline: '2026-12-24T18:30:00+00:00' };
 const forecast = (as_of, change = {}) => ({ symbol: 'BRK-B', as_of, model: 'timesfm-2.5', last_close: 100, points: POINTS, ...change });
-const news = (as_of, change = {}) => ({ symbol: 'BRK-B', as_of, sentiment: 0.4321, article_count: 8, ...change });
+const news = (as_of, change = {}) => ({ symbol: 'BRK-B', as_of, sentiment: 0.4321, article_count: 8, ...SPAN, ...change });
 
 let tables;
+let selected;
 let failure;
 beforeEach(() => {
   tables = { model_forecasts: [], news_sentiment: [] };
+  selected = {};
   failure = null;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No network in tests'));
@@ -22,7 +25,7 @@ beforeEach(() => {
   vi.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
     let rows = [...tables[name]];
     const query = {
-      select: () => query,
+      select: (columns) => { selected[name] = columns; return query; },
       match: (values) => { rows = rows.filter((row) => Object.entries(values).every(([column, value]) => row[column] === value)); return query; },
       order: (column, { ascending }) => { rows.sort((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column])); return query; },
       limit: (count) => { rows = rows.slice(0, count); return query; },
@@ -82,7 +85,14 @@ describe('news sentiment', () => {
     tables.news_sentiment = [news('2026-12-23', { sentiment: -1 }), news(AS_OF), news('2026-12-31', { symbol: 'AAPL' })];
     expect(await getNewsSentiment('BRK-B', FIFTH_SESSION)).toEqual({
       symbol: 'BRK-B', status: 'ok', sentiment: 0.4321, articleCount: 8, asOf: AS_OF,
+      headlinesFrom: SPAN.first_headline, headlinesTo: SPAN.last_headline,
     });
+  });
+
+  it('keeps its score when the table is from before the headline dates', async () => {
+    tables.news_sentiment = [news(AS_OF, { first_headline: undefined, last_headline: undefined })];
+    expect(await getNewsSentiment('BRK-B', FIFTH_SESSION)).toMatchObject({ status: 'ok', articleCount: 8, headlinesFrom: null, headlinesTo: null });
+    expect(selected.news_sentiment).toBe('*'); // naming a column that is not there would fail the whole read
   });
 
   it('keeps a score of exactly 0', async () => {
@@ -104,7 +114,7 @@ describe('news sentiment', () => {
 
   it('is missing for a symbol the job has not done', async () => {
     expect(await getNewsSentiment('BRK-B', FIFTH_SESSION)).toEqual({
-      symbol: 'BRK-B', status: 'missing', sentiment: null, articleCount: null, asOf: null,
+      symbol: 'BRK-B', status: 'missing', sentiment: null, articleCount: null, asOf: null, headlinesFrom: null, headlinesTo: null,
     });
   });
 });

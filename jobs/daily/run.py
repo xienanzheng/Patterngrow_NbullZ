@@ -207,7 +207,7 @@ def forecast_rows(name, prices, bands, now):
 # News
 
 def parse_headlines(body, now):
-    """Titles from the last seven days, one per distinct title."""
+    """{title: when it was published} for the last seven days, one per distinct title."""
     try:
         root = ElementTree.fromstring(body)  # defusedxml refuses entity declarations
     except (ElementTree.ParseError, ValueError):
@@ -226,8 +226,8 @@ def parse_headlines(body, now):
             published = published.replace(tzinfo=timezone.utc)
         key = re.sub(r'\W+', ' ', title.casefold()).strip()
         if key and now - NEWS_WINDOW <= published <= now:
-            titles.setdefault(key, title)
-    return list(titles.values())
+            titles.setdefault(key, (title, published))
+    return dict(titles.values())
 
 
 def label_positions(id2label):
@@ -259,10 +259,13 @@ def load_news_model():
     return score
 
 
-def news_row(name, prices, scores, now):
+def news_row(name, prices, scored, now):
+    """`scored` holds (score, when it was published) for each headline."""
+    scores, days = [score for score, _ in scored], [day for _, day in scored]
     enough = len(scores) >= MIN_HEADLINES
     return {'symbol': name, 'as_of': str(prices.as_of), 'sentiment': round(sum(scores) / len(scores), 4) if enough else None,
-            'article_count': len(scores), 'model': NEWS_REPO, 'generated_at': now.isoformat()}
+            'article_count': len(scores), 'first_headline': min(days).isoformat() if days else None,
+            'last_headline': max(days).isoformat() if days else None, 'model': NEWS_REPO, 'generated_at': now.isoformat()}
 
 
 # Network
@@ -386,7 +389,7 @@ def run_job(raw_symbols, database, now):
     try:
         titles = sorted({title for found in headlines.values() for title in found})
         scores = dict(zip(titles, load_news_model()(titles), strict=True)) if titles else {}
-        news = {symbol: [scores[title] for title in found] for symbol, found in headlines.items()}
+        news = {symbol: [(scores[title], day) for title, day in found.items()] for symbol, found in headlines.items()}
     except Exception as error:
         healthy = False
         print(f'News scores stopped: {explain(error)}.')

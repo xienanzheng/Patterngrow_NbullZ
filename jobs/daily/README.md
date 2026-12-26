@@ -37,7 +37,7 @@ python -m unittest discover -s jobs/daily
 - **Prices.** Closes are adjusted for splits, not dividends. A symbol is skipped if any close is under 0.01 or more than 5% of its bars have no close. Under 126 closes it gets a news score but no forecast.
 - **Class shares.** `BRK.B` is requested as `BRK-B` and saved under both spellings.
 - **Crypto.** Weekend and US holiday bars are left out, so one step is one trading day, as in the dates.
-- **News score.** The average of P(positive) − P(negative) over distinct headlines, from −1 to +1. With fewer than 3 headlines the score is empty and only the count is saved.
+- **News score.** The average of P(positive) − P(negative) over distinct headlines, from −1 to +1. With fewer than 3 headlines the score is empty and only the count is saved. The times of the oldest and newest headline are saved too. If `news_sentiment` was made before they were, run `backend/sql/model_outputs.sql` again.
 - **Failures.** One bad symbol does not stop the rest. The run fails if more than half the symbols fail, a table cannot be written, a model cannot load, or the watchlist comes back empty.
 - **Slow hosts.** Prices get ten minutes in total and headlines five. Symbols not reached by then count as failed. Forecasts are saved before any headline is fetched.
 - **Logs are public.** Outside `--dry-run`, print counts and fixed messages only: no tickers, addresses, keys or response bodies.

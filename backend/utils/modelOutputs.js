@@ -46,15 +46,21 @@ export async function getSecondOpinion(symbol, now = new Date()) {
   };
 }
 
-/** The newest news score, from -1 to +1. The job saves none for fewer than three headlines. */
+/**
+ * The newest news score, from -1 to +1, and when its oldest and newest headline were published.
+ * The job saves no score for fewer than three headlines.
+ */
 export async function getNewsSentiment(symbol, now = new Date()) {
-  const row = await newestRow('news_sentiment', 'as_of, sentiment, article_count', { symbol });
-  if (!row) return { symbol, status: 'missing', sentiment: null, articleCount: null, asOf: null };
+  // Every column, because a table from before the headline dates refuses their names.
+  const row = await newestRow('news_sentiment', '*', { symbol });
+  if (!row) return { symbol, status: 'missing', sentiment: null, articleCount: null, asOf: null, headlinesFrom: null, headlinesTo: null };
   return {
     symbol,
     status: isStale(row.as_of, now) ? 'stale' : row.sentiment == null ? 'not_enough' : 'ok',
     sentiment: row.sentiment == null ? null : Number(row.sentiment),
     articleCount: row.article_count,
     asOf: row.as_of,
+    headlinesFrom: row.first_headline ?? null,
+    headlinesTo: row.last_headline ?? null,
   };
 }

@@ -233,10 +233,11 @@ class News(unittest.TestCase):
             ('No date', 'soon'),
             (' ', rfc(EVENING)),
         )
-        self.assertEqual(run.parse_headlines(body, EVENING), ['Apple beats & raises', 'Six days old'])
+        self.assertEqual(run.parse_headlines(body, EVENING), {
+            'Apple beats & raises': EVENING - timedelta(hours=1), 'Six days old': EVENING - timedelta(days=6)})
 
     def test_an_empty_feed_is_not_an_error_but_a_broken_one_is(self):
-        self.assertEqual(run.parse_headlines(feed(), EVENING), [])
+        self.assertEqual(run.parse_headlines(feed(), EVENING), {})
         with self.assertRaises(run.JobError):
             run.parse_headlines(b'<html><p>Too many requests', EVENING)
 
@@ -247,11 +248,19 @@ class News(unittest.TestCase):
 
     def test_sentiment_is_the_mean_and_needs_three_headlines(self):
         prices = run.Prices(date(2026, 12, 24), [1.0])
-        row = run.news_row('AAPL', prices, [0.9, -0.3, 0.0], EVENING)
+        row = run.news_row('AAPL', prices, [(0.9, EVENING), (-0.3, EVENING), (0.0, EVENING)], EVENING)
         self.assertEqual((row['sentiment'], row['article_count'], row['as_of']), (0.2, 3, '2026-12-24'))
-        for scores in ([], [0.9, 0.9]):
-            row = run.news_row('AAPL', prices, scores, EVENING)
-            self.assertEqual((row['sentiment'], row['article_count']), (None, len(scores)))
+        for scored in ([], [(0.9, EVENING), (0.9, EVENING)]):
+            row = run.news_row('AAPL', prices, scored, EVENING)
+            self.assertEqual((row['sentiment'], row['article_count']), (None, len(scored)))
+
+    def test_the_row_says_when_its_headlines_are_from(self):
+        prices = run.Prices(date(2026, 12, 24), [1.0])
+        days = [EVENING - timedelta(days=2), EVENING, EVENING - timedelta(days=5)]
+        row = run.news_row('AAPL', prices, [(0.1, day) for day in days], EVENING)
+        self.assertEqual((row['first_headline'], row['last_headline']), (days[2].isoformat(), days[1].isoformat()))
+        row = run.news_row('AAPL', prices, [], EVENING)
+        self.assertEqual((row['first_headline'], row['last_headline']), (None, None))
 
     def test_label_order_comes_from_the_model(self):
         self.assertEqual(run.label_positions({0: 'negative', 1: 'neutral', 2: 'positive'}), (2, 0))
