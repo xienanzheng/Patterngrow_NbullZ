@@ -1,6 +1,7 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
-import { fetchQuote, fetchYahooHistory } from '../utils/marketData.js';
+import { hasClose, sessionDate } from '../utils/backtesting.js';
+import { fetchQuote, fetchYahooHistory, normalizeSymbol } from '../utils/marketData.js';
 import { portfolioLimiter } from '../utils/rateLimits.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
@@ -10,12 +11,25 @@ router.use(requireAuth);
 
 const QUOTE_CAP = 30;
 
+// Some exchanges quote in a hundredth of the currency people hold and pay in.
+const MINOR_UNITS = { GBp: 'GBP', GBX: 'GBP', ZAc: 'ZAR', ILA: 'ILS' };
+
+function priceInMajorUnit(symbol, quote) {
+  const price = quote?.regularMarketPrice ?? null;
+  const major = MINOR_UNITS[quote?.currency];
+  if (major) return { currency: major, price: price == null ? null : price / 100 };
+  // Without a quote, only a plain US ticker is known to be in dollars: Yahoo adds a
+  // suffix (.TO, .L) to every other listing.
+  const usListing = /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(normalizeSymbol(symbol));
+  return { currency: quote?.currency ?? (usListing ? 'USD' : null), price };
+}
+
 function pickSpyRange(earliestOpenedAt) {
-  if (!earliestOpenedAt) return '1y';
   const ageDays = (Date.now() - new Date(earliestOpenedAt).getTime()) / 86_400_000;
   // Always over-fetch so the window is guaranteed to contain the open date;
-  // the start bar is then found by date, not by window edge.
-  return ageDays <= 1700 ? '5y' : 'max';
+  // the start bar is then found by date, not by window edge. Yahoo answers `max`
+  // with monthly bars, so older positions ask for a number of years.
+  return ageDays <= 1700 ? '5y' : '100y';
 }
 
 router.get('/', portfolioLimiter, async (req, res) => {
@@ -45,18 +59,24 @@ router.get('/', portfolioLimiter, async (req, res) => {
     let pricedCost = 0;
     let pricedValue = 0;
     let unpricedCount = 0;
+    // Totals are in US dollars; other currencies are shown per row and left out here.
+    let excludedFromTotals = 0;
     const rows = positions.map((p) => {
       const shares = Number(p.shares);
       const costBasis = Number(p.cost_basis);
-      const price = quotes[p.symbol]?.regularMarketPrice ?? null;
+      const { currency, price } = priceInMajorUnit(p.symbol, quotes[p.symbol]);
       const cost = shares * costBasis;
       const value = price != null ? shares * price : null;
-      totalCost += cost;
-      if (value != null) {
-        pricedCost += cost;
-        pricedValue += value;
+      if (currency !== 'USD') {
+        excludedFromTotals += 1;
       } else {
-        unpricedCount += 1;
+        totalCost += cost;
+        if (value != null) {
+          pricedCost += cost;
+          pricedValue += value;
+        } else {
+          unpricedCount += 1;
+        }
       }
       return {
         id: p.id,
@@ -64,6 +84,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
         shares,
         costBasis,
         openedAt: p.opened_at,
+        currency,
         price,
         cost,
         value,
@@ -74,32 +95,30 @@ router.get('/', portfolioLimiter, async (req, res) => {
 
     // SPY over the same holding window, for context.
     let spyReturnPct = null;
-    if (positions.length) {
+    const earliest = positions.reduce((min, p) => (p.opened_at && (!min || p.opened_at < min) ? p.opened_at : min), null);
+    if (earliest) {
       try {
-        const earliest = positions.reduce((min, p) => (p.opened_at && (!min || p.opened_at < min) ? p.opened_at : min), null);
         const history = await fetchYahooHistory('SPY', pickSpyRange(earliest), '1d');
-        const valid = history.filter((r) => Number.isFinite(Number(r.close)));
-        const start = earliest
-          ? valid.find((r) => r.date.slice(0, 10) >= earliest) ?? valid[0]
-          : valid[0];
-        const end = valid.at(-1);
-        if (start?.close && end?.close) {
-          spyReturnPct = ((end.close - start.close) / start.close) * 100;
-        }
+        const valid = history.filter(hasClose);
+        // No session since the open date yet means no return to show.
+        const start = valid.find((r) => sessionDate(r) >= earliest);
+        if (start) spyReturnPct = ((valid.at(-1).close - start.close) / start.close) * 100;
       } catch (err) {
         console.warn('SPY benchmark unavailable:', err.message);
       }
     }
 
-    const hasPriced = unpricedCount < rows.length && rows.length > 0;
+    const inDollars = rows.length - excludedFromTotals;
+    const hasPriced = inDollars > unpricedCount;
     res.json({
       rows,
       summary: {
-        totalCost,
+        totalCost: inDollars || !rows.length ? totalCost : null,
         totalValue: hasPriced ? pricedValue : null,
         totalPnl: hasPriced ? pricedValue - pricedCost : null,
         totalPnlPct: hasPriced && pricedCost > 0 ? ((pricedValue - pricedCost) / pricedCost) * 100 : null,
         unpricedCount,
+        excludedFromTotals,
         spyReturnPct,
       },
     });
@@ -122,6 +141,12 @@ router.post('/', async (req, res) => {
     if (!Number.isFinite(parsedCost) || parsedCost <= 0) {
       return res.status(400).json({ error: 'Cost basis must be a positive price per share.' });
     }
+    const openDate = /^\d{4}-\d{2}-\d{2}$/.test(openedAt) ? openedAt : null;
+    // Somewhere it can already be tomorrow, so allow the latest date in use on Earth (UTC+14).
+    const latestDate = new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
+    if (openDate && openDate > latestDate) {
+      return res.status(400).json({ error: 'Open date cannot be in the future.' });
+    }
 
     const row = {
       user_id: req.user.id,
@@ -129,7 +154,7 @@ router.post('/', async (req, res) => {
       shares: parsedShares,
       cost_basis: parsedCost,
     };
-    if (openedAt && /^\d{4}-\d{2}-\d{2}$/.test(openedAt)) row.opened_at = openedAt;
+    if (openDate) row.opened_at = openDate;
 
     const { data, error } = await supabaseAdmin.from('positions').insert(row).select().single();
     if (error) throw error;
