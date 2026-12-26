@@ -224,6 +224,8 @@ An independent audit recomputed every calculation on the site and a second revie
 
 - [ ] FC-P3, FC-P4: 68, 80 and 95% ranges all use `value * exp(+/- z * sigma * sqrt(h * (1 + h / T)))`, z = 0.994, 1.282, 1.960, with T the number of returns fitted.
 - [ ] FC-P9: US forecasts skip NYSE holidays. The rule gives the same dates as `jobs/daily/run.py`.
+- [ ] Port `us_market_holidays` from `jobs/daily/run.py`, including that a Saturday New Year's Day is not made up, and remove the skip from `test_agrees_with_the_site_across_holidays` in `jobs/daily/test_run.py`.
+- [ ] `MODELS` in `recordedHistory.js` names `timesfm-2.5`.
 - [ ] FC-P8, FC-P14, FC-P16, FC-P24, FC-P20: one saved forecast per symbol, model and price date, on the shared basis, graded on its own target date only after that session closes; old enough forecasts are selected before any row limit.
 - [ ] FC-P10, FC-P11: grading adjusts for splits after the forecast date and never grades against a missing price.
 - [ ] FC-P21, FC-P22: the direction model leaves out an unfinished session and rows with no future price. The API returns the share of up days next to its accuracy.
@@ -252,6 +254,7 @@ An independent audit recomputed every calculation on the site and a second revie
 - [ ] MR-5, MR-6: average volume states its window; company accounts use their reporting currency.
 - [ ] MR-11, MR-12: the backup provider returns 1 or 5 sessions rather than calendar days; a price of 0 is missing.
 - [ ] The full backend suite passes 20 times in a row. It currently fails about one run in eight because route tests share a server.
+- [ ] Left from B1 and B2: a search Yahoo rejects as invalid returns no results instead of 503; watchlist rows are read, recorded and listed under the normalised symbol, once.
 
 ### C5: What the page says
 
@@ -263,3 +266,5 @@ Done with F3 and F4, which own these files.
 - [ ] FC-P7, FC-P15, FC-P17, BT-E20: accuracy is compared with always guessing the more common direction, the 80% range with 80%, and no claim of skill from 4 folds.
 - [ ] BT-E2, BT-E8, BT-E11, BT-E13, BT-E14, BT-E19: sizing, "excludes dividends", currencies, split notice, and the ticker, dates and strategy behind each result are shown; VWAP offers no simulation.
 - [ ] IND-E13, IND-E19, MR-5, MR-7, MR-8, MR-10, MR-13: alert wording, currency symbols, and one price formatter that never rounds a price of 1,000 or more to the nearest 10.
+- [ ] Left from F1: no "ENSEMBLE" on screen; the Metadata Explorer finds BRK.B; a ticker that was not found is never saved as the last symbol; a link keeps its symbol and range through sign-in.
+- [ ] The news score says how many headlines it covers and their dates, because Yahoo returns at most 20, which can be a single day.
