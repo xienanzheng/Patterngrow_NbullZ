@@ -17,9 +17,15 @@ import {
   ema,
 } from './indicators.js';
 import { directionalForecast } from './classifier.js';
-import { predictFuturePrices } from './predictions.js';
+import { predictFuturePrices, resolveForecastModel } from './predictions.js';
 import { fetchQuote, fetchYahooHistory } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
+
+// The score, forecasts and direction model always read this history, whatever the chart shows,
+// so a stock has one score on every page, in alerts and in the daily summary.
+export const MODEL_BASIS = { range: '1y', interval: '1d' };
+// Fewer daily closes than this is not enough to score or forecast a stock.
+const MIN_MODEL_BARS = 30;
 
 // A qualitative state only flips after the indicator confirms it for the
 // `n` most recent consecutive sessions — one noisy bar (or a data gap)
@@ -43,11 +49,11 @@ export function computeConvictionScore(history, customWeights) {
   const metadata = {
     normalizedWeights: weights,
     scorePrecision: ENSEMBLE_SCORE_PRECISION,
-    calculationVersion: 'ensemble-conviction.v2',
+    calculationVersion: 'ensemble-conviction.v3',
     previousDecisionsUsed: false,
     inputs: { barCount: history.length, validCloseCount: validCloses },
   };
-  if (validCloses < 30) {
+  if (validCloses < MIN_MODEL_BARS) {
     const zeroVotes = Object.fromEntries(Object.keys(weights).map((key) => [key, 0]));
     return {
       score: 0,
@@ -250,34 +256,21 @@ function buildTechnicalSummary({ history, indicatorSnapshots, momentum, signalSu
     );
   }
 
-  if (conviction) {
-    parts.push(`Ensemble conviction: ${conviction.label} (score ${conviction.score >= 0 ? '+' : ''}${conviction.score}).`);
-  }
+  parts.push(conviction.insufficientData
+    ? 'Signal score: not enough history.'
+    : `Signal score: ${conviction.score >= 0 ? '+' : ''}${formatNumber(conviction.score)} (${conviction.label}).`);
 
   return parts.join(' ');
 }
 
-export async function computeSignals(symbol, options = {}) {
-  const {
-    range = '1y',
-    interval = '1d',
-    indicator = 'sma',
-    forecastModel = 'simple',
-    forecastHorizon = 60,
-    initialCapital = 10000,
-    weights = null,
-  } = options;
-
-  let history = [];
-  let quote = null;
-
+async function loadResearch(symbol, range, interval) {
+  let history;
   try {
     history = await fetchYahooHistory(symbol, range, interval);
   } catch (error) {
     if (error?.code === 'SYMBOL_NOT_FOUND') throw error;
     throw new Error('Market data is unavailable. Please try again later.');
   }
-
   if (!history.length || history.some((bar) => bar.source === 'synthetic')) {
     throw new Error('No verified historical data is available for this symbol.');
   }
@@ -285,18 +278,48 @@ export async function computeSignals(symbol, options = {}) {
   if (research.quality.status === 'unavailable') {
     throw new Error('Historical observations have no valid prices.');
   }
-  history = research.series;
+  return research;
+}
 
+const modelBars = (research) => research.series.filter((bar) => bar.close != null);
+
+/** The daily bars behind every score, alert and forecast: one year, only days that have a price. */
+export async function loadModelHistory(symbol) {
+  return modelBars(await loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval));
+}
+
+export async function computeSignals(symbol, options = {}) {
+  const {
+    range = '1y',
+    interval = '1d',
+    indicator = 'sma',
+    forecastModel: requestedModel = 'drift',
+    forecastHorizon = 60,
+    initialCapital = 10000,
+    weights = null,
+  } = options;
+
+  const forecastModel = resolveForecastModel(requestedModel);
+
+  const chartLoad = loadResearch(symbol, range, interval);
+  const chartIsBasis = range === MODEL_BASIS.range && interval === MODEL_BASIS.interval;
+  const [research, modelHistory] = await Promise.all([
+    chartLoad, chartIsBasis ? chartLoad.then(modelBars) : loadModelHistory(symbol),
+  ]);
+  const history = research.series;
+
+  let quote = null;
   try {
     quote = await fetchQuote(symbol);
   } catch (error) {
     quote = null;
   }
 
-  if (!quote && history.length) {
-    const latest = history.at(-1);
-    const previous = history.at(-2);
-    const dailyVolumes = interval === '1d' ? history.slice(-10).map((row) => row.volume).filter(Number.isFinite) : [];
+  if (!quote) {
+    // Daily bars, so the change is against yesterday's close even on an intraday chart.
+    const latest = modelHistory.at(-1);
+    const previous = modelHistory.at(-2);
+    const dailyVolumes = modelHistory.slice(-10).map((row) => row.volume).filter(Number.isFinite);
     quote = {
       symbol,
       source: latest?.source ?? 'unknown',
@@ -313,15 +336,12 @@ export async function computeSignals(symbol, options = {}) {
     };
   }
 
-  if (!history.length) {
-    throw new Error('No historical data available for the requested symbol.');
-  }
-
   const { signals } = backtestStrategy(history, indicator, { weights });
   const { portfolio: simulation, trades, costsPaid } = runTradingSimulationDetailed(
     history, signals, initialCapital, {},
   );
-  const prediction = predictFuturePrices(history, indicator, forecastModel, forecastHorizon);
+  const prediction = modelHistory.length < MIN_MODEL_BARS
+    ? [] : predictFuturePrices(modelHistory, indicator, forecastModel, forecastHorizon);
   const forecastCloud = prediction.forecastCloud ?? null;
   const forecastVol = prediction.forecastVol ?? null;
 
@@ -347,13 +367,8 @@ export async function computeSignals(symbol, options = {}) {
         conservative: prediction.at(-1).lower,
       }
     : null;
-  const conviction = computeConvictionScore(history, weights);
-  let directional = null;
-  try {
-    directional = directionalForecast(history, { horizon: 5 });
-  } catch {
-    directional = null;
-  }
+  const conviction = computeConvictionScore(modelHistory, weights);
+  const directional = directionalForecast(modelHistory, { horizon: 5 });
   const technicalSummary = buildTechnicalSummary({
     history,
     indicatorSnapshots,
@@ -386,6 +401,7 @@ export async function computeSignals(symbol, options = {}) {
       trades: trades.length,
       costsPaid,
     },
+    modelBasis: { ...MODEL_BASIS, bars: modelHistory.length, asOf: modelHistory.at(-1).date },
     forecastModel,
     forecast: prediction,
     forecastCloud: forecastCloud ?? null,

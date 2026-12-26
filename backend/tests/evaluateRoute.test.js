@@ -28,7 +28,7 @@ describe('GET /api/analytics/evaluate', () => {
   it('returns forecast table, baseline, strategy and directional block', async () => {
     const res = await request(app).get('/api/analytics/evaluate?symbol=TEST&horizon=10&folds=3');
     expect(res.status).toBe(200);
-    expect(res.body.forecasts.map((f) => f.model).sort()).toEqual(['ar', 'drift', 'holt']);
+    expect(res.body.forecasts.map((f) => f.model).sort()).toEqual(['ar', 'drift']);
     expect(res.body.baseline.model).toBe('naive');
     expect(res.body.strategy.indicator).toBe('sma');
     expect(res.body.forecasts[0].mae).toBeTypeOf('number');

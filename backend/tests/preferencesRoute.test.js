@@ -61,4 +61,28 @@ describe('preferences route', () => {
     }), { onConflict: 'user_id' });
     expect(res.body.preferences.last_symbol).toBe('MSFT');
   });
+
+  it.each([['holt', 'drift'], ['montecarlo', 'montecarlo'], [null, null]])(
+    'reads a saved forecast model of %s as %s', async (saved, shown) => {
+      vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+      vi.spyOn(supabaseAdmin, 'from').mockReturnValue({
+        select: () => ({ eq: () => ({ single: async () => ({
+          data: { last_symbol: 'MSFT', forecast_model: saved }, error: null,
+        }) }) }),
+      });
+      const res = await request(app).get('/api/user/preferences').set('Authorization', 'Bearer fake-token');
+      expect(res.body.preferences).toEqual({ last_symbol: 'MSFT', forecast_model: shown });
+    },
+  );
+
+  it('saves the retired Holt model as drift and ignores an unknown one', async () => {
+    vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+    const upsert = vi.fn(() => ({ select: () => ({ single: async () => ({ data: {}, error: null }) }) }));
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue({ upsert });
+    for (const forecastModel of ['holt', 'lstm']) {
+      await request(app).put('/api/user/preferences').set('Authorization', 'Bearer fake-token').send({ forecastModel });
+    }
+    expect(upsert.mock.calls[0][0].forecast_model).toBe('drift');
+    expect(upsert.mock.calls[1][0]).not.toHaveProperty('forecast_model');
+  });
 });

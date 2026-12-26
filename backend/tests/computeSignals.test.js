@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { computeConvictionScore, confirmedState } from '../utils/computeSignals.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computeConvictionScore, computeSignals, confirmedState, MODEL_BASIS } from '../utils/computeSignals.js';
 import { DEFAULT_ENSEMBLE_WEIGHTS, normalizeEnsembleWeights } from '../utils/backtesting.js';
 import { calculateADX, calculateBollingerBands, calculateMACD, calculateRSI, calculateSMA, calculateStochasticOscillator, ema } from '../utils/indicators.js';
 
@@ -85,7 +85,7 @@ describe('computeConvictionScore', () => {
     const adx = calculateADX(history);
     expect(result).toMatchObject({
       normalizedWeights: normalizeEnsembleWeights(weights),
-      calculationVersion: 'ensemble-conviction.v2',
+      calculationVersion: 'ensemble-conviction.v3',
       previousDecisionsUsed: false,
       scorePrecision: 12,
       inputs: { barCount: 80, validCloseCount: 80 },
@@ -124,5 +124,96 @@ describe('computeConvictionScore', () => {
     expect(result.previousDecisionsUsed).toBe(false);
     result.votes.sma = 1;
     expect(computeConvictionScore(history).votes.sma).toBe(0);
+  });
+});
+
+describe('one basis for every model', () => {
+  const DAY = 86_400;
+  const lastBar = Date.parse('2026-01-30T14:30:00Z') / 1000;
+  const wave = (length, from) => Array.from({ length }, (_, i) => from + Math.sin(i / 9) * 8 + i * 0.05 + (i * 7919 % 13) / 10);
+  let daily;
+  let requests;
+
+  const chart = (closes, step) => new Response(JSON.stringify({ chart: { result: [{
+    timestamp: closes.map((_, i) => lastBar - (closes.length - 1 - i) * step),
+    meta: { currency: 'USD', exchangeTimezoneName: 'America/New_York' },
+    indicators: { quote: [{
+      open: closes, close: closes, volume: closes.map((_, i) => 1e6 + (i % 5) * 1e4),
+      high: closes.map((close) => close && close + 1), low: closes.map((close) => close && close - 1),
+    }] },
+  }] } }));
+
+  beforeEach(() => {
+    daily = wave(250, 100);
+    requests = [];
+    vi.stubEnv('TWELVE_DATA_API_KEY', '');
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
+      const { pathname, searchParams } = new URL(target);
+      if (!pathname.startsWith('/v8/finance/chart/')) return new Response('', { status: 401 });
+      const request = `${searchParams.get('range')} ${searchParams.get('interval')}`;
+      requests.push(request);
+      if (request === '1d 5m') return chart(wave(78, 300), 300);
+      if (request === '5y 1wk') return chart(wave(260, 50), 7 * DAY);
+      return chart(request === '3mo 1d' ? daily.slice(-63) : daily, DAY);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('gives the same score, forecast and direction on every chart range', async () => {
+    const year = await computeSignals('AAPL', { range: '1y', interval: '1d' });
+    expect(MODEL_BASIS).toEqual({ range: '1y', interval: '1d' });
+    expect(year.modelBasis).toEqual({ range: '1y', interval: '1d', bars: 250, asOf: '2026-01-30T14:30:00.000Z' });
+    expect(year.forecast).toHaveLength(60);
+    expect(year.directional.probUp).toBeTypeOf('number');
+
+    for (const [range, interval, bars] of [['1d', '5m', 78], ['3mo', '1d', 63], ['5y', '1wk', 260]]) {
+      const other = await computeSignals('AAPL', { range, interval });
+      for (const key of ['forecast', 'priceTargets', 'conviction', 'directional', 'modelBasis']) {
+        expect(other[key], `${key} on ${range}`).toEqual(year[key]);
+      }
+      // The chart itself still follows the request.
+      expect(other).toMatchObject({ range, interval });
+      expect(other.history).toHaveLength(bars);
+      expect(other.signals).toHaveLength(bars);
+      expect(other.latestClose).toBe(other.history.at(-1).close);
+    }
+  });
+
+  it('asks for the daily year once when the chart already shows it', async () => {
+    await computeSignals('AAPL');
+    expect(requests.filter((request) => request === '1y 1d')).toHaveLength(1);
+  });
+
+  it('draws the price of a new listing but scores and forecasts nothing', async () => {
+    daily = wave(20, 100);
+    const payload = await computeSignals('NEWCO');
+    expect(payload.history).toHaveLength(20);
+    expect(payload.latestClose).toBe(daily.at(-1));
+    expect(payload.modelBasis.bars).toBe(20);
+    expect(payload).toMatchObject({ forecast: [], priceTargets: null, directional: null, conviction: { insufficientData: true } });
+    expect(payload.technicalSummary).toContain('Signal score: not enough history.');
+    expect(payload.technicalSummary).not.toContain('Neutral');
+  });
+
+  it('keeps the direction estimate when the newest bar has no price yet', async () => {
+    daily = [...wave(249, 100), null];
+    const payload = await computeSignals('AAPL');
+    expect(payload.modelBasis.bars).toBe(249);
+    expect(payload.directional.probUp).toBeTypeOf('number');
+  });
+
+  it('fails rather than showing a chart with silently missing models', async () => {
+    fetch.mockImplementation(async (target) => (
+      new URL(target).searchParams.get('interval') === '5m' ? chart(wave(78, 300), 300) : new Response('', { status: 500 })
+    ));
+    await expect(computeSignals('AAPL', { range: '1d', interval: '5m' })).rejects.toThrow('Market data is unavailable');
+  });
+
+  it.each([['holt', 'drift'], ['simple', 'drift'], ['ar', 'ar']])('reports forecast model %s as %s', async (requested, used) => {
+    expect((await computeSignals('AAPL', { forecastModel: requested })).forecastModel).toBe(used);
   });
 });

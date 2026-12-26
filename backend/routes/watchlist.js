@@ -1,8 +1,7 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { directionalForecast } from '../utils/classifier.js';
-import { computeConvictionScore } from '../utils/computeSignals.js';
-import { fetchYahooHistory } from '../utils/marketData.js';
+import { computeConvictionScore, loadModelHistory } from '../utils/computeSignals.js';
 import { scanLimiter } from '../utils/rateLimits.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
@@ -25,15 +24,9 @@ router.get('/scan', scanLimiter, async (req, res) => {
 
     const rows = await Promise.all(symbols.map(async (symbol) => {
       try {
-        const history = await fetchYahooHistory(symbol, '6mo', '1d');
-        if (!history.length) return null;
+        const history = await loadModelHistory(symbol);
         const conviction = computeConvictionScore(history);
-        let directional = null;
-        try {
-          directional = directionalForecast(history, { horizon: 5 });
-        } catch {
-          directional = null;
-        }
+        const directional = directionalForecast(history, { horizon: 5 });
         const latest = history.at(-1);
         const previous = history.at(-2);
         return {

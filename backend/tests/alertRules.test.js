@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import app from '../index.js';
 import { evaluateAlertRule } from '../utils/alertRules.js';
 import { filterNewSignalRows, recommendedAction } from '../routes/alerts.js';
+import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const ctx = (overrides = {}) => ({
   close: 100,
@@ -91,6 +92,67 @@ describe('alerts routes', () => {
     const res = await request(app).get('/api/alerts/run').set('Authorization', 'Bearer anything');
     expect(res.status).toBe(401);
     if (prev) process.env.CRON_SECRET = prev;
+  });
+});
+
+describe('scheduled runs', () => {
+  let tables;
+  let writes;
+  let priceRequests;
+  let closes;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T22:00:00Z') }); // Wednesday, 17:00 in New York
+    vi.stubEnv('CRON_SECRET', 'test-cron-secret');
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
+    vi.stubEnv('TWELVE_DATA_API_KEY', '');
+    vi.stubEnv('TELEGRAM_BOT_TOKEN', '');
+    vi.stubEnv('TELEGRAM_CHAT_ID', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    tables = {};
+    writes = [];
+    priceRequests = [];
+    closes = Array.from({ length: 250 }, (_, i) => 100 + i);
+
+    vi.spyOn(supabaseAdmin, 'from').mockImplementation((table) => {
+      const write = (kind) => async (row) => { writes.push({ table, kind, row }); return { error: null }; };
+      const query = {
+        insert: write('insert'),
+        upsert: write('upsert'),
+        update: (row) => ({ eq: () => write('update')(row) }),
+        maybeSingle: async () => ({ data: null, error: null }),
+        then: (resolve) => resolve({ data: tables[table] ?? [], error: null }),
+      };
+      for (const step of ['select', 'eq', 'order', 'limit']) query[step] = () => query;
+      return query;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
+      const url = new URL(target);
+      priceRequests.push(`${url.pathname.split('/').at(-1)} ${url.searchParams.get('range')} ${url.searchParams.get('interval')}`);
+      const lastOpen = Date.parse('2026-12-23T14:30:00Z') / 1000;
+      return new Response(JSON.stringify({ chart: { result: [{
+        timestamp: closes.map((_, i) => lastOpen - (closes.length - 1 - i) * 86_400),
+        meta: { currency: 'USD', exchangeTimezoneName: 'America/New_York' },
+        indicators: { quote: [{
+          open: closes, close: closes, high: closes.map((c) => c + 1), low: closes.map((c) => c - 1), volume: closes.map(() => 1000),
+        }] },
+      }] } }));
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  const run = (path) => request(app).get(`/api/alerts/${path}`).set('Authorization', 'Bearer test-cron-secret');
+
+  it('score every stock on one year of daily prices', async () => {
+    tables.alerts = [{ id: 'alert-1', user_id: 'user-1', symbol: 'AAPL', rule_type: 'conviction_flip', last_state: null }];
+    tables.watchlists = [{ symbol: 'MSFT' }];
+    expect((await run('run')).status).toBe(200);
+    expect((await run('daily-summary')).status).toBe(200);
+    expect(priceRequests).toEqual(['AAPL 1y 1d', 'MSFT 1y 1d']);
   });
 });
 

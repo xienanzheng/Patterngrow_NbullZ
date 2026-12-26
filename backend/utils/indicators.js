@@ -35,6 +35,31 @@ export const ema = (values, period) => {
   return result;
 };
 
+// Wilder's average: the first value is the plain mean of `period` readings, and each later
+// reading moves it by 1/period. A gap repeats the last value and is not counted.
+const wilderAverage = (values, period) => {
+  const result = new Array(values.length).fill(null);
+  let count = 0;
+  let sum = 0;
+  let average = null;
+
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i];
+    if (value != null) {
+      count += 1;
+      if (count <= period) {
+        sum += value;
+        if (count === period) average = sum / period;
+      } else {
+        average += (value - average) / period;
+      }
+    }
+    result[i] = average;
+  }
+
+  return result;
+};
+
 const rolling = (values, window, reducer) => {
   const result = new Array(values.length).fill(null);
   for (let i = 0; i < values.length; i += 1) {
@@ -186,7 +211,6 @@ export const calculateADX = (points, period = 14) => {
   const dx = new Array(length).fill(null);
   const plusDI = new Array(length).fill(null);
   const minusDI = new Array(length).fill(null);
-  const adx = new Array(length).fill(null);
 
   const trList = new Array(length).fill(null);
   const plusDMList = new Array(length).fill(null);
@@ -216,9 +240,9 @@ export const calculateADX = (points, period = 14) => {
     trList[i] = trueRange;
   }
 
-  const smoothedTR = ema(trList, period);
-  const smoothedPlusDM = ema(plusDMList, period);
-  const smoothedMinusDM = ema(minusDMList, period);
+  const smoothedTR = wilderAverage(trList, period);
+  const smoothedPlusDM = wilderAverage(plusDMList, period);
+  const smoothedMinusDM = wilderAverage(minusDMList, period);
 
   for (let i = 0; i < length; i += 1) {
     const trueRange = smoothedTR[i];
@@ -227,16 +251,10 @@ export const calculateADX = (points, period = 14) => {
     const mDI = (smoothedMinusDM[i] / trueRange) * 100;
     plusDI[i] = pDI;
     minusDI[i] = mDI;
-    const directionalIndex = Math.abs(pDI - mDI) / (pDI + mDI || 1) * 100;
-    dx[i] = directionalIndex;
+    if (trList[i] != null) dx[i] = Math.abs(pDI - mDI) / (pDI + mDI || 1) * 100;
   }
 
-  const adxValues = ema(dx, period);
-  adxValues.forEach((value, index) => {
-    adx[index] = value;
-  });
-
-  return { adx, plusDI, minusDI };
+  return { adx: wilderAverage(dx, period), plusDI, minusDI };
 };
 
 export const calculateBollingerBandwidth = (points, window = 20, numStdDev = 2) => {

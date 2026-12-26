@@ -9,8 +9,8 @@ export const publicLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Walk-forward evaluation is the most CPU-expensive route (grid-search fits,
-// logistic training, multiple folds) — cap it tighter than general reads.
+// Walk-forward evaluation is the most CPU-expensive route (logistic training,
+// multiple folds) — cap it tighter than general reads.
 export const evaluateLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 10,

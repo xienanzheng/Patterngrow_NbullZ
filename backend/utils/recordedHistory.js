@@ -4,7 +4,8 @@ export const RECORDED_HISTORY_LIMIT = 60;
 const READ_TIMEOUT_MS = 5000;
 const VOTE_KEYS = ['sma', 'rsi', 'macd', 'bollinger', 'stochastic', 'adx'];
 const LABELS = new Set(['Strong Buy', 'Medium Buy', 'Buy', 'Neutral', 'Sell', 'Medium Sell', 'Strong Sell']);
-const MODELS = new Set(['simple', 'drift', 'ar', 'arima', 'holt', 'prophet', 'montecarlo']);
+// Every name ever recorded, including retired models.
+const MODELS = new Set(['simple', 'drift', 'ar', 'arima', 'holt', 'prophet', 'montecarlo', 'timesfm-2.5']);
 
 export function validateRecordedHistoryQuery(query = {}) {
   if (!query || typeof query !== 'object' || Array.isArray(query)

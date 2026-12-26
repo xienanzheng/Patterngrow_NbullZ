@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { fitAR, fitHolt, predictFuturePrices, solveLinearSystem } from '../utils/predictions.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  fitAR, FORECAST_MODEL_IDS, predictFuturePrices, resolveForecastModel, solveLinearSystem,
+} from '../utils/predictions.js';
 
 const seeded = (seed) => {
   let v = seed;
@@ -34,13 +36,7 @@ describe('fitAR', () => {
   });
 });
 
-describe('fitHolt', () => {
-  it('extrapolates a linear series', () => {
-    const closes = Array.from({ length: 60 }, (_, i) => 100 + i);
-    const { level, trend } = fitHolt(closes);
-    expect(level + trend).toBeCloseTo(160, 0);
-  });
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe('predictFuturePrices', () => {
   const points = Array.from({ length: 120 }, (_, i) => ({
@@ -48,7 +44,7 @@ describe('predictFuturePrices', () => {
     close: 100 * Math.exp(0.001 * i),
   }));
 
-  it.each(['drift', 'ar', 'holt'])('%s returns bands with lower<value<upper', (model) => {
+  it.each(FORECAST_MODEL_IDS)('%s returns bands with lower<value<upper', (model) => {
     const out = predictFuturePrices(points, 'sma', model, 20);
     expect(out).toHaveLength(20);
     out.forEach((p) => {
@@ -91,16 +87,34 @@ describe('predictFuturePrices', () => {
     });
   });
 
-  it('maps legacy model names', () => {
-    expect(predictFuturePrices(points, 'sma', 'arima', 5)).toEqual(
-      predictFuturePrices(points, 'sma', 'ar', 5),
-    );
-    expect(predictFuturePrices(points, 'sma', 'simple', 5)).toEqual(
-      predictFuturePrices(points, 'sma', 'drift', 5),
-    );
-    expect(predictFuturePrices(points, 'sma', 'prophet', 5)).toEqual(
-      predictFuturePrices(points, 'sma', 'holt', 5),
-    );
+  it('centres Monte Carlo on the average log return', () => {
+    // Log returns alternate between +4.1% and -3.9%: average 0.1%, daily volatility exactly 4%.
+    vi.spyOn(Math, 'random').mockImplementation(seeded(7));
+    let logPrice = Math.log(100);
+    const volatile = [{ date: '2025-01-01', close: 100 }];
+    for (let i = 0; i < 250; i += 1) {
+      logPrice += 0.001 + (i % 2 ? -0.04 : 0.04);
+      volatile.push({ date: new Date(Date.UTC(2025, 0, 2 + i)).toISOString(), close: Math.exp(logPrice) });
+    }
+    // 40 runs of 300 paths; one run alone is off by about 2% by chance.
+    const medians = Array.from({ length: 40 }, () => (
+      Math.log(predictFuturePrices(volatile, 'sma', 'montecarlo', 60).at(-1).value)
+    ));
+    const median = Math.exp(medians.reduce((sum, value) => sum + value, 0) / medians.length);
+    const expected = volatile.at(-1).close * Math.exp(60 * 0.001);
+    expect(Math.abs(median / expected - 1)).toBeLessThan(0.01);
+  });
+
+  it('evaluates drift and AR, and reads retired and legacy names as one of them', () => {
+    expect(FORECAST_MODEL_IDS).toEqual(['drift', 'ar']);
+    expect(Object.fromEntries(['simple', 'holt', 'prophet', 'arima', 'drift', 'ar', 'montecarlo']
+      .map((name) => [name, resolveForecastModel(name)]))).toEqual({
+      simple: 'drift', holt: 'drift', prophet: 'drift', arima: 'ar', drift: 'drift', ar: 'ar', montecarlo: 'montecarlo',
+    });
+    expect(predictFuturePrices(points, 'sma', 'arima', 5)).toEqual(predictFuturePrices(points, 'sma', 'ar', 5));
+    for (const name of ['simple', 'holt', 'prophet']) {
+      expect(predictFuturePrices(points, 'sma', name, 5)).toEqual(predictFuturePrices(points, 'sma', 'drift', 5));
+    }
   });
 
   it('returns [] on insufficient data or unknown model', () => {

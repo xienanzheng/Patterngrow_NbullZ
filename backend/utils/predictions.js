@@ -3,12 +3,14 @@
 
 import { addTradingDays } from './tradingDays.js';
 
-const LEGACY_MODEL_MAP = { simple: 'drift', arima: 'ar', prophet: 'holt' };
+// Names still found in saved settings and old links. Holt is retired.
+const LEGACY_MODEL_MAP = { simple: 'drift', arima: 'ar', holt: 'drift', prophet: 'drift' };
+export const resolveForecastModel = (model) => LEGACY_MODEL_MAP[model] ?? model;
 // Deterministic models used for walk-forward evaluation / accountability.
-export const FORECAST_MODEL_IDS = ['drift', 'ar', 'holt'];
+export const FORECAST_MODEL_IDS = ['drift', 'ar'];
 // All models predictFuturePrices can produce, including the stochastic
 // Monte Carlo GBM forecast (which isn't part of walk-forward evaluation).
-const SUPPORTED_MODEL_IDS = [...FORECAST_MODEL_IDS, 'montecarlo'];
+export const SUPPORTED_MODEL_IDS = [...FORECAST_MODEL_IDS, 'montecarlo'];
 const Z80 = 1.2816; // 80% two-sided confidence
 
 const getClose = (row) => Number(row.close);
@@ -69,29 +71,6 @@ export function fitAR(series, p) {
   return { intercept: beta[0], coefficients: beta.slice(1) };
 }
 
-// Holt's linear exponential smoothing; α/β chosen by grid search on
-// one-step-ahead MSE over the training series.
-export function fitHolt(closes) {
-  let best = null;
-  for (let a = 1; a <= 9; a += 1) {
-    for (let b = 1; b <= 9; b += 1) {
-      const alpha = a / 10;
-      const beta = b / 10;
-      let level = closes[0];
-      let trend = closes.length > 1 ? closes[1] - closes[0] : 0;
-      let sse = 0;
-      for (let i = 1; i < closes.length; i += 1) {
-        sse += (closes[i] - (level + trend)) ** 2;
-        const prevLevel = level;
-        level = alpha * closes[i] + (1 - alpha) * (level + trend);
-        trend = beta * (level - prevLevel) + (1 - beta) * trend;
-      }
-      if (!best || sse < best.sse) best = { alpha, beta, level, trend, sse };
-    }
-  }
-  return best;
-}
-
 // ---------------------------------------------------------------------------
 // Monte Carlo helpers (from HEAD — GBM forecast with confidence bands)
 // ---------------------------------------------------------------------------
@@ -144,7 +123,7 @@ function withMeta(forecast, forecastCloud = null, forecastVol = null) {
 // `.forecastCloud` / `.forecastVol` attached as non-enumerable metadata.
 // ---------------------------------------------------------------------------
 export function predictFuturePrices(points, _indicator = 'sma', model = 'drift', days = 60) {
-  const resolved = LEGACY_MODEL_MAP[model] ?? model;
+  const resolved = resolveForecastModel(model);
 
   const closes = points.map(getClose).filter((v) => Number.isFinite(v) && v > 0);
   if (closes.length < 10 || !SUPPORTED_MODEL_IDS.includes(resolved)) return [];
@@ -169,14 +148,14 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
   if (resolved === 'montecarlo') {
     const N_PATHS = 300;
     const lastPrice = closes[closes.length - 1];
-    const drift = meanReturn - 0.5 * dailyVol ** 2;
     const dates = buildDates(lastDate, horizon);
 
     const allPaths = Array.from({ length: N_PATHS }, () => {
       const path = [];
       let price = lastPrice;
       for (let d = 0; d < horizon; d += 1) {
-        price *= Math.exp(drift + dailyVol * boxMullerNormal());
+        // meanReturn is a mean of log returns, so the usual volatility correction is already in it.
+        price *= Math.exp(meanReturn + dailyVol * boxMullerNormal());
         path.push(price);
       }
       return path;
@@ -222,43 +201,36 @@ export function predictFuturePrices(points, _indicator = 'sma', model = 'drift',
     return withMeta(forecast, forecastCloud, dailyVol);
   }
 
-  // Real statistical models: drift / ar / holt (from remote).
+  // Real statistical models: drift / ar (from remote).
   const last = closes[closes.length - 1];
   const returns = logReturns(closes);
   const sigma = stdDev(returns);
 
-  const values = [];
-  if (resolved === 'holt') {
-    const holt = fitHolt(closes);
-    if (!holt) return withMeta([], null, null);
-    const { level, trend } = holt;
-    for (let h = 1; h <= horizon; h += 1) values.push(Math.max(0.01, level + h * trend));
-  } else {
-    let forecastReturns = null;
-    if (resolved === 'ar') {
-      const p = Math.min(5, Math.floor(returns.length / 20) || 1);
-      const fit = fitAR(returns, p);
-      if (fit) {
-        const buf = returns.slice(-p);
-        forecastReturns = [];
-        for (let h = 1; h <= horizon; h += 1) {
-          let r = fit.intercept;
-          for (let j = 0; j < p; j += 1) r += fit.coefficients[j] * buf[buf.length - 1 - j];
-          buf.push(r);
-          forecastReturns.push(r);
-        }
+  let forecastReturns = null;
+  if (resolved === 'ar') {
+    const p = Math.min(5, Math.floor(returns.length / 20) || 1);
+    const fit = fitAR(returns, p);
+    if (fit) {
+      const buf = returns.slice(-p);
+      forecastReturns = [];
+      for (let h = 1; h <= horizon; h += 1) {
+        let r = fit.intercept;
+        for (let j = 0; j < p; j += 1) r += fit.coefficients[j] * buf[buf.length - 1 - j];
+        buf.push(r);
+        forecastReturns.push(r);
       }
     }
-    if (!forecastReturns) {
-      const mu = mean(returns);
-      forecastReturns = Array.from({ length: horizon }, () => mu);
-    }
-    let price = last;
-    forecastReturns.forEach((r) => {
-      price *= Math.exp(r);
-      values.push(price);
-    });
   }
+  if (!forecastReturns) {
+    const mu = mean(returns);
+    forecastReturns = Array.from({ length: horizon }, () => mu);
+  }
+  const values = [];
+  let price = last;
+  forecastReturns.forEach((r) => {
+    price *= Math.exp(r);
+    values.push(price);
+  });
 
   const forecast = values.map((value, idx) => {
     const h = idx + 1;

@@ -28,6 +28,8 @@ describe('gradeSnapshots', () => {
     ], closes);
 
     expect(rows).toHaveLength(2);
+    // Holt is retired, but the forecasts it already made still count.
+    expect(rows.map((row) => row.model)).toEqual(['drift', 'holt']);
     expect(rows[0].targetDate).toBe('2026-01-12');
     expect(rows[1].targetDate).toBe('2026-01-19');
     expect(rows[0].inBand).toBe(true);

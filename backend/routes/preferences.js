@@ -1,10 +1,14 @@
 import express from 'express';
+import { resolveForecastModel, SUPPORTED_MODEL_IDS } from '../utils/predictions.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 
 const router = express.Router();
 
 router.use(requireAuth);
+
+// Settings saved before a model was retired read back as the model that replaced it.
+const withCurrentModel = (row) => row && { ...row, forecast_model: resolveForecastModel(row.forecast_model) };
 
 router.get('/', async (req, res) => {
   try {
@@ -15,7 +19,7 @@ router.get('/', async (req, res) => {
       .single();
 
     if (error && error.code !== 'PGRST116') throw error;
-    res.json({ preferences: data ?? null });
+    res.json({ preferences: withCurrentModel(data ?? null) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -39,9 +43,9 @@ router.put('/', async (req, res) => {
     if (Array.isArray(selectedIndicators)) {
       payload.selected_indicators = selectedIndicators;
     }
-    const VALID_MODELS = ['simple', 'drift', 'ar', 'holt', 'montecarlo'];
-    if (typeof forecastModel === 'string' && VALID_MODELS.includes(forecastModel.trim())) {
-      payload.forecast_model = forecastModel.trim();
+    const model = typeof forecastModel === 'string' ? resolveForecastModel(forecastModel.trim()) : null;
+    if (SUPPORTED_MODEL_IDS.includes(model)) {
+      payload.forecast_model = model;
     }
     if (typeof initialCapital === 'number' && initialCapital > 0) {
       payload.initial_capital = initialCapital;
@@ -54,7 +58,7 @@ router.put('/', async (req, res) => {
       .single();
 
     if (error) throw error;
-    res.json({ preferences: data });
+    res.json({ preferences: withCurrentModel(data) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

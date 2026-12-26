@@ -17,7 +17,7 @@ const sanitizeHeadline = (text) => String(text ?? '')
 export async function buildAssistantContext(symbol) {
   try {
     const [insights, headlines] = await Promise.all([
-      computeSignals(symbol, { range: '6mo', interval: '1d' }),
+      computeSignals(symbol),
       getNews(symbol),
     ]);
     let metadata = null;

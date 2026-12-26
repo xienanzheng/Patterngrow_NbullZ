@@ -60,6 +60,12 @@ describe('read-only recorded history', () => {
     expect(result.notes.join(' ')).toMatch(/completed daily bar/);
   });
 
+  it.each(['holt', 'prophet', 'timesfm-2.5'])('still names rows recorded with %s', async (model) => {
+    const client = fakeClient({ forecast_log: { data: [{ ...forecast, forecast_model: model }] } });
+    const result = await createRecordedHistoryReader({ client })({ symbol: 'AAPL' });
+    expect(result.forecastLog.rows[0].model).toBe(model);
+  });
+
   it('distinguishes empty available storage from storage not configured', async () => {
     const empty = await createRecordedHistoryReader({ client: fakeClient() })({ symbol: 'AAPL' });
     const absent = await createRecordedHistoryReader({ client: null })({ symbol: 'AAPL' });

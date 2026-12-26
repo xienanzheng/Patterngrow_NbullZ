@@ -3,7 +3,7 @@ import express from 'express';
 import { buildAlertContext, evaluateAlertRule, RULE_TYPES } from '../utils/alertRules.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
-import { fetchYahooHistory } from '../utils/marketData.js';
+import { loadModelHistory } from '../utils/computeSignals.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -63,9 +63,7 @@ const runAlerts = async (req, res) => {
     for (const symbol of symbols) {
       let context;
       try {
-        const history = await fetchYahooHistory(symbol, '6mo', '1d');
-        if (!history.length) continue;
-        context = buildAlertContext(history);
+        context = buildAlertContext(await loadModelHistory(symbol));
       } catch (err) {
         console.warn('Alert run: no data for', symbol, err.message);
         continue;
@@ -262,9 +260,7 @@ const runDailySummary = async (req, res) => {
     const rows = await Promise.all(
       symbols.map(async (symbol) => {
         try {
-          // 3mo gives 60+ bars — enough for conviction indicators to warm up (need 30+)
-          const history = await fetchYahooHistory(symbol, '3mo', '1d');
-          if (!history.length) return null;
+          const history = await loadModelHistory(symbol);
           const context = buildAlertContext(history);
           const { signals } = backtestStrategy(history, 'sma');
           const latest = history.at(-1);
