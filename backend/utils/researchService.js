@@ -10,6 +10,13 @@ const pending = new Map();
 const RANGES = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', 'max']);
 const INTERVALS = new Set(['5m', '15m', '1h', '1d', '1wk', '1mo']);
 
+/** The latest 5,000 bars, marked when there were more: daily bars since 1928 would be a 16 MB answer. */
+export function limitHistory(history) {
+  return history.length > MAX_HISTORY_BARS
+    ? history.slice(-MAX_HISTORY_BARS).map((bar) => ({ ...bar, historyMayBeTruncated: true }))
+    : history;
+}
+
 export function validateResearchQuery({ symbol, range = '1y', interval = '1d' } = {}) {
   if (typeof symbol !== 'string' || !/^[A-Z0-9.^=-]{1,20}$/i.test(symbol.trim())
     || !RANGES.has(range) || !INTERVALS.has(interval)) {
@@ -44,12 +51,9 @@ export async function getResearchSnapshot(query) {
         throw error;
       }
       const task = (async () => {
-        let history = await fetchYahooHistory(symbol, range, interval);
+        const history = limitHistory(await fetchYahooHistory(symbol, range, interval));
         if (!history.length || history.some((bar) => bar.source === 'synthetic')) {
           throw new Error('Historical market data is unavailable.');
-        }
-        if (history.length > MAX_HISTORY_BARS) {
-          history = history.slice(-MAX_HISTORY_BARS).map((bar) => ({ ...bar, historyMayBeTruncated: true }));
         }
         const entry = { history, fetchedAt: Date.now() };
         cache.delete(key);

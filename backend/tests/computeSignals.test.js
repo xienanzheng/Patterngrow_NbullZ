@@ -240,16 +240,19 @@ describe('bars before the chart', () => {
     '1d 5m': 78, '5d 5m': 390, '5d 15m': 130, '1mo 15m': 546,
     '1mo 1d': 21, '3mo 1d': 63, '6mo 1d': 125, '1y 1d': 250, '2y 1d': 500,
     '5y 1wk': 260, '10y 1wk': 520, '100y 1mo': 300,
+    '100y 1d': 5_003,
   };
   const closeAt = (age) => 100 + Math.sin(age / 6) * 9; // `age` 0 is the newest bar
   let price;
   let requests;
   let fails;
+  let delays; // milliseconds a request takes
 
   beforeEach(() => {
     price = (age) => ({ close: closeAt(age) });
     requests = new Set();
     fails = [];
+    delays = {};
     vi.stubEnv('TWELVE_DATA_API_KEY', '');
     vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -259,6 +262,8 @@ describe('bars before the chart', () => {
       const [range, interval] = [searchParams.get('range'), searchParams.get('interval')];
       requests.add(`${range} ${interval}`);
       const length = LENGTHS[`${range} ${interval}`];
+      const delay = delays[`${range} ${interval}`];
+      if (delay) await new Promise((resolve) => { setTimeout(resolve, delay); });
       if (!length || fails.includes(`${range} ${interval}`)) return new Response('', { status: 422 });
       const rows = Array.from({ length }, (_, i) => {
         const age = length - 1 - i;
@@ -309,6 +314,30 @@ describe('bars before the chart', () => {
     fails = ['5d 5m'];
     const { history, warmup } = await computeSignals('AAPL', { range: '1d', interval: '5m' });
     expect([history.length, warmup]).toEqual([78, []]);
+  });
+
+  it.each([[1_000, 60], [8_000, 0]])('hold the answer up for at most two seconds: after %i ms there are %i', async (delay, count) => {
+    delays = { '2y 1d': delay };
+    vi.useFakeTimers();
+    try {
+      let payload;
+      computeSignals('AAPL').then((result) => { payload = result; });
+      for (let waited = 0; !payload && waited < 2_500; waited += 100) await vi.advanceTimersByTimeAsync(100);
+      expect(payload?.history).toHaveLength(250);
+      expect(payload.warmup).toHaveLength(count);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('are not needed for the whole daily history, which stops at 5,000 bars', async () => {
+    const { history, warmup, research } = await computeSignals('AAPL', { range: 'max', interval: '1d' });
+    // 5,003 bars were sent; the three oldest, of age 5,002 to 5,000, are left out.
+    expect(history).toHaveLength(5_000);
+    expect(history[0].close).toBe(closeAt(4_999));
+    expect(history.at(-1).close).toBe(closeAt(0));
+    expect(research.quality.historyMayBeTruncated).toBe(true);
+    expect(warmup).toEqual([]);
   });
 
   it('settle the readings of a chart too short for them', async () => {

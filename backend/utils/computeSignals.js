@@ -20,6 +20,7 @@ import { directionalForecast } from './classifier.js';
 import { predictFuturePrices, resolveForecastModel } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
+import { limitHistory } from './researchService.js';
 
 // The score, forecasts and direction model always read this history, whatever the chart shows,
 // so a stock has one score on every page, in alerts and in the daily summary.
@@ -199,7 +200,7 @@ export function buildTechnicalSummary({
 async function loadResearch(symbol, range, interval) {
   let history;
   try {
-    history = await fetchYahooHistory(symbol, range, interval);
+    history = limitHistory(await fetchYahooHistory(symbol, range, interval));
   } catch (error) {
     if (error?.code === 'SYMBOL_NOT_FOUND') throw error;
     throw new Error('Market data is unavailable. Please try again later.');
@@ -223,6 +224,8 @@ export async function loadModelHistory(symbol) {
 
 // Bars from before the chart, so that the averages have settled by the first one shown.
 const WARMUP_BARS = 60;
+// How long a finished answer still waits for them.
+const WARMUP_WAIT_MS = 2_000;
 const LONGER_RANGE = { '1d': '5d', '5d': '1mo', '1mo': '6mo', '3mo': '1y', '6mo': '1y', '1y': '2y', '2y': '5y', '5y': '10y' };
 
 async function loadWarmup(symbol, { range, interval, chart, basis }) {
@@ -230,13 +233,20 @@ async function loadWarmup(symbol, { range, interval, chart, basis }) {
     // A daily chart of less than a year has them in the year the score reads.
     const inBasis = interval === MODEL_BASIS.interval && ['1d', '5d', '1mo', '3mo', '6mo'].includes(range);
     const longer = LONGER_RANGE[range];
-    if (!longer) return []; // the chart starts at the first price there is
+    if (!longer) return []; // `max` has no longer range
     const { series } = await (inBasis ? basis : loadResearch(symbol, longer, interval));
     const [first] = (await chart).series;
     return modelBars({ series }).filter((bar) => bar.source === first.source && bar.date < first.date).slice(-WARMUP_BARS);
   } catch {
     return []; // the chart stands without them; its indicators start later
   }
+}
+
+/** What `promise` gives, or `otherwise` when that takes longer than `ms`. */
+function within(ms, promise, otherwise) {
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(resolve, ms, otherwise); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 export async function computeSignals(symbol, options = {}) {
@@ -255,9 +265,8 @@ export async function computeSignals(symbol, options = {}) {
   const chartLoad = loadResearch(symbol, range, interval);
   const chartIsBasis = range === MODEL_BASIS.range && interval === MODEL_BASIS.interval;
   const basisLoad = chartIsBasis ? chartLoad : loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval);
-  const [research, basis, warmup] = await Promise.all([
-    chartLoad, basisLoad, loadWarmup(symbol, { range, interval, chart: chartLoad, basis: basisLoad }),
-  ]);
+  const warmupLoad = loadWarmup(symbol, { range, interval, chart: chartLoad, basis: basisLoad });
+  const [research, basis] = await Promise.all([chartLoad, basisLoad]);
   const history = research.series;
   const modelHistory = modelBars(basis);
 
@@ -290,6 +299,7 @@ export async function computeSignals(symbol, options = {}) {
     };
   }
 
+  const warmup = await within(WARMUP_WAIT_MS, warmupLoad, []);
   const allBars = [...warmup, ...history];
   const allSignals = backtestStrategy(allBars, indicator, { weights }).signals;
   const signals = allSignals.slice(warmup.length);
