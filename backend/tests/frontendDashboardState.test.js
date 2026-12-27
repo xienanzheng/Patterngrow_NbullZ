@@ -22,6 +22,7 @@ import {
   selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
+  stockToLoad,
   takeReturn,
 } from '../../frontend/src/utils/dashboardState.js';
 
@@ -93,6 +94,39 @@ describe('the tab an address opens', () => {
     expect(open('?tab=home&symbol=MSFT')).toMatchObject({ tab: 'home', symbol: 'MSFT' });
     expect(changeDashboardUrl('?tab=home&symbol=MSFT', { tab: 'overview' })).toBe('/dashboard?tab=overview&symbol=MSFT');
     expect(open('?tab=overview')).toMatchObject({ tab: 'overview', symbol: 'AAPL', range: '1y' });
+  });
+});
+
+describe('the stock to load', () => {
+  // Goes through the addresses in order, as the page does, and says for each whether its stock is loaded.
+  const loads = (...searches) => {
+    let opened = null;
+    return searches.map((search) => {
+      const next = stockToLoad(opened, open(search));
+      opened = next.opened;
+      return next.wanted;
+    });
+  };
+
+  it('is none on My page before a stock has been opened', () => {
+    expect(loads('', '?tab=home&symbol=AAPL&range=1y')).toEqual([false, false]);
+  });
+
+  it('is never the one My page has in its address when Back leads there from another stock', () => {
+    expect(loads('?tab=home&symbol=AAPL', '?tab=overview&symbol=NVDA', '?tab=home&symbol=AAPL', '?tab=overview&symbol=NVDA'))
+      .toEqual([false, true, false, true]);
+  });
+
+  it('is not the opened one for a period that was not opened', () => {
+    expect(loads('?tab=overview&symbol=NVDA&range=5y', '?tab=home&symbol=NVDA&range=1y')).toEqual([true, false]);
+  });
+
+  it('stays the same on the way to My page and back, so nothing is asked for again', () => {
+    expect(loads('?tab=overview&symbol=NVDA', '?tab=home&symbol=NVDA', '?tab=overview&symbol=NVDA')).toEqual([true, true, true]);
+  });
+
+  it('is the one in the address on every other tab', () => {
+    expect(loads('?tab=watchlist&symbol=NVDA', '?tab=alerts&symbol=MSFT', '?symbol=TSLA')).toEqual([true, true, true]);
   });
 });
 

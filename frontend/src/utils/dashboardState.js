@@ -147,6 +147,14 @@ export function mergeInitialState({ url, preferences, defaults }) {
   };
 }
 
+// My page has a stock and a period in its address and shows neither, and Back can lead there from another stock.
+// So only what was last `opened` on another tab is loaded, and nothing before that (null).
+export function stockToLoad(opened, { tab, symbol, range }) {
+  const stock = `${symbol} ${range}`;
+  const next = tab === 'home' ? opened : stock;
+  return { opened: next, wanted: next === stock };
+}
+
 // Saving before the stored values are known would replace them with defaults.
 export function shouldSavePreferences({ loaded, applied }) {
   return Boolean(loaded && applied);

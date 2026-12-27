@@ -47,6 +47,7 @@ import {
   selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
+  stockToLoad,
 } from '../utils/dashboardState';
 import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
 import { formatChange } from '../utils/format';
@@ -91,10 +92,10 @@ export default function Dashboard({ user, session, onSignOut }) {
   const chartInterval = intervalForRange(range);
   // Until the saved settings have arrived (or failed to), loading a stock would load the wrong one.
   const ready = !prefsLoading;
-  // My page does not show the stock, so its requests wait until another tab has been opened.
-  const [stockWanted, setStockWanted] = useState(false);
-  if (activeTab !== 'home' && !stockWanted) setStockWanted(true);
-  const stockReady = ready && stockWanted;
+  const [openedStock, setOpenedStock] = useState(null); // see stockToLoad
+  const { opened, wanted } = stockToLoad(openedStock, { tab: activeTab, symbol, range });
+  if (opened !== openedStock) setOpenedStock(opened);
+  const stockReady = ready && wanted;
 
   // Reads the address at call time: adding to the watchlist, for example, can
   // finish after the user has changed the range or left the page.
@@ -304,7 +305,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const compareWanted = Boolean(compareSymbol) && compareSymbol !== symbol;
   const compareRequest = JSON.stringify([compareSymbol, range, chartInterval, compareCount, refreshCount]);
   useEffect(() => {
-    if (!ready || !compareWanted) return undefined;
+    if (!stockReady || !compareWanted) return undefined;
     let cancelled = false;
     const file = (answer) => {
       if (!cancelled) setCompareAnswer({ request: compareRequest, symbol: compareSymbol, range, interval: chartInterval, ...answer });
@@ -315,7 +316,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     return () => {
       cancelled = true;
     };
-  }, [ready, compareWanted, compareRequest, compareSymbol, range, chartInterval]);
+  }, [stockReady, compareWanted, compareRequest, compareSymbol, range, chartInterval]);
   const { history: compareHistory, message: compareMessage } = selectCompareView({
     answer: compareAnswer, request: compareRequest, compareSymbol, symbol, payload,
   });

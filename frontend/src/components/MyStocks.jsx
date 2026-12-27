@@ -6,7 +6,8 @@ import { BUTTON, directionColor, FOCUS, WIDE } from '../utils/ui';
 import { quotesNote, rangeInPercent } from '../utils/watchlist';
 
 const HEAD = 'pl-2 pt-2 text-right font-medium sm:pb-2 sm:pl-4';
-const CELL = 'whitespace-nowrap py-1 pl-2 text-right sm:pl-4';
+// A long price with a currency code goes on two lines on phones, or it would push the last column off the screen.
+const CELL = 'py-1 pl-2 text-right sm:whitespace-nowrap sm:pl-4';
 const FROM_SM = 'hidden sm:table-cell';
 // On phones a stock is two lines, and so is the head of the table. The second lines carry their own hidden labels.
 const SECOND = 'whitespace-nowrap pb-2 pl-2 text-right';
