@@ -39,19 +39,17 @@ function Parts({ title, parts }) {
   );
 }
 
-/** The score with the news of the last week added, on a line of its own. */
-function NewsLine({ symbol, score }) {
-  const [saved, setSaved] = useState(null);
-  const [failed, setFailed] = useState(false);
+/** The score with the news of the last week added, on a line of its own. It stays while it is loaded again. */
+function NewsLine({ symbol, score, refresh }) {
+  const [answer, setAnswer] = useState(null); // { symbol, saved } or { symbol, failed }
   useEffect(() => {
     const controller = new AbortController();
-    setSaved(null);
-    setFailed(false);
     getNewsSentiment(symbol, { signal: controller.signal })
-      .then(setSaved)
-      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+      .then((saved) => setAnswer({ symbol, saved }))
+      .catch(() => { if (!controller.signal.aborted) setAnswer({ symbol, failed: true }); });
     return () => controller.abort();
-  }, [symbol]);
+  }, [symbol, refresh]);
+  const { saved, failed } = answer?.symbol === symbol ? answer : {};
   const view = newsScoreView(score, saved);
   if (!view && !failed) return null;
   return (
@@ -65,7 +63,8 @@ function NewsLine({ symbol, score }) {
   );
 }
 
-export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, loading, ...props }) {
+/** `refresh` is a number: when it changes, the news score is asked for again. */
+export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, refresh = 0, loading, ...props }) {
   const view = scoreView(conviction);
   return (
     <Card title="Signal score" aside={<span className="text-xs text-zinc-400">−1 to +1</span>} {...props}>
@@ -78,7 +77,7 @@ export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, 
             <span className="text-base font-medium text-zinc-100">{conviction.label}</span>
           </p>
           <ScoreAxis score={conviction.score} />
-          <NewsLine symbol={symbol} score={conviction.score} />
+          <NewsLine symbol={symbol} score={conviction.score} refresh={refresh} />
           <div className="mt-3 space-y-3">
             <Parts title="Pushed it up" parts={view.up} />
             <Parts title="Pushed it down" parts={view.down} />
