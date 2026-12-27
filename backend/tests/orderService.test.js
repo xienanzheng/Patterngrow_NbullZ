@@ -377,6 +377,50 @@ describe('confirmOrder', () => {
     expect(await confirmOrder(USER, second.id)).toMatchObject({ status: 'sent' });
   });
 
+  describe('when the price of a market order has risen a little since the preview', () => {
+    const TEN = { ...MARKET, quantity: '10' }; // $1,000 in the preview, $1,009 when it is sent
+    beforeEach(() => {
+      vi.stubEnv('ORDER_MAX_USD', '2000');
+      fake.latestPrice.mockResolvedValue(100.9);
+    });
+
+    it('counts it in the day with the price it was sent at', async () => {
+      const { id } = await previewOrder(USER, TEN);
+      expect(await confirmOrder(USER, id)).toMatchObject({ status: 'sent', value: 1009 });
+      expect(await getOrder(USER, id)).toMatchObject({ status: 'sent', value: 1009 });
+      expect(await spentLastDay(USER.id)).toBe(1009);
+      vi.stubEnv('ORDER_DAILY_MAX_USD', '2008');
+      await expect(previewOrder(USER, TEN)).rejects.toThrow(withCode('REFUSED',
+        'With this order, your real orders of the last 24 hours would be worth $2,009.00. They can be at most $2,008.00 on this site.'));
+    });
+
+    it('has stored that before the order goes out, so an order without an answer counts the same', async () => {
+      const { id } = await previewOrder(USER, TEN);
+      const whileSending = [];
+      fake.place.mockImplementation(async () => {
+        whileSending.push(await spentLastDay(USER.id));
+        throw new BrokerError('UNKNOWN_OUTCOME');
+      });
+      expect(await confirmOrder(USER, id)).toMatchObject({ status: 'unknown', value: 1009 });
+      expect(whileSending).toEqual([1009]);
+      expect(await spentLastDay(USER.id)).toBe(1009);
+    });
+
+    it('does not send two at the same time that pass the limit of a day only at that price', async () => {
+      vi.stubEnv('ORDER_DAILY_MAX_USD', '2010');
+      const [first, second] = [await previewOrder(USER, TEN), await previewOrder(USER, TEN)];
+      await Promise.all([confirmOrder(USER, first.id), confirmOrder(USER, second.id)]);
+      expect(fake.place.mock.calls.length).toBeLessThan(2);
+    });
+
+    it('sends nothing when that cannot be stored', async () => {
+      const { id } = await previewOrder(USER, TEN);
+      db.fail = ({ action, values }) => (action === 'update' && 'value' in values ? { code: 'XX000', message: 'database unavailable' } : null);
+      expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: `Something went wrong on the server, so nothing was sent. ${REVIEW_AGAIN}` });
+      expect(fake.place).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not send a market order when the market has closed since the preview', async () => {
     setTime('2026-12-28T20:58:00Z');
     const { id } = await previewOrder(USER, MARKET);

@@ -150,7 +150,7 @@ export async function previewOrder(user, { broker: brokerId, accountId, ...typed
   return toOrder(row, warnings);
 }
 
-/** Everything that has to be true at the moment of sending. Gives the function that sends. */
+/** Everything that has to be true at the moment of sending. Gives the function that sends. A market order gets its value anew. */
 async function prepare(userId, row) {
   const broker = await openBroker(userId, row.broker);
   const account = await tradingAccount(broker, row.account_id);
@@ -164,17 +164,23 @@ async function prepare(userId, row) {
   const preview = { instrument, price, fees, ref: row.sealed_ref ? unseal(row.sealed_ref, refContext(userId, row.id)) : {} };
   if (!row.is_paper) requireRealOrders(userId, order);
 
-  let now = price;
   if (type === 'market') {
-    now = await broker.ask('latestPrice', row.account_id, preview);
+    const now = await broker.ask('latestPrice', row.account_id, preview);
     if (priceMoved(price, now)) {
       throw new BrokerError('REFUSED', now > 0
         ? `The price has moved by more than 1% since the preview, so nothing was sent. ${REVIEW_AGAIN}`
         : `The broker gave no price for ${symbol} just now, so nothing was sent. ${REVIEW_AGAIN}`);
     }
+    // Stored before the limits are checked, so that an order confirmed at the same time counts it too.
+    row.value = orderValue(order, now);
+    const { error } = await orders()
+      .update({ value: row.value, updated_at: isoTime(Date.now()) })
+      .eq('id', row.id)
+      .eq('user_id', userId);
+    check(error);
   }
   if (!row.is_paper) {
-    await requireWithinLimits(userId, row.id, orderValue(order, now));
+    await requireWithinLimits(userId, row.id, row.value);
     requireRealOrders(userId, order); // again, because the market may have closed since
   }
   // Nothing may wait between this check and sending.
