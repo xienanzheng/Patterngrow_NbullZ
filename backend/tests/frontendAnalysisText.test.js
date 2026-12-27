@@ -131,7 +131,7 @@ describe('track record of the forecast', () => {
 
   it('tells no record yet from a record that could not be read', () => {
     const none = trackRecord({ rows: [], models: {} }, 'drift');
-    expect(none.text).toBe('No earlier range for this stock has reached its date yet.');
+    expect(none.text).toBe('No earlier forecast of this kind has reached its date yet.');
     expect(none.unavailable).toBeUndefined();
     for (const answer of [{ rows: [], models: {}, note: 'The saved forecasts could not be read.' }, null]) {
       expect(trackRecord(answer, 'drift')).toMatchObject({ unavailable: true, graded: 0, text: 'The record of earlier forecasts is not available right now.' });

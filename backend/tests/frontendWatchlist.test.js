@@ -52,7 +52,7 @@ describe('watchlist rows', () => {
 
   it('give the 80% range as a loss and a gain from the last price', () => {
     const rows = byName(mergeWatchlist({ saved, quotes, scan }));
-    expect(rows.AAPL.range).toBe('−10.3% to +11.5%');
+    expect(rows.AAPL.range).toBe('−10.3%\u00a0to +11.5%'); // on a phone each end has a line of its own
     expect(rows.NEWCO.range).toBe('Not enough history');
     expect([rows['RY.TO'].range, rows.FBOOK.range, mergeWatchlist({ saved, quotes })[0].range]).toEqual(['', '', '']);
   });
@@ -91,8 +91,8 @@ describe('watchlist order', () => {
 
 describe('what a comparison of scores covers', () => {
   it('counts the stocks without a score and those left out', () => {
-    expect(scanNote(scan)).toMatch(/^Scores calculated Dec 26, .+ from one year of daily prices\. 1 ticker could not be checked\.$/);
-    expect(scanNote({ ...scan, skipped: 0, omitted: 5 })).toMatch(/daily prices\. Only the 60 added last were checked; 5 were left out\.$/);
+    expect(scanNote(scan)).toMatch(/^Scores calculated Dec 26, .+ from one year of daily prices\. The 80% range is for the price in 60 trading days\. 1 ticker could not be checked\.$/);
+    expect(scanNote({ ...scan, skipped: 0, omitted: 5 })).toMatch(/trading days\. Only the 60 added last were checked; 5 were left out\.$/);
     expect(scanNote({ ...scan, skipped: 2 })).toContain('2 tickers could not be checked.');
   });
 });

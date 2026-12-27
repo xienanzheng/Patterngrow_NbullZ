@@ -113,7 +113,7 @@ export function trackRecord(answer, model) {
     return { rows: [], graded: 0, few: true, unavailable: true, text: 'The record of earlier forecasts is not available right now.' };
   }
   const rows = (answer.rows ?? []).filter((row) => row.model === model);
-  if (!rows.length) return { rows, graded: 0, few: true, text: 'No earlier range for this stock has reached its date yet.' };
+  if (!rows.length) return { rows, graded: 0, few: true, text: 'No earlier forecast of this kind has reached its date yet.' };
 
   const ranged = rows.filter((row) => row.inBand != null);
   const directed = rows.filter((row) => row.directionHit != null);

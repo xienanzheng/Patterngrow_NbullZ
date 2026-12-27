@@ -56,7 +56,7 @@ function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
         </td>
       ) : null}
       {scanned && !compact ? (
-        <td className={`${CELL} leading-tight text-zinc-100`}>{range}</td>
+        <td className={`${CELL} text-xs leading-tight text-zinc-100 sm:text-sm`}>{range}</td>
       ) : null}
       {compact ? null : <td className={CELL}><RemoveButton name={symbol} onRemove={() => onRemove(row)} /></td>}
     </tr>
@@ -109,7 +109,7 @@ export default function WatchlistTable({ watchlist, activeSymbol, onSelect, comp
                 <span className={`sr-only ${priceAbove(compact)}`}>Price and</span>
               </SortHeader>
               {scan ? <SortHeader label="Score" name="score" sort={sort} onSort={sortBy} /> : null}
-              {scan && !compact ? <th scope="col" className="py-1 pl-2 text-right font-medium sm:pl-4">80% range in 60 trading days</th> : null}
+              {scan && !compact ? <th scope="col" className="pl-2 text-right font-medium sm:pl-4">80% range</th> : null}
               {compact ? null : <th scope="col"><span className="sr-only">Remove</span></th>}
             </tr>
           </thead>

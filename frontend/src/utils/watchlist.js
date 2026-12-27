@@ -5,7 +5,7 @@ const LIMIT = 60; // tickers the server prices and scores in one go
 
 /** "−10.3% to +11.5%". A stock can have a score and no range, which needs more days. */
 function rangeInPercent({ forecastRange: range }) {
-  return range ? `${formatSigned(range.lowerPercent, 1)}% to ${formatSigned(range.upperPercent, 1)}%` : 'Not enough history';
+  return range ? `${formatSigned(range.lowerPercent, 1)}%\u00a0to ${formatSigned(range.upperPercent, 1)}%` : 'Not enough history';
 }
 
 /**
@@ -59,7 +59,7 @@ const leftOut = (omitted, done) => (omitted > 0 ? ` Only the ${LIMIT} added last
 
 /** When the scores were calculated and which tickers have none. */
 export function scanNote({ scannedAt, skipped = 0, omitted = 0 }) {
-  return `Scores calculated ${formatMoment(scannedAt)} from one year of daily prices.${
+  return `Scores calculated ${formatMoment(scannedAt)} from one year of daily prices. The 80% range is for the price in 60 trading days.${
     skipped > 0 ? ` ${skipped} ${skipped === 1 ? 'ticker' : 'tickers'} could not be checked.` : ''}${leftOut(omitted, 'checked')}`;
 }
 

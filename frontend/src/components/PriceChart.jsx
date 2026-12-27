@@ -44,7 +44,7 @@ const NONE = [];
 const FONT = 'ui-sans-serif, system-ui, sans-serif';
 const MAIN_COLOR = '#e4e4e7';
 const COMPARE_COLOR = '#60a5fa';
-const FORECAST = { label: '80% range', color: '#fbbf24', dash: 'dashed' };
+const FORECAST = { label: '80% range', color: '#fbbf24', dash: 'dashed', shaded: true };
 const SECOND_OPINION = { label: SECOND_OPINION_NAME, color: '#d4d4d8', dash: 'dotted' };
 const LINE_STYLES = { dashed: LineStyle.Dashed, dotted: LineStyle.Dotted };
 const PANE_LABELS = { volume: 'Volume', rsi: 'RSI 14', macd: 'MACD 12, 26, 9', stochastic: 'Stochastic 14, 3' };
@@ -268,9 +268,10 @@ function resetView(handle) {
   handle.chart.timeScale().fitContent();
 }
 
-function Swatch({ color, dash }) {
+function Swatch({ color, dash, shaded = false }) {
   return (
     <svg width="16" height="8" aria-hidden="true" className="shrink-0">
+      {shaded ? <rect width="16" height="8" fill={color} opacity="0.3" /> : null}
       <line x1="0" y1="4" x2="16" y2="4" stroke={color} strokeWidth="2" strokeDasharray={{ dashed: '5 3', dotted: '2 2' }[dash]} />
     </svg>
   );
@@ -297,11 +298,11 @@ function Legend({ model, time, view }) {
   const change = bar?.changePercent ?? null;
 
   // Under the pointer inside the forecast; otherwise where the forecast ends.
-  const ahead = ({ label, color, dash }, points, text) => {
+  const ahead = ({ label, ...line }, points, text) => {
     const point = points.slice(1).find((item) => item.time === time) ?? points.at(-1);
     return point ? (
       <p className="text-zinc-100">
-        <span className="mr-1.5 inline-flex items-center gap-1.5 text-zinc-400"><Swatch color={color} dash={dash} />{label}</span>
+        <span className="mr-1.5 inline-flex items-center gap-1.5 text-zinc-400"><Swatch {...line} />{label}</span>
         {text(point)} on {date(point.time)}
       </p>
     ) : null;

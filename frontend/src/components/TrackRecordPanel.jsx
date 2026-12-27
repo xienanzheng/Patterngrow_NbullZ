@@ -18,7 +18,7 @@ export default function TrackRecordPanel({ record, currency, model }) {
         {models.map((id) => <li key={id}><span className="font-medium text-zinc-100">{modelName(id)}:</span> {trackRecord(record.answer, id).text}</li>)}
       </ul>
       <div role="region" aria-label="Earlier forecasts" tabIndex={0} className={`overflow-x-auto ${FOCUS}`}>
-        <table className="w-full min-w-[40rem] text-left text-sm">
+        <table className="w-full min-w-[48rem] text-left text-sm">
           <thead className="text-xs text-zinc-400">
             <tr className="border-b border-zinc-800">
               {['Made on', 'For', 'Model'].map((name) => <th key={name} scope="col" className="py-2 pr-4 font-medium">{name}</th>)}
@@ -32,7 +32,7 @@ export default function TrackRecordPanel({ record, currency, model }) {
                 <td className="whitespace-nowrap py-2 pr-4">{formatDay(row.snapshotDate)}</td>
                 <td className="whitespace-nowrap py-2 pr-4">{formatDay(row.targetDate)}</td>
                 <td className="py-2 pr-4">{modelName(row.model)}</td>
-                <td className="py-2 pr-4 text-right">{row.forecast}</td>
+                <td className="whitespace-nowrap py-2 pr-4 text-right">{row.forecast}</td>
                 <td className="whitespace-nowrap py-2 pr-4 text-right">{row.lower == null || row.upper == null ? NO_VALUE : `${formatPrice(row.lower)} to ${formatPrice(row.upper)}`}</td>
                 <td className="py-2 pr-4 text-right">{formatPrice(row.actual, currency)}</td>
                 <td className="py-2 pr-4">{row.inBand == null ? NO_VALUE : row.inBand ? 'Yes' : 'No'}</td>
