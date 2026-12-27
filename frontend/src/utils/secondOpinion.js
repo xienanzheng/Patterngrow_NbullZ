@@ -1,0 +1,57 @@
+// The forecast the daily job makes with TimesFM. It is shown beside the main forecast and used nowhere else.
+import { forecastForInterval } from './dashboardState.js';
+import { formatDay, formatPrice } from './format.js';
+
+export const SECOND_OPINION_NAME = 'Second opinion (TimesFM)';
+export const SECOND_OPINION_TEST = 'In testing it was about level with the built-in models, and no model beat assuming the price stays put.';
+
+// Kept in this browser: the account's saved settings have no field for it.
+const SHOWN_KEY = 'pg:second-opinion:v1';
+
+export function loadSecondOpinionShown() {
+  try {
+    return localStorage.getItem(SHOWN_KEY) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSecondOpinionShown(shown) {
+  try {
+    localStorage.setItem(SHOWN_KEY, shown ? 'on' : 'off');
+  } catch {
+    // Storage is full or blocked: the choice still holds until the page is closed.
+  }
+}
+
+// The smallest usual split is 3 for 2. Saved prices are not restated after one.
+const MOVED_TOO_FAR = 1.4;
+
+/**
+ * `{ opinion }` to draw, or `{ missing }` with the reason. `saved` is the answer of /second-opinion, null when the
+ * request failed, and `lastClose` the newest daily price, when it is known.
+ */
+export function secondOpinionView(symbol, saved, lastClose) {
+  if (!saved) return { missing: 'The second opinion could not be loaded. Press Refresh to try again.' };
+  const { status, asOf, lastClose: madeAt, points } = saved;
+  if (status === 'stale') return { missing: `The last second opinion is from ${formatDay(asOf)}, too old to show.` };
+  if (status !== 'ok' || !asOf || !(madeAt > 0) || !points?.length) {
+    return { missing: `No second opinion is saved for ${symbol}. TimesFM runs on weekday evenings, for stocks on a watchlist.` };
+  }
+  if (lastClose > 0 && Math.max(lastClose / madeAt, madeAt / lastClose) > MOVED_TOO_FAR) {
+    return { missing: `The second opinion of ${formatDay(asOf)} is not shown. It was made at a price of ${formatPrice(madeAt)}, and the stock has split or moved sharply since.` };
+  }
+  return { opinion: { asOf, lastClose: madeAt, points } };
+}
+
+/**
+ * The opinion with one point for each bar of the chart. On weekly and monthly charts it takes the dates of `forecast`,
+ * the main forecast at that spacing: other dates would give the shared time axis extra steps.
+ */
+export function opinionForInterval(opinion, forecast, interval) {
+  if (!opinion) return null;
+  const dates = new Set(forecast.map((point) => point.date));
+  const points = interval === '1d' || !dates.size
+    ? forecastForInterval(opinion.points, interval) : opinion.points.filter((point) => dates.has(point.date));
+  return { ...opinion, points };
+}

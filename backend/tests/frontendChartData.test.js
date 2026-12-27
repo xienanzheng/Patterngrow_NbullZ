@@ -211,6 +211,28 @@ describe('forecast line', () => {
     expect(forecastLine(points, { history: [], bars: [], interval: '1d' })).toEqual([]);
   });
 
+  // Drawn from today's price, a forecast from before a fall would seem to predict a jump back.
+  it('leaves from the price a saved forecast was made at, on the day it was made', () => {
+    const rows = [...history, row('2026-12-24T14:30:00.000Z', 90)];
+    const saved = [{ date: '2026-12-24', value: 103, lower: 99, upper: 107 }, { date: '2026-12-28', value: 104, lower: 98, upper: 110 }];
+    expect(forecastLine(saved, { history: rows, bars: toBars(rows, '1d'), interval: '1d', made: { asOf: '2026-12-23', lastClose: 102.5 } })).toEqual([
+      { time: '2026-12-23', value: 102.5, lower: 102.5, upper: 102.5 },
+      { time: '2026-12-24', value: 103, lower: 99, upper: 107 },
+      { time: '2026-12-28', value: 104, lower: 98, upper: 110 },
+    ]);
+  });
+
+  it('adds no days to the past: on a weekly chart a saved forecast leaves from the week it was made in', () => {
+    const weeks = [row('2026-12-14T14:30:00.000Z', 100), row('2026-12-21T14:30:00.000Z', 102)];
+    const saved = ['2026-12-18', '2026-12-31'].map((date) => ({ date, value: 101 }));
+    const line = forecastLine(saved, { history: weeks, bars: toBars(weeks, '1wk'), interval: '1wk', made: { asOf: '2026-12-17', lastClose: 99 } });
+    expect(line.map(({ time, value }) => [time, value])).toEqual([['2026-12-14', 99], ['2026-12-31', 101]]);
+  });
+
+  it('is empty when the chart starts after the day a saved forecast was made', () => {
+    expect(forecastLine(points, { history, bars, interval: '1d', made: { asOf: '2026-12-18', lastClose: 100 } })).toEqual([]);
+  });
+
   it('widens the price scale by the visible part of the band only', () => {
     const band = new BandPrimitive({ color: '#fff' });
     const line = forecastLine(points, { history, bars, interval: '1d' });
@@ -428,6 +450,8 @@ describe('text summary of the visible range', () => {
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 4, forecast }))
       .toMatch(/Forecast for Jan 9, 2026: 112\.00, 80% range 105\.00 to 119\.00\.$/);
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 3, forecast })).not.toMatch(/Forecast/); // not in view
+    expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 4, forecast, secondOpinion: [{ time: '2026-01-09', value: 109, lower: 101, upper: 118 }] }))
+      .toMatch(/119\.00\. Second opinion \(TimesFM\) for Jan 9, 2026: 109\.00, 80% range 101\.00 to 118\.00\.$/);
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 3, compare })).toMatch(/MSFT changed by \+30\.00%\.$/);
   });
 

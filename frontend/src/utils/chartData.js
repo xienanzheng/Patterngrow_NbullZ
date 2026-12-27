@@ -8,6 +8,7 @@ import {
 } from '../lib/indicators.js';
 import { formatChange, formatPrice, priceDecimals } from './format.js';
 import { researchSessionDate } from './researchWorkspace.js';
+import { SECOND_OPINION_NAME } from './secondOpinion.js';
 
 // Chart times are the two kinds Lightweight Charts accepts: 'YYYY-MM-DD' for daily
 // and longer bars, UTC seconds for intraday bars. One chart never mixes them.
@@ -120,15 +121,21 @@ export function indicatorSeries(bars, indicators, { warmup = [], interval } = {}
 /**
  * Daily forecast points as a line that leaves from the last close. `lower` and
  * `upper` are the 80% range. Empty on intraday charts, which have no daily bars.
+ * A saved forecast can be some days old: `made` is the day and price it leaves from.
  */
-export function forecastLine(points, { history, bars, interval }) {
+export function forecastLine(points, { history, bars, interval, made = null }) {
   const last = bars.findLast(hasPrice);
   if (!last || !points?.length || isIntraday(interval)) return [];
-  const line = [{ time: last.time, value: last.close, lower: last.close, upper: last.close }];
+  // The provider's date rules (time zone, date only) are those of the bars.
+  const timeOf = (date) => barTime({ ...history.at(-1), date }, interval);
+  const start = made ? bars.findLast((bar) => hasPrice(bar) && bar.time <= timeOf(made.asOf)) : last;
+  if (!start) return [];
+  const price = made ? made.lastClose : last.close;
+  const line = [{ time: start.time, value: price, lower: price, upper: price }];
+  const past = new Set(bars.map((bar) => bar.time)); // up to the last bar, only days the chart has
   for (const point of points) {
-    // The provider's date rules (time zone, date only) are those of the bars.
-    const time = barTime({ ...history.at(-1), date: point.date }, interval);
-    if (time == null || time <= line.at(-1).time || !Number.isFinite(point.value)) continue;
+    const time = timeOf(point.date);
+    if (time == null || time <= line.at(-1).time || (time <= last.time && !past.has(time)) || !Number.isFinite(point.value)) continue;
     line.push({ time, value: point.value, lower: point.lower ?? null, upper: point.upper ?? null });
   }
   return line.length > 1 ? line : [];
@@ -303,7 +310,7 @@ export function barSummary(bars, time) {
 const BAR_NAMES = { '5m': '5-minute ', '15m': '15-minute ', '1d': 'daily ', '1wk': 'weekly ' };
 
 /** The visible range in words. `from` and `to` are positions on the time axis. */
-export function describeView({ symbol, interval, timeZone, bars, from, to, forecast = [], compare = null }) {
+export function describeView({ symbol, interval, timeZone, bars, from, to, forecast = [], secondOpinion = [], compare = null }) {
   const inView = bars.slice(Math.max(from, 0), Math.max(to + 1, 0)).filter(hasPrice);
   if (!inView.length) return `${symbol}: no prices in view.`;
   const date = (time) => formatBarTime(time, { interval, timeZone });
@@ -324,10 +331,12 @@ export function describeView({ symbol, interval, timeZone, bars, from, to, forec
     const late = change.from > first.time ? ` since its first bar here, ${date(change.from)}` : '';
     sentences.push(`${compare.symbol} changed by ${formatChange(change.percent)}${late}.`);
   }
-  const end = to >= bars.length ? forecast.at(-1) : null;
-  if (end) {
-    const band = end.lower != null && end.upper != null ? `, 80% range ${formatPrice(end.lower)} to ${formatPrice(end.upper)}` : '';
-    sentences.push(`Forecast for ${date(end.time)}: ${formatPrice(end.value)}${band}.`);
+  if (to >= bars.length) {
+    for (const [name, end] of [['Forecast', forecast.at(-1)], [SECOND_OPINION_NAME, secondOpinion.at(-1)]]) {
+      if (!end) continue;
+      const band = end.lower != null && end.upper != null ? `, 80% range ${formatPrice(end.lower)} to ${formatPrice(end.upper)}` : '';
+      sentences.push(`${name} for ${date(end.time)}: ${formatPrice(end.value)}${band}.`);
+    }
   }
   return sentences.join(' ');
 }
