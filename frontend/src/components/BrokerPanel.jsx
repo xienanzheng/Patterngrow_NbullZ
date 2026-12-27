@@ -3,8 +3,8 @@ import { Card, Figure, RetryButton } from './Card';
 import RemoveButton from './RemoveButton';
 import { connectBroker, disconnectBroker, getBrokerPortfolio, placeBrokerOrder } from '../services/api';
 import { formatChange, formatGain, formatMoment, formatPrice } from '../utils/format';
-import { orderAmount, orderWords, readOrder, sideWords, statusWords } from '../utils/trading';
-import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY } from '../utils/ui';
+import { orderAmount, orderProblem, orderWords, readOrder, sideWords, statusWords } from '../utils/trading';
+import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY, WIDE } from '../utils/ui';
 
 const FILL_WAIT_MS = 2000; // a paper order is usually filled by then
 const LABEL = 'block text-xs text-zinc-400';
@@ -120,10 +120,7 @@ function PaperTrade({ accessToken, defaultSymbol, onSent }) {
       const { order: answer } = await placeBrokerOrder(order, accessToken);
       setMessage(`Sent: ${orderWords(order)}. Status at Alpaca: ${statusWords(answer?.status).toLowerCase()}.`);
     } catch (err) {
-      // No status means that no answer came back, and the order may be on its way.
-      setMessage(err.status == null
-        ? `No answer came back, so it is not known whether "${orderWords(order)}" was placed. Check the recent orders before you send it again.`
-        : `Not placed: ${orderWords(order)}. ${err.message}`);
+      setMessage(orderProblem(order, err));
     } finally {
       setSending(false);
       onSent();
@@ -160,17 +157,17 @@ function PaperTrade({ accessToken, defaultSymbol, onSent }) {
 }
 
 const HEAD = 'py-2 pl-3 text-right font-medium';
-const CELL = 'py-2 pl-3 text-right';
+const CELL = 'py-2 pl-3 text-right align-top';
 
 function Positions({ positions, problem }) {
   if (!positions) return <p className="text-sm text-amber-200">{problem ?? 'The positions could not be loaded.'}</p>;
   if (!positions.length) return <p className="text-sm text-zinc-300">No open positions.</p>;
   return (
-    <table className="w-full text-sm">
+    <div className={WIDE}><table className="w-full text-sm">
       <thead className="border-b border-zinc-800 text-xs text-zinc-400">
         <tr>
           <th scope="col" className="py-2 text-left font-medium">Symbol</th>
-          <th scope="col" className={HEAD}>Quantity</th>
+          <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Quantity</th>
           <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Average cost</th>
           <th scope="col" className={`${HEAD} hidden sm:table-cell`}>Price</th>
           <th scope="col" className={HEAD}>Value</th>
@@ -180,8 +177,11 @@ function Positions({ positions, problem }) {
       <tbody className="divide-y divide-zinc-800 text-zinc-100">
         {positions.map((row) => (
           <tr key={row.asset_id ?? row.symbol}>
-            <th scope="row" className="py-2 text-left font-semibold">{row.symbol}</th>
-            <td className={CELL}>{orderAmount(row)}</td>
+            <th scope="row" className="py-2 text-left align-top font-semibold">
+              {row.symbol}
+              <span className="block text-xs font-normal text-zinc-400 sm:hidden">{orderAmount(row)} at {money(row.avg_entry_price)}</span>
+            </th>
+            <td className={`${CELL} hidden sm:table-cell`}>{orderAmount(row)}</td>
             <td className={`${CELL} hidden sm:table-cell`}>{money(row.avg_entry_price)}</td>
             <td className={`${CELL} hidden sm:table-cell`}>{money(row.current_price)}</td>
             <td className={CELL}>{money(row.market_value)}</td>
@@ -192,7 +192,7 @@ function Positions({ positions, problem }) {
           </tr>
         ))}
       </tbody>
-    </table>
+    </table></div>
   );
 }
 
