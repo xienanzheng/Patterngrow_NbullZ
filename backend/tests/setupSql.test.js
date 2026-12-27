@@ -56,6 +56,29 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
     });
   });
 
+  describe('user_preferences.sql', () => {
+    const user = '0a1b2c3d-0000-4000-8000-000000000001';
+
+    it('makes a table that takes what the site saves, and is closed to the public keys', async () => {
+      await db.exec(`create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${user}');
+        create role anon; create role authenticated; create role service_role`);
+      await db.exec(sql('user_preferences.sql'));
+      const row = {
+        user_id: user, last_symbol: 'BRK-B', last_range: '1y', selected_indicators: ['sma', 'rsi'], forecast_model: 'steady', initial_capital: 25000,
+        updated_at: '2026-12-26T12:00:00Z',
+      };
+      // What PostgREST does with the JSON of an upsert.
+      await db.query('insert into user_preferences select * from json_populate_record(null::user_preferences, $1)', [JSON.stringify(row)]);
+      await db.exec(sql('user_preferences.sql'));
+      expect(await rows('select last_symbol, selected_indicators, initial_capital::int as capital from user_preferences'))
+        .toEqual([{ last_symbol: 'BRK-B', selected_indicators: ['sma', 'rsi'], capital: 25000 }]);
+      expect(await rows(`select grantee::text, count(*)::int as rights from information_schema.role_table_grants
+        where table_name = 'user_preferences' and grantee in ('anon', 'authenticated', 'service_role') group by 1`)).toEqual([{ grantee: 'service_role', rights: 4 }]);
+      await db.exec('set role anon');
+      await expect(db.query('select * from user_preferences')).rejects.toThrow('permission denied');
+    });
+  });
+
   describe('ticker_metadata_fund_symbols.sql', () => {
     const list = () => rows('select * from ticker_metadata order by symbol');
     const fill = (symbols) => db.exec(`create table ticker_metadata (symbol text primary key, name text);

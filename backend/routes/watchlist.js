@@ -1,13 +1,13 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { computeConvictionScore, loadModelHistory } from '../utils/computeSignals.js';
-import { mapWithLimit } from '../utils/mapWithLimit.js';
+import { mapWithin } from '../utils/mapWithLimit.js';
 import { normalizeSymbol, SymbolNotFoundError } from '../utils/marketData.js';
 import { predictFuturePrices } from '../utils/predictions.js';
 import { addLimiter, quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
 import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
-import { getWatchlistQuote } from '../utils/watchlistQuotes.js';
+import { getWatchlistQuote, unavailableQuote } from '../utils/watchlistQuotes.js';
 
 const router = express.Router();
 
@@ -15,6 +15,8 @@ router.use(requireAuth);
 
 const SYMBOL_CAP = 60;
 const REQUESTS_AT_ONCE = 6;
+// A slow provider must not use up the time of the whole function: what is late is reported as missing.
+const TIME_LIMIT_MS = 25_000;
 
 /** A user's rows, newest first. Tickers saved before they were normalised (BRK.B) read as BRK-B. */
 async function savedRows(userId) {
@@ -38,7 +40,7 @@ async function watchlistSymbols(userId) {
 router.get('/quotes', quotesLimiter, async (req, res) => {
   try {
     const { symbols, omitted } = await watchlistSymbols(req.user.id);
-    const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, getWatchlistQuote);
+    const rows = await mapWithin(TIME_LIMIT_MS, symbols, REQUESTS_AT_ONCE, getWatchlistQuote, unavailableQuote);
     res.json({ fetchedAt: new Date().toISOString(), rows, omitted });
   } catch (error) {
     sendServerError(res, error);
@@ -59,7 +61,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
   try {
     const { symbols, omitted } = await watchlistSymbols(req.user.id);
     const notFound = [];
-    const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, async (symbol) => {
+    const rows = await mapWithin(TIME_LIMIT_MS, symbols, REQUESTS_AT_ONCE, async (symbol) => {
       try {
         const { history, changePercent } = await loadModelHistory(symbol);
         const conviction = computeConvictionScore(history);
@@ -77,7 +79,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
         else console.warn('Scan failed for', symbol, err.message);
         return null;
       }
-    });
+    }, () => null);
 
     const ranked = rows.filter(Boolean).sort((a, b) => b.conviction.score - a.conviction.score);
     res.json({

@@ -62,6 +62,18 @@ describe('preferences route', () => {
     expect(res.body.preferences.last_symbol).toBe('MSFT');
   });
 
+  it('saves a long ticker whole, and nothing that cannot be one', async () => {
+    vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+    const upsert = vi.fn(() => ({ select: () => ({ single: async () => ({ data: {}, error: null }) }) }));
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue({ upsert });
+    const saved = [];
+    for (const lastSymbol of [' brk.b ', '0p0000abcd.to', 'not a ticker', 'A'.repeat(21), 7]) {
+      await request(app).put('/api/user/preferences').set('Authorization', 'Bearer fake-token').send({ lastSymbol });
+      saved.push(upsert.mock.lastCall[0].last_symbol);
+    }
+    expect(saved).toEqual(['BRK-B', '0P0000ABCD.TO', undefined, undefined, undefined]);
+  });
+
   it.each([...['drift', 'ar', 'montecarlo', 'simple', 'arima', 'holt', 'prophet', 'steady'].map((name) => [name, 'steady']), [null, null]])(
     'reads a saved forecast model of %s as %s', async (saved, shown) => {
       vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });

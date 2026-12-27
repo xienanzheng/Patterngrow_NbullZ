@@ -81,7 +81,7 @@ SEC_CONTACT=
 
 - `SUPABASE_SERVICE_KEY` is required only by the backend for authenticated account features.
 - `VITE_*` variables are consumed by the Vite dev server.
-- `SEC_CONTACT` (optional, server only) turns on company figures from SEC filings. The SEC asks automated clients to say how to reach their operator, so set it to an e-mail address you read. It is sent to sec.gov in the `User-Agent` header and nowhere else; it is never logged or returned. Without it no request goes to the SEC. Keep the value out of the repository. The ticker list is cached for 24 hours and company figures for 12, with at most 5 requests a second, per server instance.
+- `SEC_CONTACT` (server only) turns on company figures from SEC filings. Without it, market cap, P/E, earnings and revenue are mostly blank. The SEC asks automated clients to say how to reach their operator, so set it to an e-mail address you read. It is sent to sec.gov in the `User-Agent` header and nowhere else; it is never logged or returned. Without it no request goes to the SEC. Keep the value out of the repository. The ticker list is cached for 24 hours and company figures for 12, with at most 5 requests a second, per server instance.
 - The assistant uses the reader's own OpenAI or Google key, entered on its page. The server has none: anybody with an account could spend it. `OPENAI_API_KEY` and `GOOGLE_API_KEY` from an older setup are ignored and can be removed.
 
 ### 2. Install dependencies
@@ -134,18 +134,24 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
      on public.watchlists for delete using (auth.uid() = user_id);
    ```
 
+   Then run `backend/sql/user_preferences.sql` for the dashboard's saved settings (last stock, period, indicators). It changes nothing where that table exists. Without it the dashboard works on its defaults.
+
 3. **Service key** – store the service-role key in Vercel / backend `.env` only.
 4. **Sign-ups** – with Google sign-in on, anybody can make an account. If the site is only for you, sign in once yourself and then turn off new sign-ups (Authentication, Sign In / Providers, "Allow new users to sign up"). If others may join, set `OWNER_USER_IDS` to your user ID, on the server and as a repository secret. Then Telegram and the [daily job](jobs/daily) follow only your watchlist and alerts. Unset, they follow everybody's.
 
 ## Deployment on Vercel
 
 1. Connect the repository to Vercel.
-2. Set the following environment variables in the project settings for all environments (Preview & Production):
+2. Set the following environment variables in the project settings:
 
+   - `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public: they are built into the page, which needs a new deployment after a change; without them nobody can sign in)
    - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_KEY` (Server only – mark as encrypted)
-   - `SEC_CONTACT` (optional, server only)
+   - `SUPABASE_SERVICE_KEY` (secret, for **Production only**: it reads and writes every table, and a preview would run any branch with it. Previews then work without accounts)
+   - `CRON_SECRET` (secret, for Production: a long random text, for the scheduled alerts and the daily summary)
+   - `SEC_CONTACT` (server only: needed in practice for market cap, P/E, earnings and revenue, because Yahoo mostly refuses its company endpoint; without it the card says that reports are not switched on)
+   - optional, server only: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `OWNER_USER_IDS`, `METADATA_ADMIN_USER_IDS`, `POLYGON_API_KEY`
+
+   Loading a long watchlist can take up to 25 seconds, so the function's maximum duration (Settings, Functions) must be 30 seconds or more.
 
 3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
 4. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).

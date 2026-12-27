@@ -1,8 +1,10 @@
 import express from 'express';
+import { normalizeSymbol } from '../utils/marketData.js';
 import { FORECAST_MODEL, resolveForecastModel } from '../utils/predictions.js';
 import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { requireAuth } from '../utils/authMiddleware.js';
+import { LOADABLE_SYMBOL } from '../utils/symbolSearch.js';
 
 const router = express.Router();
 
@@ -35,9 +37,8 @@ router.put('/', async (req, res) => {
       updated_at: new Date().toISOString(),
     };
 
-    if (typeof lastSymbol === 'string' && lastSymbol.trim()) {
-      payload.last_symbol = lastSymbol.trim().toUpperCase().slice(0, 10);
-    }
+    const ticker = typeof lastSymbol === 'string' ? normalizeSymbol(lastSymbol) : '';
+    if (LOADABLE_SYMBOL.test(ticker)) payload.last_symbol = ticker;
     if (typeof lastRange === 'string' && lastRange.trim()) {
       payload.last_range = lastRange.trim();
     }

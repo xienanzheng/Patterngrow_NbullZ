@@ -1,3 +1,4 @@
+import { mapWithLimit } from './mapWithLimit.js';
 import { getResearchSnapshot } from './researchService.js';
 
 const TTL_MS = 60_000;
@@ -71,20 +72,13 @@ function summarize(proxy, snapshot) {
 }
 
 async function buildOverview() {
-  const rows = new Array(PROXIES.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < PROXIES.length) {
-      const index = next++;
-      const proxy = PROXIES[index];
-      try {
-        rows[index] = summarize(proxy, await getResearchSnapshot({ symbol: proxy.symbol, range: '3mo', interval: '1d' }));
-      } catch {
-        rows[index] = unavailable(proxy);
-      }
+  const rows = await mapWithLimit(PROXIES, 3, async (proxy) => {
+    try {
+      return summarize(proxy, await getResearchSnapshot({ symbol: proxy.symbol, range: '3mo', interval: '1d' }));
+    } catch {
+      return unavailable(proxy);
     }
-  };
-  await Promise.all(Array.from({ length: 3 }, worker));
+  });
   const available = rows.filter((row) => row.status !== 'unavailable');
   const byDate = new Map();
   for (const row of available) {

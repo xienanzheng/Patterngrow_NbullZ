@@ -26,6 +26,8 @@ async function loadQuote(symbol) {
   }
 }
 
+export const unavailableQuote = (symbol) => ({ symbol, ...BLANK, status: 'unavailable' });
+
 /** Never rejects: provider trouble is `status: 'unavailable'` and is tried again next time. */
 export async function getWatchlistQuote(symbol) {
   const ticker = normalizeSymbol(symbol);
@@ -33,6 +35,6 @@ export async function getWatchlistQuote(symbol) {
     return { symbol, ...await cached(ticker, () => loadQuote(ticker), () => CACHE_TTL_MS) };
   } catch (error) {
     console.warn('Quote unavailable for', ticker, error.message);
-    return { symbol, ...BLANK, status: 'unavailable' };
+    return unavailableQuote(symbol);
   }
 }
