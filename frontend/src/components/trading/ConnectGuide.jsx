@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { checkedWords, loadProgress, meantFor, saveProgress, stepsFor } from '../../utils/brokerGuides';
 import { BUTTON, FOCUS } from '../../utils/ui';
 import Choices from './Choices';
@@ -65,6 +65,12 @@ function Step({ step: { number, text, link }, isDone, onTick }) {
  */
 export default function ConnectGuide({ guide, ends }) {
   const [progress, setProgress] = useState(() => loadProgress(guide));
+  // The steps ask the reader to open the guide in a second tab, and the browser only tells the other tabs of a change.
+  useEffect(() => {
+    const follow = () => setProgress(loadProgress(guide));
+    window.addEventListener('storage', follow);
+    return () => window.removeEventListener('storage', follow);
+  }, [guide]);
   const change = (next) => {
     const all = { ...progress, ...next };
     setProgress(all);

@@ -85,8 +85,8 @@ describe('every guide', () => {
     expect(checkedWords(guideOf('ibkr-site'))).toBe("Checked against the broker's pages on 26 Dec 2026. Their menus may have changed.");
   });
 
-  it('is written without a long dash, and says nothing of where it was checked', () => {
-    for (const text of GUIDES.flatMap(allTexts)) expect(text).not.toMatch(/[—–]|unconfirmed|this dashboard/i);
+  it('is written without a long dash or an e-mail address, and says nothing of where it was checked', () => {
+    for (const text of GUIDES.flatMap(allTexts)) expect(text).not.toMatch(/[—–]|\w@\w|unconfirmed|this dashboard/i);
   });
 });
 

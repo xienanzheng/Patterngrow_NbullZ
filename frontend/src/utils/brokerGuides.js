@@ -284,7 +284,7 @@ export const GUIDES = [
       "Never type your broker's password into this site. Type it only on your broker's own page, opened from the SnapTrade page.",
     ],
     more: [
-      'If somebody may have seen your Consumer Key, make a new key on the API Keys page of SnapTrade at once, because this stops the old one. Then look in the app of your broker for orders you do not know, and write to support@snaptrade.com.',
+      'If somebody may have seen your Consumer Key, make a new key on the API Keys page of SnapTrade at once, because this stops the old one. Then look in the app of your broker for orders you do not know, and tell the support of SnapTrade.',
       'Robinhood says that a connected outside tool can read all your Robinhood accounts, including their numbers. It can trade only in the separate account.',
       'Robinhood Agentic Trading works only if both Robinhood and SnapTrade allow it for you. Robinhood UK ISA accounts cannot be connected.',
       'The Client ID only names your key, but SnapTrade asks you to keep both codes to yourself. Never paste in the key of another person, and never give anybody yours.',
