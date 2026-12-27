@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  DEFAULT_WEIGHTS, FORECAST_MODELS, INDICATORS, MAX_CAPITAL, MAX_INDICATORS, parseCapital, STRATEGIES,
+  DEFAULT_WEIGHTS, INDICATORS, MAX_CAPITAL, MAX_INDICATORS, parseCapital, STRATEGIES,
 } from '../utils/dashboardState';
 import { SCORE_PARTS } from '../utils/analysisText';
 import { BUTTON, FIELD, FOCUS } from '../utils/ui';
@@ -89,8 +89,8 @@ function Weights({ applied, onApply }) {
 }
 
 /**
- * Settings for the chart, the forecast, the simulated trading and the score. A modal
- * <dialog>: the browser keeps the focus inside, closes it on Escape and gives the focus back.
+ * Settings for the chart, the simulated trading and the score. A modal <dialog>:
+ * the browser keeps the focus inside, closes it on Escape and gives the focus back.
  */
 export default function SettingsDrawer({ open, onClose, settings, onChange, weights, onWeights }) {
   const ref = useRef(null);
@@ -100,7 +100,7 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
     if (!open && ref.current.open) ref.current.close();
   }, [open]);
 
-  const { selectedIndicators, forecastModel, strategy, initialCapital } = settings;
+  const { selectedIndicators, strategy, initialCapital } = settings;
   const full = selectedIndicators.length >= MAX_INDICATORS;
   return (
     <dialog
@@ -135,16 +135,6 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
                 </label>
               );
             })}
-          </Section>
-
-          <Section title="Forecast">
-            <Choice
-              label="Model"
-              options={FORECAST_MODELS}
-              value={forecastModel}
-              onChange={(value) => onChange({ forecastModel: value })}
-              note={FORECAST_MODELS.find((model) => model.value === forecastModel)?.description}
-            />
           </Section>
 
           <Section title="Simulated trading">

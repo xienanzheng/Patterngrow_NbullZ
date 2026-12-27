@@ -306,6 +306,11 @@ export function barSummary(bars, time) {
   return { ...bar, changePercent: previous ? (bar.close / previous.close - 1) * 100 : null };
 }
 
+/** The forecast at one point. Its middle is only the last price, so that is not given. */
+export const rangeText = ({ lower, upper }, currency) => `${formatPrice(lower, currency)} to ${formatPrice(upper, currency)}`;
+export const opinionText = ({ value, lower, upper }, currency) => (
+  `${formatPrice(value, currency)}${lower != null && upper != null ? `, 80% range ${rangeText({ lower, upper }, currency)}` : ''}`);
+
 // No name for '1mo': over the longest range the provider sends quarters instead.
 const BAR_NAMES = { '5m': '5-minute ', '15m': '15-minute ', '1d': 'daily ', '1wk': 'weekly ' };
 
@@ -332,11 +337,9 @@ export function describeView({ symbol, interval, timeZone, bars, from, to, forec
     sentences.push(`${compare.symbol} changed by ${formatChange(change.percent)}${late}.`);
   }
   if (to >= bars.length) {
-    for (const [name, end] of [['Forecast', forecast.at(-1)], [SECOND_OPINION_NAME, secondOpinion.at(-1)]]) {
-      if (!end) continue;
-      const band = end.lower != null && end.upper != null ? `, 80% range ${formatPrice(end.lower)} to ${formatPrice(end.upper)}` : '';
-      sentences.push(`${name} for ${date(end.time)}: ${formatPrice(end.value)}${band}.`);
-    }
+    const [range, opinion] = [forecast.at(-1), secondOpinion.at(-1)];
+    if (range) sentences.push(`80% range on ${date(range.time)}: ${rangeText(range)}.`);
+    if (opinion) sentences.push(`${SECOND_OPINION_NAME} for ${date(opinion.time)}: ${opinionText(opinion)}.`);
   }
   return sentences.join(' ');
 }

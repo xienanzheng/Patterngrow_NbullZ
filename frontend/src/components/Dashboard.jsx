@@ -80,7 +80,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   // Tab, symbol and range live in the address bar. The other settings start from
   // the saved preferences; `settingChanges` holds only what was changed on this page.
   const [settingChanges, setSettingChanges] = useState({});
-  const { tab: activeTab, symbol, range, selectedIndicators, forecastModel, initialCapital } = useMemo(
+  const { tab: activeTab, symbol, range, selectedIndicators, initialCapital } = useMemo(
     () => ({
       ...mergeInitialState({ url: parseDashboardUrl(location.search), preferences, defaults: DASHBOARD_DEFAULTS }),
       ...settingChanges,
@@ -178,7 +178,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     [appliedWeights],
   );
   const requestKey = JSON.stringify([
-    symbol, range, chartInterval, strategy, forecastModel, initialCapital, weights, refreshCount,
+    symbol, range, chartInterval, strategy, initialCapital, weights, refreshCount,
   ]);
 
   useEffect(() => {
@@ -192,7 +192,6 @@ export default function Dashboard({ user, session, onSignOut }) {
           range,
           interval: chartInterval,
           indicator: strategy,
-          forecastModel,
           initialCapital,
           weights,
           token: accessTokenRef.current,
@@ -211,7 +210,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     };
     load();
     return () => requests.cancel();
-  }, [ready, requestKey, symbol, range, chartInterval, strategy, forecastModel, initialCapital, weights]);
+  }, [ready, requestKey, symbol, range, chartInterval, strategy, initialCapital, weights]);
 
   const { payload, loading: insightsLoading, dimmed, error: insightsError } = selectInsightsView({
     result: insightsResult,
@@ -235,8 +234,8 @@ export default function Dashboard({ user, session, onSignOut }) {
   const loadedSymbol = lastLoadedSymbol(insightsResult);
   useEffect(() => {
     if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
-    savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, forecastModel, initialCapital });
-  }, [prefsLoaded, ready, loadedSymbol, range, selectedIndicators, forecastModel, initialCapital, savePreferences]);
+    savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
+  }, [prefsLoaded, ready, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
 
   const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
   const recents = useRecents(loadedSymbol, loadedName);
@@ -353,7 +352,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   );
   const past = trackRecord(shownRecord.answer, payload?.forecastModel);
   const trackNote = shownRecord.status === 'loading' ? null
-    : past.unavailable ? 'Not available' : past.graded ? `${past.graded} checked` : 'None checked yet';
+    : past.unavailable ? 'Not available' : past.graded ? `${past.graded} checked` : shownRecord.answer.rows.length ? 'Other methods only' : 'None checked yet';
   const refresh = () => setRefreshCount((count) => count + 1);
   const chartNotes = [
     drawings.lines.length >= MAX_DRAWINGS ? `This chart has ${MAX_DRAWINGS} lines, the most it can hold. Delete one to draw another.`
@@ -372,7 +371,7 @@ export default function Dashboard({ user, session, onSignOut }) {
           ))}
         </div>
         <div role="group" aria-label="Show on the chart" className="flex flex-wrap gap-1">
-          <ToggleButton pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>Forecast</ToggleButton>
+          <ToggleButton pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>80% range</ToggleButton>
           <ToggleButton pressed={second.shown} onClick={second.toggle}>{SECOND_OPINION_NAME}</ToggleButton>
           <ToggleButton pressed={showSignals} onClick={() => setShowSignals((v) => !v)}>Signals</ToggleButton>
           <ToggleButton pressed={showHeadlines} onClick={() => setShowHeadlines((v) => !v)}>Headlines</ToggleButton>
@@ -437,7 +436,7 @@ export default function Dashboard({ user, session, onSignOut }) {
       <div className="mt-2 space-y-1 text-xs leading-relaxed text-zinc-400">
         <p>{pricesFrom(payload ?? undefined)}</p>
         {isIntraday(shownInterval) && ((showForecast && payload?.forecast?.length) || opinion) ? (
-          <p>No forecast is drawn here: it has one price per day, and this chart shows minutes. Choose 1M or longer to see it.</p>
+          <p>No forecast is drawn here: it is made per day, and this chart shows minutes. Choose 1M or longer to see it.</p>
         ) : null}
         {showSignals && payload && shownStrategy ? (
           <p>Arrows are the buy and sell signals of the simulated strategy: {shownStrategy.label}. {payload.signalSummary?.buy ?? 0} buy and {payload.signalSummary?.sell ?? 0} sell in this period.</p>
@@ -481,7 +480,7 @@ export default function Dashboard({ user, session, onSignOut }) {
               <div aria-busy={insightsLoading} className={dimClass}>
                 <ForecastCard
                   forecast={payload?.forecast}
-                  model={payload?.forecastModel ?? forecastModel}
+                  model={payload?.forecastModel}
                   pricesTo={modelDay(payload ?? undefined)}
                   inputs={payload?.forecastInputs}
                   currency={currency}
@@ -560,7 +559,7 @@ export default function Dashboard({ user, session, onSignOut }) {
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        settings={{ selectedIndicators, forecastModel, strategy, initialCapital }}
+        settings={{ selectedIndicators, strategy, initialCapital }}
         onChange={changeSettings}
         weights={appliedWeights}
         onWeights={setAppliedWeights}

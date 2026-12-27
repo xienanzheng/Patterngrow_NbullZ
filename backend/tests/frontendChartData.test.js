@@ -444,12 +444,12 @@ describe('text summary of the visible range', () => {
     expect(describeView({ symbol: 'AAPL', interval: '1mo', bars, from: 0, to: 3 })).toMatch(/^AAPL, Jan 2026 to Jan 2026, 4 bars\./);
   });
 
-  it('adds the end of the forecast with its 80% range, and the compared symbol', () => {
+  it('adds the 80% range where it ends, without a price in its middle, and the compared symbol', () => {
     const forecast = [{ time: '2026-01-08', value: 110, lower: 110, upper: 110 }, { time: '2026-01-09', value: 112, lower: 105, upper: 119 }];
     const compare = { symbol: 'MSFT', points: bars.map((bar, index) => ({ time: bar.time, value: 10 + index })) };
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 4, forecast }))
-      .toMatch(/Forecast for Jan 9, 2026: 112\.00, 80% range 105\.00 to 119\.00\.$/);
-    expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 3, forecast })).not.toMatch(/Forecast/); // not in view
+      .toMatch(/low 88\.00 on Jan 7, 2026\. 80% range on Jan 9, 2026: 105\.00 to 119\.00\.$/);
+    expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 3, forecast })).not.toMatch(/80% range/); // not in view
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 4, forecast, secondOpinion: [{ time: '2026-01-09', value: 109, lower: 101, upper: 118 }] }))
       .toMatch(/119\.00\. Second opinion \(TimesFM\) for Jan 9, 2026: 109\.00, 80% range 101\.00 to 118\.00\.$/);
     expect(describeView({ symbol: 'AAPL', interval: '1d', bars, from: 0, to: 3, compare })).toMatch(/MSFT changed by \+30\.00%\.$/);

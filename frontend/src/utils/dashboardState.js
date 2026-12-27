@@ -51,12 +51,6 @@ export const STRATEGIES = [
   { value: 'ensemble', label: 'Weighted vote of all six', bars: 34, rule: 'Buys when the signal score reaches +0.30, sells when it falls to −0.30.' },
 ];
 
-export const FORECAST_MODELS = [
-  { label: 'Drift', value: 'drift', description: 'Continues the average daily return of the past year.' },
-  { label: 'Autoregressive (AR)', value: 'ar', description: 'Continues the pattern of recent daily returns.' },
-  { label: 'Monte Carlo', value: 'montecarlo', description: 'Takes the middle of 300 simulated price paths.' },
-];
-
 // How much each indicator counts in the score. The server scales them to add up to 1.
 export const DEFAULT_WEIGHTS = { sma: 20, rsi: 20, macd: 20, bollinger: 15, stochastic: 15, adx: 10 };
 
@@ -65,7 +59,6 @@ export const DASHBOARD_DEFAULTS = {
   symbol: 'AAPL',
   range: '1y',
   selectedIndicators: ['sma', 'bollinger'],
-  forecastModel: 'drift',
   initialCapital: 10000,
 };
 
@@ -142,8 +135,6 @@ export function mergeInitialState({ url, preferences, defaults }) {
     symbol: url.symbol ?? normalizeTicker(saved.last_symbol) ?? defaults.symbol,
     range: url.range ?? savedRange ?? defaults.range,
     selectedIndicators: knownIndicators.length || wantsNone ? knownIndicators : defaults.selectedIndicators,
-    forecastModel: FORECAST_MODELS.some((model) => model.value === saved.forecast_model)
-      ? saved.forecast_model : defaults.forecastModel,
     initialCapital: parseCapital(saved.initial_capital) ?? defaults.initialCapital,
   };
 }

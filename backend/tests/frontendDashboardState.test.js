@@ -77,7 +77,7 @@ describe('initial state', () => {
     last_symbol: 'TSLA',
     last_range: '6mo',
     selected_indicators: ['rsi', 'macd'],
-    forecast_model: 'ar',
+    forecast_model: 'steady',
     initial_capital: '2500',
   };
 
@@ -87,17 +87,17 @@ describe('initial state', () => {
 
   it('lets saved preferences beat defaults', () => {
     expect(open('', saved)).toEqual({
-      tab: 'overview', symbol: 'TSLA', range: '6mo', selectedIndicators: ['rsi', 'macd'], forecastModel: 'ar', initialCapital: 2500,
+      tab: 'overview', symbol: 'TSLA', range: '6mo', selectedIndicators: ['rsi', 'macd'], initialCapital: 2500,
     });
   });
 
   it('lets the link beat saved preferences, field by field', () => {
-    expect(open('?symbol=NVDA', saved)).toMatchObject({ symbol: 'NVDA', range: '6mo', forecastModel: 'ar' });
+    expect(open('?symbol=NVDA', saved)).toMatchObject({ symbol: 'NVDA', range: '6mo', initialCapital: 2500 });
   });
 
   it('ignores saved values the page can no longer offer', () => {
     expect(open('', {
-      last_symbol: 'NOT A TICKER', last_range: '2y', selected_indicators: ['gone'], forecast_model: 'prophet', initial_capital: 0,
+      last_symbol: 'NOT A TICKER', last_range: '2y', selected_indicators: ['gone'], initial_capital: 0,
     })).toEqual(DASHBOARD_DEFAULTS);
     expect(open('', { selected_indicators: ['gone', 'rsi', 'rsi', 'sma', 'macd', 'vwap', 'bollinger'] }).selectedIndicators)
       .toEqual(['rsi', 'sma', 'macd', 'vwap']);
@@ -108,8 +108,9 @@ describe('initial state', () => {
     expect(open('', { selected_indicators: null }).selectedIndicators).toEqual(DASHBOARD_DEFAULTS.selectedIndicators);
   });
 
-  it('reads the retired Holt model as drift', () => {
-    expect(open('', { forecast_model: 'holt' }).forecastModel).toBe('drift');
+  it('has no forecast to choose any more, whatever was saved', () => {
+    for (const forecast_model of ['montecarlo', 'drift', 'steady']) expect(open('', { forecast_model })).toEqual(DASHBOARD_DEFAULTS);
+    expect(DASHBOARD_DEFAULTS).not.toHaveProperty('forecastModel');
   });
 });
 

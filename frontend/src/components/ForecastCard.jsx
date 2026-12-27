@@ -1,7 +1,8 @@
 import { Card } from './Card';
 import { trackRecord } from '../utils/analysisText';
+import { opinionText } from '../utils/chartData';
 import { forecastView } from '../utils/forecastText';
-import { formatDay, formatPrice } from '../utils/format';
+import { formatDay } from '../utils/format';
 import { SECOND_OPINION_NAME, SECOND_OPINION_TEST } from '../utils/secondOpinion';
 
 const HEADING = 'mt-3 border-t border-zinc-800 pt-3 text-sm font-medium text-zinc-200';
@@ -13,8 +14,7 @@ function SecondOpinion({ opinion, currency }) {
     <>
       <h3 className={HEADING}>{SECOND_OPINION_NAME}</h3>
       <p className="mt-1 text-sm text-zinc-200">
-        {formatPrice(end.value, currency)} by {formatDay(end.date)}{end.lower != null && end.upper != null
-          ? `, 80% range ${formatPrice(end.lower, currency)} to ${formatPrice(end.upper, currency)}` : ''}
+        {opinionText(end, currency)} on {formatDay(end.date)}
       </p>
       <p className="mt-1 text-xs leading-relaxed text-zinc-400">{SECOND_OPINION_TEST} It used prices up to {formatDay(opinion.asOf)}.</p>
     </>

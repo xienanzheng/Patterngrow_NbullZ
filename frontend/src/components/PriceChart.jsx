@@ -30,6 +30,8 @@ import {
   isIntraday,
   logicalToTime,
   moveView,
+  opinionText,
+  rangeText,
   toBars,
   viewChange,
 } from '../utils/chartData';
@@ -42,7 +44,7 @@ const NONE = [];
 const FONT = 'ui-sans-serif, system-ui, sans-serif';
 const MAIN_COLOR = '#e4e4e7';
 const COMPARE_COLOR = '#60a5fa';
-const FORECAST = { label: 'Forecast', color: '#fbbf24', dash: 'dashed' };
+const FORECAST = { label: '80% range', color: '#fbbf24', dash: 'dashed' };
 const SECOND_OPINION = { label: SECOND_OPINION_NAME, color: '#d4d4d8', dash: 'dotted' };
 const LINE_STYLES = { dashed: LineStyle.Dashed, dotted: LineStyle.Dotted };
 const PANE_LABELS = { volume: 'Volume', rsi: 'RSI 14', macd: 'MACD 12, 26, 9', stochastic: 'Stochastic 14, 3' };
@@ -295,14 +297,12 @@ function Legend({ model, time, view }) {
   const change = bar?.changePercent ?? null;
 
   // Under the pointer inside the forecast; otherwise where the forecast ends.
-  const ahead = ({ label, color, dash }, points) => {
-    const text = ({ time: day, value, lower, upper }) => `${formatPrice(value)}${
-      lower != null && upper != null ? ` (80% range ${formatPrice(lower)} to ${formatPrice(upper)})` : ''} on ${date(day)}`;
+  const ahead = ({ label, color, dash }, points, text) => {
     const point = points.slice(1).find((item) => item.time === time) ?? points.at(-1);
     return point ? (
       <p className="text-zinc-100">
         <span className="mr-1.5 inline-flex items-center gap-1.5 text-zinc-400"><Swatch color={color} dash={dash} />{label}</span>
-        {text(point)}
+        {text(point)} on {date(point.time)}
       </p>
     ) : null;
   };
@@ -337,8 +337,8 @@ function Legend({ model, time, view }) {
           </LegendItem>
         ))}
       </p>
-      {ahead(FORECAST, model.forecast)}
-      {ahead(SECOND_OPINION, model.secondOpinion)}
+      {ahead(FORECAST, model.forecast, rangeText)}
+      {ahead(SECOND_OPINION, model.secondOpinion, opinionText)}
     </div>
   );
 }

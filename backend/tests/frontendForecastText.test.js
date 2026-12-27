@@ -14,7 +14,7 @@ describe('the forecast in words', () => {
     expect(forecastView(forecast, { currency: 'USD', pricesTo: '2026-12-24' })).toEqual({
       when: 'In 60 trading days:',
       range: '$90.00 to $112.00',
-      basis: 'Worked out from one year of daily prices up to Dec 24, 2026. The last of the 60 days is Mar 24, 2027.',
+      basis: 'Worked out from daily prices up to Dec 24, 2026. The last of the 60 days is Mar 24, 2027.',
     });
   });
 
