@@ -26,11 +26,14 @@ export function companyRow(row) {
   };
 }
 
+// The list writes BRK.B and the rest of the site BRK-B.
+const plain = (text) => text.toLowerCase().replaceAll('.', '-');
+
 /** The rows that fit every filter that is set, by ticker. */
 export function filterCompanies(rows, { text, sector, region, size, volatility, style, since }) {
-  const words = text.trim().toLowerCase();
+  const words = plain(text.trim());
   return rows
-    .filter((row) => (!words || `${row.symbol} ${row.name ?? ''}`.toLowerCase().includes(words))
+    .filter((row) => (!words || plain(`${row.symbol} ${row.name ?? ''}`).includes(words))
       && (!sector || row.sector === sector)
       && (!region || row.region === region)
       && (!volatility || row.volatility === volatility)

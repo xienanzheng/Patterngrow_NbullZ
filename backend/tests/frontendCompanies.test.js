@@ -40,6 +40,13 @@ describe('filtering the companies', () => {
     expect(symbols({ text: ' aapl inc' })).toEqual(['AAPL']);
   });
 
+  it('finds a share class written with a dot or a dash', () => {
+    const berkshire = [...rows, companyRow(stored('BRK.B', { name: 'Berkshire Hathaway Inc.' }))];
+    for (const text of ['BRK-B', 'brk.b', 'berkshire', 'hathaway inc.']) {
+      expect(filterCompanies(berkshire, { ...NO_FILTERS, text }).map((row) => row.symbol)).toEqual(['BRK.B']);
+    }
+  });
+
   it('applies each choice', () => {
     expect(symbols({ sector: 'Energy' })).toEqual(['ODD']);
     expect(symbols({ region: 'US', style: 'Growth' })).toEqual(['AAPL', 'NVDA']);
