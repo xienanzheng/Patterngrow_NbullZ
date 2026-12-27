@@ -39,3 +39,14 @@ body {
     outline-offset: 2px;
   }
 }
+
+/* The chart library's link to TradingView is 19px high. On phones it gets room for a finger; its logo stays where it was. */
+@media (max-width: 639px) {
+  .price-chart a#tv-attr-logo {
+    left: 0;
+    bottom: 0;
+    width: 55px;
+    height: 40px;
+    padding: 11px 10px 10px;
+  }
+}

@@ -587,7 +587,7 @@ export default function PriceChart({
         aria-describedby={summaryId}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className={`peer w-full rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${tool ? 'cursor-crosshair' : ''}`}
+        className={`price-chart peer w-full rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${tool ? 'cursor-crosshair' : ''}`}
         style={{ height: chartHeight(indicators) }}
       />
       <p className="mt-2 hidden text-xs text-zinc-300 peer-focus-visible:block">
