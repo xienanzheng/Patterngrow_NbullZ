@@ -68,11 +68,6 @@ export default function AuthForm({ user, loading }) {
         </button>
         <Link to="/research" className={`mt-3 w-full min-h-11 ${BUTTON}`}>Open market research</Link>
         {error ? <p role="alert" className="mt-4 text-sm text-red-300">{error}</p> : null}
-        {supabase ? (
-          <p className="mt-6 text-xs leading-relaxed text-zinc-400">
-            By signing in you agree to our Terms of Use and acknowledge the market risk disclosures.
-          </p>
-        ) : null}
       </div>
     </main>
   );
