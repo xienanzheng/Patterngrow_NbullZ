@@ -229,6 +229,10 @@ async function loadResearch(symbol, range, interval) {
   return research;
 }
 
+// Finished days in `modelBasis.recentCloses`: more than any second opinion still shown is old, also for crypto,
+// which has a bar every day.
+const RECENT_CLOSES = 15;
+
 const modelBars = (research) => research.series.filter((bar) => bar.close != null);
 
 /** The daily bars behind every score, alert and forecast: one year, only days that have a price. */
@@ -274,6 +278,7 @@ export async function computeSignals(symbol, options = {}) {
   const history = research.series;
   const modelHistory = modelBars(basis);
   const lastModelBar = modelHistory.at(-1);
+  const finishedBars = finishedSessions(modelHistory);
 
   let quote = null;
   try {
@@ -378,11 +383,13 @@ export async function computeSignals(symbol, options = {}) {
       lastClose: lastModelBar.close,
       source: lastModelBar.source,
       quality: basis.quality.status,
+      // Restated after a split, unlike a saved forecast: the page finds the split by comparing the two.
+      recentCloses: finishedBars.slice(-RECENT_CLOSES).map((bar) => ({ date: sessionDate(bar), close: bar.close })),
     },
     forecastModel: FORECAST_MODEL,
     forecast: prediction,
     // Says why when the forecast is empty: finished days with a price, against how many it needs.
-    forecastInputs: { validCloseCount: finishedSessions(modelHistory).length, requiredCloseCount: MIN_FORECAST_DAYS },
+    forecastInputs: { validCloseCount: finishedBars.length, requiredCloseCount: MIN_FORECAST_DAYS },
     priceTargets,
     conviction,
     directional,

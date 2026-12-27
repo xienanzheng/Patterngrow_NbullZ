@@ -186,6 +186,7 @@ describe('one basis for every model', () => {
     expect(year.modelBasis).toEqual({
       range: '1y', interval: '1d', bars: 250, asOf: '2026-01-30T14:30:00.000Z',
       priceDate: '2026-01-30', lastClose: daily.at(-1), source: 'yahoo', quality: 'ok',
+      recentCloses: daily.slice(-15).map((close, index) => ({ date: `2026-01-${16 + index}`, close })),
     });
     expect(year.forecast).toHaveLength(60);
     expect(year.forecast.every((point) => point.value === daily.at(-1))).toBe(true);
@@ -234,6 +235,8 @@ describe('one basis for every model', () => {
       const trading = await computeSignals('AAPL');
       expect(trading).toMatchObject({ forecast: [], forecastInputs: { validCloseCount: 125, requiredCloseCount: 126 } });
       expect(trading.conviction).not.toHaveProperty('insufficientData');
+      // Today's price is not a close yet.
+      expect(trading.modelBasis.recentCloses.at(-1)).toEqual({ date: '2026-01-29', close: daily.at(-2) });
       vi.setSystemTime(new Date('2026-01-30T22:00:00Z'));
       expect((await computeSignals('AAPL')).forecast).toHaveLength(60);
     } finally {
