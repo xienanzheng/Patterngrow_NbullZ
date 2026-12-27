@@ -6,6 +6,8 @@ export const BUTTON = `inline-flex min-h-10 items-center justify-center rounded-
 // The one main action of a form.
 export const PRIMARY = `inline-flex min-h-10 items-center justify-center rounded-md bg-amber-400 px-4 text-sm font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:min-h-9 ${FOCUS}`;
 export const FIELD = `min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 text-base text-zinc-100 placeholder:text-zinc-400 sm:min-h-9 sm:text-sm ${FOCUS}`;
+// A link inside or under a text. The padding is room for a finger.
+export const LINK = `py-3 text-amber-300 underline decoration-amber-300/40 underline-offset-2 hover:decoration-amber-300 ${FOCUS}`;
 
 // Around a table that can be wider than its card: it scrolls there, not the page. `relative` holds its hidden labels
 // inside, and the padding keeps focus rings whole.

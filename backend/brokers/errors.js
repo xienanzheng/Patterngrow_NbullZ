@@ -1,0 +1,65 @@
+import { sendServerError } from '../utils/routeErrors.js';
+
+// The HTTP status of each code, and what the reader sees when the broker gave no reason.
+const ANSWERS = {
+  BAD_REQUEST: [400, 'The request could not be read.'],
+  NOT_FOUND: [404, 'This order could not be found.'],
+  PREVIEW_EXPIRED: [410, 'This preview has expired, so nothing was sent. Please review the order again.'],
+  NOT_SET_UP: [503, 'Broker connections are not set up on this site yet.'],
+  SIGN_IN_AGAIN: [409, 'The saved sign-in for this broker no longer works. Please connect it again.'],
+  REFUSED: [422, 'The broker refused this and gave no reason.'],
+  NOT_TRADABLE: [422, 'This cannot be traded through this broker.'],
+  UNKNOWN_OUTCOME: [502, "The broker did not confirm this order. It may have been placed, so check the broker's own app."],
+  UNREACHABLE: [502, 'The broker could not be reached. Please try again.'],
+  RATE_LIMITED: [429, 'The broker is getting too many requests. Please try again shortly.'],
+};
+
+/** A failure the reader is told about. `message` is shown to them, so it never holds a credential; `cause` stays on the server. */
+export class BrokerError extends Error {
+  constructor(code, message, { cause } = {}) {
+    super(message || ANSWERS[code][1], { cause });
+    this.code = code;
+  }
+}
+
+/** Throws what went wrong with a request to the database, if anything did. */
+export function checkStored(error) {
+  // The database has not had backend/sql/broker_accounts.sql yet.
+  if (['PGRST205', '42P01'].includes(error?.code)) throw new BrokerError('NOT_SET_UP');
+  if (error) throw error;
+}
+
+/** Logs what is behind a BrokerError, if anything is. Never the message of the cause, which may repeat what was sent. */
+export function logCause(error) {
+  if (!(error instanceof BrokerError) || !error.cause) return;
+  const { code, name } = error.cause;
+  console.warn(`Broker error ${error.code}:`, typeof code === 'string' ? code : name);
+}
+
+export function sendBrokerError(res, error) {
+  if (!(error instanceof BrokerError)) return sendServerError(res, error);
+  logCause(error);
+  return res.status(ANSWERS[error.code][0]).json({ error: error.message, code: error.code });
+}
+
+const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+// app.broker.com, or broker.com with a path. Not broker.com alone, because companies have such names: Amazon.com, Inc.
+// This pattern and the next only match from the start of a word. Else a long text is read again from each character.
+const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|[\w-]+\.[a-z]{2,}(?::\d+)?\/)\S*/g;
+const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
+
+/** A broker's own sentence as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
+export function cleanText(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
+    .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+    .replace(ADDRESS, ' ')
+    .replace(NAMED_SECRET, ' ')
+    .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)) // no word has 20 letters
+    .replace(/[\s\p{C}]+/gu, ' ') // \p{C}: control and invisible characters, some of which the database cannot store
+    .trim()
+    .slice(0, 300)
+    .toWellFormed();
+}

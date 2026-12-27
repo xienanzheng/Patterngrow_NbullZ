@@ -109,8 +109,7 @@ export const predictionsLimiter = rateLimit({
   message: { error: 'You can load or change predictions 30 times a minute. Try again in a minute.' },
 });
 
-// POST /order places paper trades against Alpaca — throttle per-user so a runaway
-// client loop can't spam order submissions.
+// A preview, a confirm and an answer to a broker's question count together, so a runaway client loop can't spam a broker with orders.
 export const orderLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
@@ -118,4 +117,15 @@ export const orderLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? req.ip,
   message: { error: 'Order rate limit reached (20/minute). Try again later.' },
+});
+
+// Accounts, holdings, new keys, a new sign-in and a cancelled order count together. Each of them asks a broker, which has a limit of
+// its own, and keys must not be tried out through this server.
+export const brokerReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip,
+  message: { error: 'Broker request limit reached (30/minute). Try again in a minute.' },
 });

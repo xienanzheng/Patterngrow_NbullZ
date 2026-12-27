@@ -1,184 +1,199 @@
 import express from 'express';
+import { liveOrdersOn, mayUseRealAccounts, orderLimits } from '../brokers/access.js';
+import { deleteConnection, listConnections, saveConnection } from '../brokers/connections.js';
+import { BrokerError, logCause, sendBrokerError } from '../brokers/errors.js';
+import { adapterFor, adapters, openBroker, requireRealAccounts } from '../brokers/index.js';
+import { finishSignIn, revokeAccess, startSignIn } from '../brokers/oauth.js';
+import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
+import { isSecretBoxReady } from '../brokers/secretBox.js';
 import { requireAuth } from '../utils/authMiddleware.js';
-import { orderLimiter } from '../utils/rateLimits.js';
-import { sendServerError } from '../utils/routeErrors.js';
-import { supabaseAdmin } from '../utils/supabaseClient.js';
+import { brokerReadLimiter, orderLimiter, publicLimiter } from '../utils/rateLimits.js';
 
 const router = express.Router();
+
+/** This site's own address as the reader's browser knows it, as in index.js. */
+function siteOf(req) {
+  const forwarded = (header) => req.get(header)?.split(',')[0].trim();
+  return `${forwarded('x-forwarded-proto') ?? req.protocol}://${forwarded('x-forwarded-host') ?? req.get('host')}`;
+}
+
+const SIGN_IN_COOKIE = 'pg_broker_signin';
+
+// The broker sends the reader's browser here, without the bearer token of this site. The state and the cookie take its place.
+router.get('/callback', publicLimiter, async (req, res) => {
+  const cookie = new RegExp(`(?:^|; )${SIGN_IN_COOKIE}=([\\w-]+)`).exec(req.get('cookie'))?.[1];
+  const { broker, result } = await finishSignIn({ query: req.query, cookie, origin: siteOf(req) });
+  res.redirect(`/dashboard?${new URLSearchParams({ tab: 'trading', ...(broker && { broker }), signin: result })}`);
+});
+
 router.use(requireAuth);
 
-const ALPACA_WAIT_MS = 10_000;
-const UNREACHABLE = 'Alpaca could not be reached. Please try again.';
-
-/** Alpaca's answer, or null when the connection failed or took too long. */
-async function askAlpaca(url, options) {
+const route = (handler) => async (req, res) => {
   try {
-    return await fetch(url, { ...options, signal: AbortSignal.timeout(ALPACA_WAIT_MS) });
+    await handler(req, res);
   } catch (error) {
-    console.warn('No answer from Alpaca:', error.name);
+    sendBrokerError(res, error);
+  }
+};
+
+// Everybody may connect a practice account here. The other brokers are for users who may use real accounts.
+const PRACTICE_BROKER = 'alpaca';
+
+router.get('/connections', route(async (req, res) => {
+  const userId = req.user.id;
+  const [connections, spent] = await Promise.all([
+    listConnections(userId),
+    spentLastDay(userId).catch((error) => {
+      if (error.code === 'NOT_SET_UP') return null;
+      throw error;
+    }),
+  ]);
+  const realAccounts = mayUseRealAccounts(userId);
+  res.json({
+    ready: isSecretBoxReady() && spent !== null,
+    realAccounts,
+    liveOrders: liveOrdersOn(),
+    userId,
+    limits: { ...orderLimits(), spent },
+    connections,
+    brokers: adapters
+      .filter(({ id }) => realAccounts || id === PRACTICE_BROKER)
+      .map(({ id, name, kind, fields, terms, beforeSignIn, signInProblems, afterDisconnect }) => (
+        { id, name, kind, fields, terms, beforeSignIn, signInProblems, afterDisconnect, paperOnly: !realAccounts })),
+  });
+}));
+
+/** The fields this broker asks for and nothing else. One word of plain characters, which is all an HTTP header takes. */
+function readCredentials({ name: broker, fields }, typed) {
+  const entries = fields.map(({ name }) => [name, typeof typed?.[name] === 'string' ? typed[name].trim() : '']);
+  if (!entries.every(([, value]) => /^[!-~]{1,200}$/.test(value))) {
+    throw new BrokerError('BAD_REQUEST', `${broker} needs each of these, without spaces: ${fields.map(({ label }) => label).join(', ')}.`);
+  }
+  return Object.fromEntries(entries);
+}
+
+router.put('/connections/:broker', brokerReadLimiter, route(async (req, res) => {
+  const userId = req.user.id;
+  const adapter = adapterFor(req.params.broker);
+  if (adapter.id !== PRACTICE_BROKER) requireRealAccounts(userId);
+  if (adapter.oauth) throw new BrokerError('BAD_REQUEST', `${adapter.name} is connected by signing in there, not with keys.`);
+  if (adapter.terms && req.body?.agreed !== true) throw new BrokerError('BAD_REQUEST', `To connect ${adapter.name}, agree to its terms first.`);
+  const credentials = readCredentials(adapter, req.body?.credentials);
+  if (!isSecretBoxReady()) throw new BrokerError('NOT_SET_UP'); // before the credentials go anywhere
+  const { isPaper, label } = await adapter.verify(credentials);
+  if (!isPaper) requireRealAccounts(userId);
+  const agreement = adapter.terms && { url: adapter.terms.url, at: new Date().toISOString() }; // the proof that the reader said yes
+  await saveConnection(userId, adapter.id, { credentials: { ...credentials, ...(agreement && { agreement }) }, isPaper, label });
+  res.json({ connection: (await listConnections(userId)).find((one) => one.broker === adapter.id) });
+}));
+
+router.post('/connections/:broker/start', brokerReadLimiter, route(async (req, res) => {
+  const site = siteOf(req);
+  const { url, cookie } = await startSignIn(req.user, adapterFor(req.params.broker), site);
+  res.cookie(SIGN_IN_COOKIE, cookie, { httpOnly: true, sameSite: 'lax', secure: site.startsWith('https:'), path: '/api/broker', maxAge: 10 * 60_000 });
+  res.json({ url });
+}));
+
+router.delete('/connections/:broker', route(async (req, res) => {
+  const adapter = adapterFor(req.params.broker);
+  await revokeAccess(req.user.id, adapter);
+  await deleteConnection(req.user.id, adapter.id);
+  res.status(204).send();
+}));
+
+// The address in the answer signs the reader in at the broker's service, so it is neither stored nor logged.
+router.post('/connections/:broker/portal', brokerReadLimiter, route(async (req, res) => {
+  const userId = req.user.id;
+  const adapter = adapterFor(req.params.broker);
+  requireRealAccounts(userId);
+  if (!adapter.portalLink) throw new BrokerError('NOT_FOUND', `${adapter.name} has no page for adding a brokerage.`);
+  const reconnect = req.body?.reconnect ?? null;
+  if (reconnect !== null && (typeof reconnect !== 'string' || !reconnect)) throw new BrokerError('BAD_REQUEST');
+  const opened = await openBroker(userId, adapter.id);
+  // The page that asks is on this site, or index.js would have stopped it. Its address differs from this server's while developing.
+  const site = req.get('origin') ?? siteOf(req);
+  res.json({ url: await opened.ask('portalLink', { returnUrl: `${site}/dashboard?tab=trading`, reconnect }) });
+}));
+
+/** What `task` gives, or null with the reason in `problems`, so one broker's trouble never hides the rest. */
+async function attempt(problems, broker, task) {
+  try {
+    return await task();
+  } catch (error) {
+    logCause(error);
+    if (!(error instanceof BrokerError)) console.error(`Broker ${broker} failed:`, error?.message ?? error);
+    const { code, message } = error instanceof BrokerError ? error : new BrokerError('UNREACHABLE');
+    const isTold = problems.some((problem) => problem.broker === broker && problem.message === message);
+    if (!isTold) problems.push({ broker, code, message });
     return null;
   }
 }
 
-function alpacaBase(isPaper) {
-  return isPaper ? 'https://paper-api.alpaca.markets' : 'https://api.alpaca.markets';
+/** Every account at every connected broker, each with the open connection it came from. */
+async function loadAccounts(userId, problems) {
+  const connections = await listConnections(userId);
+  const found = await Promise.all(connections.map(({ broker }) => attempt(problems, broker, async () => {
+    const opened = await openBroker(userId, broker);
+    return (await opened.ask('listAccounts')).map((account) => ({ opened, account: { broker, ...account } }));
+  })));
+  return found.flatMap((accounts) => accounts ?? []);
 }
 
-function alpacaHeaders(keyId, secretKey) {
-  return {
-    'APCA-API-KEY-ID': keyId,
-    'APCA-API-SECRET-KEY': secretKey,
-    'Content-Type': 'application/json',
-  };
-}
+router.get('/accounts', brokerReadLimiter, route(async (req, res) => {
+  const problems = [];
+  const found = await loadAccounts(req.user.id, problems);
+  res.json({ accounts: found.map(({ account }) => account), problems });
+}));
 
-async function getConnection(userId) {
-  const { data, error } = await supabaseAdmin
-    .from('broker_connections')
-    .select('key_id, secret_key, is_paper, broker')
-    .eq('user_id', userId)
-    .eq('broker', 'alpaca')
-    .single();
-  if (error && error.code !== 'PGRST116') throw error;
-  return data ?? null;
-}
+router.get('/accounts/:broker/:accountId', brokerReadLimiter, route(async (req, res) => {
+  const { broker, accountId } = req.params;
+  const opened = await openBroker(req.user.id, broker);
+  const problems = [];
+  const [positions, orders] = await Promise.all(['listPositions', 'listOrders']
+    .map((method) => attempt(problems, broker, () => opened.ask(method, accountId))));
+  res.json({ positions: positions?.rows ?? null, omitted: positions?.omitted ?? null, orders, problems });
+}));
 
-// Lightweight connection status check — avoids the 404 + full portfolio fetch.
-router.get('/connect', async (req, res) => {
-  try {
-    const conn = await getConnection(req.user.id);
-    if (!conn) return res.json({ connected: false });
-    res.json({ connected: true, isPaper: conn.is_paper });
-  } catch (error) {
-    sendServerError(res, error);
-  }
-});
+router.get('/holdings', brokerReadLimiter, route(async (req, res) => {
+  const problems = [];
+  const found = await loadAccounts(req.user.id, problems);
+  const lists = (await Promise.all(found.map(({ opened, account: { broker, id } }) => attempt(problems, broker, async () => {
+    const { rows, omitted } = await opened.ask('listPositions', id);
+    return { rows: rows.map((position) => ({ broker, accountId: id, ...position })), omitted };
+  })))).filter(Boolean);
+  res.json({
+    accounts: found.map(({ account }) => account),
+    positions: lists.flatMap(({ rows }) => rows),
+    omitted: lists.reduce((sum, { omitted }) => sum + omitted, 0),
+    problems,
+    asOf: new Date().toISOString(),
+  });
+}));
 
-// Connect or update Alpaca credentials
-router.put('/connect', async (req, res) => {
-  const { keyId, secretKey, isPaper = true } = req.body ?? {};
-  // One word of plain characters, which is all an HTTP header takes.
-  const isKey = (value) => typeof value === 'string' && /^[!-~]{1,200}$/.test(value.trim());
-  if (!isKey(keyId) || !isKey(secretKey) || typeof isPaper !== 'boolean') {
-    return res.status(400).json({ error: 'A key ID and a secret key from Alpaca are required.' });
-  }
+router.post('/orders/preview', orderLimiter, route(async (req, res) => {
+  res.status(201).json({ order: await previewOrder(req.user, req.body) });
+}));
 
-  try {
-    // Verify credentials before saving — fail fast with a clear message.
-    const verifyRes = await askAlpaca(`${alpacaBase(isPaper)}/v2/account`, {
-      headers: alpacaHeaders(keyId.trim(), secretKey.trim()),
-    });
-    if (!verifyRes) return res.status(502).json({ error: UNREACHABLE });
-    if (!verifyRes.ok) {
-      const body = await verifyRes.json().catch(() => null);
-      return res.status(400).json({ error: body?.message ?? 'Invalid Alpaca credentials.' });
-    }
+router.post('/orders/:id/confirm', orderLimiter, route(async (req, res) => {
+  res.json({ order: await confirmOrder(req.user, req.params.id) });
+}));
 
-    const { error } = await supabaseAdmin.from('broker_connections').upsert(
-      { user_id: req.user.id, broker: 'alpaca', key_id: keyId.trim(), secret_key: secretKey.trim(), is_paper: isPaper },
-      { onConflict: 'user_id,broker' },
-    );
-    if (error) throw error;
-    res.json({ connected: true, isPaper });
-  } catch (error) {
-    sendServerError(res, error);
-  }
-});
+router.post('/orders/:id/answer', orderLimiter, route(async (req, res) => {
+  res.json({ order: await answerOrder(req.user, req.params.id, req.body?.questionId) });
+}));
 
-// A list Alpaca did not deliver is null, so it cannot be mistaken for an empty one.
-async function fetchList(url, headers) {
-  const response = await askAlpaca(url, { headers });
-  const list = response?.ok ? await response.json().catch(() => null) : null;
-  return Array.isArray(list) ? list : null;
-}
+router.get('/orders/:id', route(async (req, res) => {
+  res.json({ order: await getOrder(req.user, req.params.id) });
+}));
 
-// Fetch Alpaca account, positions, and recent orders in parallel
-router.get('/portfolio', async (req, res) => {
-  try {
-    const conn = await getConnection(req.user.id);
-    if (!conn) return res.status(404).json({ error: 'No Alpaca account connected.' });
+router.get('/orders', route(async (req, res) => {
+  res.json({ orders: await listSiteOrders(req.user) });
+}));
 
-    const base = alpacaBase(conn.is_paper);
-    const hdrs = alpacaHeaders(conn.key_id, conn.secret_key);
-    const [accountRes, positions, orders] = await Promise.all([
-      askAlpaca(`${base}/v2/account`, { headers: hdrs }),
-      fetchList(`${base}/v2/positions`, hdrs),
-      fetchList(`${base}/v2/orders?status=all&limit=25&direction=desc`, hdrs),
-    ]);
-
-    const account = await accountRes?.json().catch(() => null);
-    if (!accountRes || (accountRes.ok && !account)) return res.status(502).json({ error: UNREACHABLE });
-    if (!accountRes.ok) return res.status(400).json({ error: account?.message ?? 'Alpaca account fetch failed.' });
-
-    const errors = {};
-    if (!positions) errors.positions = 'Could not load positions from Alpaca.';
-    if (!orders) errors.orders = 'Could not load orders from Alpaca.';
-    res.json({ account, positions, orders, isPaper: conn.is_paper, errors });
-  } catch (err) {
-    sendServerError(res, err);
-  }
-});
-
-const MAX_QTY = 1_000_000_000;
-
-// Place a paper market order
-router.post('/order', orderLimiter, async (req, res) => {
-  const { symbol, side, qty } = req.body ?? {};
-  // Alpaca writes a coin as BTC/USD.
-  if (typeof symbol !== 'string' || !/^[A-Z0-9./^=-]{1,20}$/i.test(symbol.trim())) {
-    return res.status(400).json({ error: 'A valid symbol is required.' });
-  }
-  if (!['buy', 'sell'].includes(side)) return res.status(400).json({ error: "side must be 'buy' or 'sell'." });
-  const parsedQty = typeof qty === 'number' || (typeof qty === 'string' && qty.trim()) ? Number(qty) : NaN;
-  // Alpaca counts nine decimals. Written out, because it does not read 1e-7.
-  const quantity = parsedQty <= MAX_QTY ? parsedQty.toFixed(9).replace(/\.?0+$/, '') : '';
-  if (!(Number(quantity) > 0)) {
-    return res.status(400).json({ error: 'qty must be a positive number.' });
-  }
-
-  try {
-    const conn = await getConnection(req.user.id);
-    if (!conn) return res.status(404).json({ error: 'No Alpaca account connected.' });
-    if (!conn.is_paper) return res.status(403).json({ error: 'Live trading is not enabled in this version. Use a paper account.' });
-
-    const base = alpacaBase(conn.is_paper);
-    const hdrs = alpacaHeaders(conn.key_id, conn.secret_key);
-    const orderRes = await askAlpaca(`${base}/v2/orders`, {
-      method: 'POST',
-      headers: hdrs,
-      body: JSON.stringify({
-        symbol: symbol.trim().toUpperCase(),
-        qty: quantity,
-        side,
-        type: 'market',
-        time_in_force: 'day',
-      }),
-    });
-    const order = await orderRes?.json().catch(() => null);
-    // Only a 4xx is a refusal. Without an answer, or after a 5xx or a success that cannot be read, the order may exist.
-    if (!orderRes || orderRes.status >= 500 || (orderRes.ok && !order)) {
-      return res.status(502).json({ error: 'Alpaca did not confirm this order. It may have been placed, so check your recent orders before you send it again.' });
-    }
-    if (!orderRes.ok) return res.status(400).json({ error: order?.message ?? 'Order rejected by Alpaca.' });
-    res.status(201).json({ order });
-  } catch (err) {
-    sendServerError(res, err);
-  }
-});
-
-// Disconnect (delete stored credentials)
-router.delete('/connect', async (req, res) => {
-  try {
-    const { error } = await supabaseAdmin
-      .from('broker_connections')
-      .delete()
-      .eq('user_id', req.user.id)
-      .eq('broker', 'alpaca');
-    if (error) throw error;
-    res.json({ disconnected: true });
-  } catch (error) {
-    sendServerError(res, error);
-  }
-});
+router.post('/accounts/:broker/:accountId/orders/:orderId/cancel', brokerReadLimiter, route(async (req, res) => {
+  const { broker, accountId, orderId } = req.params;
+  await (await openBroker(req.user.id, broker)).ask('cancel', accountId, orderId);
+  res.status(204).send();
+}));
 
 export default router;

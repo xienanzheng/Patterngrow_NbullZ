@@ -115,6 +115,20 @@ export function isFinishedSession(bar, now = new Date()) {
     || (session === today && exchangeTimezone === NEW_YORK && newYorkTime.format(now) >= '16:20');
 }
 
+/**
+ * Whether US stocks trade now: from 9:30 AM to 4 PM in New York on a trading day, and to 1 PM on the Friday after
+ * Thanksgiving, 24 December and 3 July. A one-off closure cannot be known in advance.
+ */
+export function usMarketOpen(now) {
+  const day = sessionDate({ date: now, datePrecision: 'timestamp', exchangeTimezone: NEW_YORK });
+  const year = Number(day.slice(0, 4));
+  if ([0, 6].includes(new Date(day).getUTCDay()) || usMarketHolidays(year).has(day)) return false;
+  const afterThanksgiving = formatUtcDate(new Date(nthWeekday(year, 11, 4, 4) + 24 * 3_600_000));
+  const closes = [afterThanksgiving, `${year}-12-24`, `${year}-07-03`].includes(day) ? '13:00' : '16:00';
+  const time = newYorkTime.format(now);
+  return time >= '09:30' && time < closes;
+}
+
 /** Daily bars without the newest one while its session is still open. */
 export function finishedSessions(bars, now = new Date()) {
   const latest = bars.at(-1);
