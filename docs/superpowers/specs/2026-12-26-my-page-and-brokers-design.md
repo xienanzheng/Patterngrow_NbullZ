@@ -11,6 +11,7 @@ Signing in opened one stock and the market. The reader wants the first page to b
 - Settings that lived in one browser move to the account.
 - The site connects to brokers through one common shape, so another broker is one new file.
 - An order is typed by the reader, checked by the broker, shown in full, and sent only after the reader confirms it.
+- Every signed-in reader sees each way to connect the broker they use, with a guide that takes them through it one action at a time.
 
 ## Not goals
 
@@ -29,6 +30,7 @@ Signing in opened one stock and the market. The reader wants the first page to b
 ## Approaches considered
 
 - **One service for all brokers (SnapTrade) or each broker's own API.** SnapTrade covers the most brokers with one integration, and its personal plan is free for the key holder's own accounts. moomoo and IBKR also have official routes of their own, which cover accounts SnapTrade does not (Singapore accounts at moomoo) or only reads (IBKR). Both kinds fit one adapter shape, so the site has SnapTrade first and direct ones beside it.
+- **Robinhood's own MCP server.** Connecting it to this site needs Robinhood's written consent. Connecting it to the reader's own assistant is what Robinhood offers, so the site teaches that instead.
 - **Send at once or draft and confirm.** Every order is stored as a preview first. Confirming claims that row once, so a second press finds nothing left to send.
 - **My page as a new route or a tab.** A tab: it keeps the header, the saved address and the browser's Back button working as they do now. Old links name a stock, and still open it.
 
@@ -52,9 +54,14 @@ Order on the page: since your last visit; look at these first; your stocks; your
 | SnapTrade personal key | listed accounts | every broker connected there | where SnapTrade says the account can trade |
 | moomoo | listed accounts | yes | yes |
 | Interactive Brokers | listed accounts | through its MCP server where its tools allow | drafts, submitted by the customer inside IBKR |
+| The broker's own MCP server in the reader's own Claude or ChatGPT | everyone, outside this site | in their assistant | in their assistant, after a yes in the broker's app where the broker offers that |
 | None | everyone | typed by hand | a link that opens the stock at their broker, and the order as text to copy |
 
-"Listed accounts" are the user IDs in `BROKER_OWNER_IDS`. Real orders also need `LIVE_ORDERS=on`. Both are empty by default, so a fresh copy of this code can only trade practice money. They live in the server's settings and not on a page, so a stolen sign-in cannot raise a limit.
+"Listed accounts" are the user IDs in `BROKER_OWNER_IDS`. The first version is for the owner alone: one ID. Real orders also need `LIVE_ORDERS=on`. Both are empty by default, so a fresh copy of this code can only trade practice money. They live in the server's settings and not on a page, so a stolen sign-in cannot raise a limit.
+
+### Guides
+
+The page asks which broker the reader uses and shows the ways side by side: on this site, with their own AI assistant, or in the broker's own app. Each has what it gives, the cost, who it is for and numbered steps. A way that is closed to this reader says why and offers the others. The guides come from the brokers' official pages, carry the day they were checked, and say how to disconnect. Assistant guides put first how to make every order wait for the reader's own yes.
 
 ### An order
 
@@ -69,6 +76,7 @@ Order on the page: since your last visit; look at these first; your stocks; your
 - $1,000 an order and $3,000 in any 24 hours for real orders, sales included, changed with `ORDER_MAX_USD` and `ORDER_DAILY_MAX_USD`.
 - A limit price more than 10% worse than the market is refused.
 - US stocks and funds in US dollars only.
+- A market order with real money only while the US market is open. At other times it would wait and fill at a price nobody knows yet.
 
 ### Keys and tokens
 
