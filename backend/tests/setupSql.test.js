@@ -106,7 +106,9 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
       await db.exec(sql('broker_accounts.sql'));
       await db.exec(sql('broker_accounts.sql'));
       expect(await rows('select * from broker_connections'))
-        .toEqual([{ ...before, credentials: null, label: null, needs_sign_in: false, updated_at: null }]);
+        .toEqual([{
+          ...before, credentials: null, label: null, needs_sign_in: false, updated_at: null, token_version: 0, refresh_lease_until: null, sign_in_ends_at: null,
+        }]);
     });
 
     it('takes a sealed connection without the two plain columns', async () => {
@@ -147,6 +149,25 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
         { side: 'short' }, { side: null }, { status: 'done' }, { status: null }, { order_type: 'stop' }, { order_type: null },
         { quantity: 0 }, { quantity: -1 }, { quantity: null }, { limit_price: null },
       ]) await expect(order(change), JSON.stringify(change)).rejects.toThrow(/violates (check|not-null) constraint/);
+    });
+
+    it('takes every status that an order can have', async () => {
+      const statuses = ['drafted', 'previewed', 'question', 'refused', 'sending', 'sent', 'unknown', 'waiting'];
+      await db.exec(sql('broker_accounts.sql'));
+      for (const status of statuses) await order({ status });
+      expect((await rows('select status from broker_orders order by status')).map((row) => row.status)).toEqual(statuses);
+    });
+
+    // Two requests that find the same tokens too old: what PostgREST makes of the lease in brokers/connections.js.
+    it('gives the lease on the tokens of a connection to one request, until it ends', async () => {
+      await db.exec(sql('broker_accounts.sql'));
+      const take = async (now, until) => (await rows(`update broker_connections set refresh_lease_until = '${until}'
+        where token_version = 0 and (refresh_lease_until is null or refresh_lease_until < '${now}') returning token_version`)).length;
+      expect(await take('2026-12-28T15:00:00Z', '2026-12-28T15:00:30Z')).toBe(1);
+      expect(await take('2026-12-28T15:00:01Z', '2026-12-28T15:00:31Z')).toBe(0);
+      expect(await take('2026-12-28T15:00:31Z', '2026-12-28T15:01:01Z')).toBe(1);
+      await db.exec('update broker_connections set token_version = token_version + 1, refresh_lease_until = null');
+      expect(await take('2026-12-28T15:01:00Z', '2026-12-28T15:01:30Z')).toBe(0);
     });
 
     it('keeps a limit order and a market order, and nothing of an account that is gone', async () => {

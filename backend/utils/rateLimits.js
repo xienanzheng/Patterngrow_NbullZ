@@ -87,7 +87,7 @@ export const portfolioLimiter = rateLimit({
   message: { error: 'Portfolio rate limit reached (10/minute). Try again later.' },
 });
 
-// A preview and a confirm of an order count together, so a runaway client loop can't spam a broker with orders.
+// A preview, a confirm and an answer to a broker's question count together, so a runaway client loop can't spam a broker with orders.
 export const orderLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
@@ -97,7 +97,7 @@ export const orderLimiter = rateLimit({
   message: { error: 'Order rate limit reached (20/minute). Try again later.' },
 });
 
-// Accounts, holdings, new keys and a cancelled order count together. Each of them asks a broker, which has a limit of
+// Accounts, holdings, new keys, a new sign-in and a cancelled order count together. Each of them asks a broker, which has a limit of
 // its own, and keys must not be tried out through this server.
 export const brokerReadLimiter = rateLimit({
   windowMs: 60 * 1000,

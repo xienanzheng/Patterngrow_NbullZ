@@ -33,7 +33,7 @@ it('would notice every way of importing', () => {
   expect(usesBrokers(file, "import x from '../utils/brokers.js'; // see backend/brokers/")).toBe(false);
 });
 
-it('only orderService.js asks a broker to place an order', () => {
-  const placing = sourceFiles.filter((file) => file.startsWith(join(root, 'backend/'))).filter((file) => /ask\('place'|\.place\(/.test(readFileSync(file, 'utf8')));
+it('only orderService.js asks a broker to place an order, or says yes to its question', () => {
+  const placing = sourceFiles.filter((file) => file.startsWith(join(root, 'backend/'))).filter((file) => /ask\('(place|answer)'|\.(place|answer)\(/.test(readFileSync(file, 'utf8')));
   expect(placing.map((file) => relative(root, file))).toEqual(['backend/brokers/orderService.js']);
 });

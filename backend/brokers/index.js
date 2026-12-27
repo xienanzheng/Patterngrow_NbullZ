@@ -2,9 +2,14 @@ import { mayUseRealAccounts } from './access.js';
 import alpaca from './alpaca.js';
 import { openConnection } from './connections.js';
 import { BrokerError } from './errors.js';
+import moomoo from './moomoo.js';
+import { freshToken } from './oauth.js';
 import snaptrade from './snaptrade.js';
 
-export const adapters = [alpaca, snaptrade];
+export const adapters = [alpaca, snaptrade, moomoo];
+
+/** What changes something at a broker. It is never asked twice. */
+const CHANGES = ['place', 'answer', 'cancel'];
 
 export function adapterFor(id) {
   const adapter = adapters.find((one) => one.id === id);
@@ -17,21 +22,41 @@ export function requireRealAccounts(userId) {
   if (!mayUseRealAccounts(userId)) throw new BrokerError('REFUSED', 'Your sign-in can only use practice accounts on this site.');
 }
 
-/** This user's connection to a broker. `ask('listPositions', accountId)` calls that method of the adapter with it. */
+/** The stored connection. Where the reader signed in at the broker, first with a new token when `refused` or none is left. */
+async function open(userId, adapter, refused) {
+  if (adapter.oauth) {
+    requireRealAccounts(userId);
+    await freshToken(userId, adapter, refused);
+  }
+  const connection = await openConnection(userId, adapter.id);
+  if (!connection) throw new BrokerError('NOT_FOUND', `${adapter.name} is not connected.`);
+  if (!connection.isPaper) requireRealAccounts(userId);
+  return connection;
+}
+
+/**
+ * This user's connection to a broker. `ask('listPositions', accountId)` calls that method of the adapter with it.
+ * A token is good for over a minute when this gives the connection, which is as long as a confirmed order may take to go out.
+ */
 export async function openBroker(userId, id) {
   const adapter = adapterFor(id);
-  const connection = await openConnection(userId, id);
-  if (!connection) throw new BrokerError('NOT_FOUND', `${adapter.name} is not connected.`);
-  const { credentials, isPaper, save, signInNeeded } = connection;
-  if (!isPaper) requireRealAccounts(userId);
+  let connection = await open(userId, adapter);
   return {
-    isPaper,
+    isPaper: connection.isPaper,
     async ask(method, ...args) {
-      try {
-        return await adapter[method]({ credentials, isPaper, save }, ...args);
-      } catch (error) {
-        if (error instanceof BrokerError && error.code === 'SIGN_IN_AGAIN') await signInNeeded();
-        throw error;
+      for (let isRenewed = false; ; isRenewed = true) {
+        const { credentials, isPaper, save, signInNeeded } = connection;
+        try {
+          return await adapter[method]({ credentials, isPaper, save }, ...args);
+        } catch (error) {
+          if (!(error instanceof BrokerError) || error.code !== 'SIGN_IN_AGAIN') throw error;
+          if (!adapter.oauth || isRenewed || CHANGES.includes(method)) {
+            await signInNeeded();
+            throw error;
+          }
+        }
+        // The broker does not take the token any more, which a new one may solve.
+        connection = await open(userId, adapter, credentials.accessToken);
       }
     },
   };

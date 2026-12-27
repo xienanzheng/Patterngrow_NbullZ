@@ -3,12 +3,29 @@ import { liveOrdersOn, mayUseRealAccounts, orderLimits } from '../brokers/access
 import { deleteConnection, listConnections, saveConnection } from '../brokers/connections.js';
 import { BrokerError, logCause, sendBrokerError } from '../brokers/errors.js';
 import { adapterFor, adapters, openBroker, requireRealAccounts } from '../brokers/index.js';
-import { confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
+import { finishSignIn, revokeAccess, startSignIn } from '../brokers/oauth.js';
+import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { isSecretBoxReady } from '../brokers/secretBox.js';
 import { requireAuth } from '../utils/authMiddleware.js';
-import { brokerReadLimiter, orderLimiter } from '../utils/rateLimits.js';
+import { brokerReadLimiter, orderLimiter, publicLimiter } from '../utils/rateLimits.js';
 
 const router = express.Router();
+
+/** This site's own address as the reader's browser knows it, as in index.js. */
+function siteOf(req) {
+  const forwarded = (header) => req.get(header)?.split(',')[0].trim();
+  return `${forwarded('x-forwarded-proto') ?? req.protocol}://${forwarded('x-forwarded-host') ?? req.get('host')}`;
+}
+
+const SIGN_IN_COOKIE = 'pg_broker_signin';
+
+// The broker sends the reader's browser here, without the bearer token of this site. The state and the cookie take its place.
+router.get('/callback', publicLimiter, async (req, res) => {
+  const cookie = new RegExp(`(?:^|; )${SIGN_IN_COOKIE}=([\\w-]+)`).exec(req.get('cookie'))?.[1];
+  const { broker, result } = await finishSignIn({ query: req.query, cookie, origin: siteOf(req) });
+  res.redirect(`/dashboard?${new URLSearchParams({ tab: 'trading', ...(broker && { broker }), signin: result })}`);
+});
+
 router.use(requireAuth);
 
 const route = (handler) => async (req, res) => {
@@ -41,7 +58,8 @@ router.get('/connections', route(async (req, res) => {
     connections,
     brokers: adapters
       .filter(({ id }) => realAccounts || id === PRACTICE_BROKER)
-      .map(({ id, name, kind, fields, terms }) => ({ id, name, kind, fields, terms, paperOnly: !realAccounts })),
+      .map(({ id, name, kind, fields, terms, beforeSignIn, afterDisconnect }) => (
+        { id, name, kind, fields, terms, beforeSignIn, afterDisconnect, paperOnly: !realAccounts })),
   });
 }));
 
@@ -58,6 +76,7 @@ router.put('/connections/:broker', brokerReadLimiter, route(async (req, res) => 
   const userId = req.user.id;
   const adapter = adapterFor(req.params.broker);
   if (adapter.id !== PRACTICE_BROKER) requireRealAccounts(userId);
+  if (adapter.oauth) throw new BrokerError('BAD_REQUEST', `${adapter.name} is connected by signing in there, not with keys.`);
   if (adapter.terms && req.body?.agreed !== true) throw new BrokerError('BAD_REQUEST', `To connect ${adapter.name}, agree to its terms first.`);
   const credentials = readCredentials(adapter, req.body?.credentials);
   if (!isSecretBoxReady()) throw new BrokerError('NOT_SET_UP'); // before the credentials go anywhere
@@ -68,8 +87,17 @@ router.put('/connections/:broker', brokerReadLimiter, route(async (req, res) => 
   res.json({ connection: (await listConnections(userId)).find((one) => one.broker === adapter.id) });
 }));
 
+router.post('/connections/:broker/start', brokerReadLimiter, route(async (req, res) => {
+  const site = siteOf(req);
+  const { url, cookie } = await startSignIn(req.user, adapterFor(req.params.broker), site);
+  res.cookie(SIGN_IN_COOKIE, cookie, { httpOnly: true, sameSite: 'lax', secure: site.startsWith('https:'), path: '/api/broker', maxAge: 10 * 60_000 });
+  res.json({ url });
+}));
+
 router.delete('/connections/:broker', route(async (req, res) => {
-  await deleteConnection(req.user.id, adapterFor(req.params.broker).id);
+  const adapter = adapterFor(req.params.broker);
+  await revokeAccess(req.user.id, adapter);
+  await deleteConnection(req.user.id, adapter.id);
   res.status(204).send();
 }));
 
@@ -83,7 +111,7 @@ router.post('/connections/:broker/portal', brokerReadLimiter, route(async (req, 
   if (reconnect !== null && (typeof reconnect !== 'string' || !reconnect)) throw new BrokerError('BAD_REQUEST');
   const opened = await openBroker(userId, adapter.id);
   // The page that asks is on this site, or index.js would have stopped it. Its address differs from this server's while developing.
-  const site = req.get('origin') ?? `${req.protocol}://${req.get('host')}`;
+  const site = req.get('origin') ?? siteOf(req);
   res.json({ url: await opened.ask('portalLink', { returnUrl: `${site}/dashboard?tab=trading`, reconnect }) });
 }));
 
@@ -148,6 +176,10 @@ router.post('/orders/preview', orderLimiter, route(async (req, res) => {
 
 router.post('/orders/:id/confirm', orderLimiter, route(async (req, res) => {
   res.json({ order: await confirmOrder(req.user, req.params.id) });
+}));
+
+router.post('/orders/:id/answer', orderLimiter, route(async (req, res) => {
+  res.json({ order: await answerOrder(req.user, req.params.id) });
 }));
 
 router.get('/orders/:id', route(async (req, res) => {

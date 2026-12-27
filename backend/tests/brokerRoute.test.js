@@ -21,6 +21,10 @@ const SNAPTRADE = {
   fields: [{ name: 'clientId', label: 'Client ID', secret: false }, { name: 'consumerKey', label: 'Consumer key', secret: true }],
   terms: { text: expect.stringContaining('End User Terms'), url: 'https://snaptrade.com/terms-and-conditions' },
 };
+const MOOMOO = {
+  id: 'moomoo', name: 'moomoo', kind: 'oauth', terms: null, beforeSignIn: expect.stringContaining('start unticked'),
+  afterDisconnect: { text: expect.stringContaining('developer console'), url: 'https://open.moomoo.com/dashboard' },
+};
 const SNAPTRADE_KEYS = { clientId: 'test-key-client', consumerKey: 'test-secret-consumer' };
 const ACCOUNT = { id: 'acc-1', account_number: 'PA3TEST1234', status: 'ACTIVE', currency: 'USD', equity: '10250.50', cash: '250.5', buying_power: '500' };
 const PAPER_ACCOUNT = {
@@ -86,6 +90,7 @@ afterEach(() => {
   adapters.pop();
   expect(db.calls.filter((call) => !namesOneUser(call))).toEqual([]);
   isClean(JSON.stringify([console.warn.mock.calls, console.error.mock.calls]));
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -94,7 +99,8 @@ describe('every route', () => {
   it.each([
     ['get', '/connections'], ['put', '/connections/alpaca'], ['delete', '/connections/alpaca'], ['get', '/accounts'], ['get', '/accounts/alpaca/acc-1'],
     ['get', '/holdings'], ['post', '/orders/preview'], ['post', '/orders/o-1/confirm'], ['get', '/orders/o-1'], ['get', '/orders'],
-    ['post', '/accounts/alpaca/acc-1/orders/o-1/cancel'], ['post', '/connections/snaptrade/portal'],
+    ['post', '/accounts/alpaca/acc-1/orders/o-1/cancel'], ['post', '/connections/snaptrade/portal'], ['post', '/connections/moomoo/start'],
+    ['post', '/orders/o-1/answer'],
   ])('%s %s needs a sign-in', async (method, path) => {
     const res = await request(app)[method](`/api/broker${path}`).send(method === 'get' ? undefined : {});
     expect(res.status).toBe(401);
@@ -105,6 +111,7 @@ describe('every route', () => {
   it.each([
     ['put', '/connections/other', { credentials: {} }], ['delete', '/connections/other'], ['get', '/accounts/other/acc-1'],
     ['post', '/orders/preview', { ...ORDER, broker: 'other' }], ['post', '/accounts/other/acc-1/orders/o-1/cancel'], ['post', '/connections/other/portal'],
+    ['post', '/connections/other/start'],
   ])('%s %s answers 404 to a broker this site does not know', async (method, path, body) => {
     const res = await send(method, path, body);
     expect(res.status).toBe(404);
@@ -139,10 +146,10 @@ describe('GET /connections', () => {
     expect(res.body).toEqual({
       ready: true, realAccounts: true, liveOrders: true, userId, limits: { perOrder: 500, perDay: 3000, spent: 199 },
       connections: [
-        { broker: 'alpaca', isPaper: true, label: null, connectedAt: expect.any(String), needsSignIn: false },
-        { broker: 'fake', isPaper: false, label: null, connectedAt: expect.any(String), needsSignIn: false },
+        { broker: 'alpaca', isPaper: true, label: null, connectedAt: expect.any(String), needsSignIn: false, signInEnds: null },
+        { broker: 'fake', isPaper: false, label: null, connectedAt: expect.any(String), needsSignIn: false, signInEnds: null },
       ],
-      brokers: [{ ...ALPACA, paperOnly: false }, { ...SNAPTRADE, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
+      brokers: [{ ...ALPACA, paperOnly: false }, { ...SNAPTRADE, paperOnly: false }, { ...MOOMOO, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
     });
     isClean(res.text);
   });
@@ -164,7 +171,7 @@ describe('PUT /connections/:broker', () => {
   it('checks the keys at Alpaca and stores them sealed', async () => {
     const res = await put({ keyId: ` ${KEYS.keyId} `, secretKey: `${KEYS.secretKey}\n`, extra: 'x' });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ connection: { broker: 'alpaca', isPaper: true, label: 'Practice account', connectedAt: expect.any(String), needsSignIn: false } });
+    expect(res.body).toEqual({ connection: { broker: 'alpaca', isPaper: true, label: 'Practice account', connectedAt: expect.any(String), needsSignIn: false, signInEnds: null } });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${PAPER_API}/v2/account`]);
     expect(db.rows.broker_connections).toEqual([expect.objectContaining({
       user_id: userId, broker: 'alpaca', is_paper: true, credentials: expect.stringMatching(/^v1\./), key_id: null, secret_key: null,
@@ -239,6 +246,13 @@ describe('PUT /connections/:broker', () => {
       expect((await agree({ agreed: true })).status).toBe(422);
       expect(fetch).not.toHaveBeenCalled();
     });
+  });
+
+  it('takes no keys for a broker where the reader signs in', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    const res = await put(KEYS, 'moomoo');
+    expect([res.status, res.body]).toEqual([400, { error: 'moomoo is connected by signing in there, not with keys.', code: 'BAD_REQUEST' }]);
+    expect(db.rows.broker_connections).toEqual([]);
   });
 
   it('says that it is not set up without an encryption key, and sends the keys nowhere', async () => {
@@ -489,6 +503,50 @@ describe('orders', () => {
     for (const res of [previewed, confirmed]) isClean(res.text);
   });
 
+  it('go to moomoo with a token that is renewed between the preview and the confirm, and wait for the answer to its question', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-28T15:00:00Z'), toFake: ['Date'] });
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    vi.stubEnv('LIVE_ORDERS', 'on');
+    const credentials = { clientId: 'client-1', accessToken: 'test-key-1', refreshToken: 'test-secret-1', scope: 'quote:read trade:read trade:write accid:1' };
+    await saveConnection(userId, 'moomoo', { credentials: { ...credentials, expiresAt: Date.now() + 3 * 60_000 }, isPaper: false });
+    const [quotes, accounts] = ['/api/v1.0/quote', '/api/v1.0/accounts'];
+    const ok = (d) => json({ s: 'ok', d });
+    const found = (list) => json({ ret_code: 0, data: list });
+    const stock = { code: 'US.BRK.B', market: 'US', name: 'Berkshire Hathaway-B', exchange: 'NYSE' };
+    Object.assign(answers, {
+      '/oauth2/token': json({ access_token: 'test-key-2', token_type: 'Bearer', expires_in: 7200 }),
+      [`${accounts}/authorized_trd_accs`]: ok({ accounts: [{ account_id_str: '281756479194114175', security_firm: 'FUTUSG', enable_market: [2], display_name: 'Cash Account (1087)' }] }),
+      [`${accounts}/281756479194114175/funds`]: ok({ total_assets: '900', us_cash: '400' }),
+      [`${quotes}/search-quote`]: found({ items: [{ ...stock, sec_type: 'STOCK' }] }),
+      [`${quotes}/stock-basicinfo`]: found({ basic_list: [{ ...stock, state: 'NORMAL', stock_type: 'STOCK', suspension: false }] }),
+      [`${quotes}/snapshot`]: found({ snapshot_list: [{ ...stock, last_price: 410, update_time: Date.now() }] }),
+      [`${accounts}/281756479194114175/acctradinginfo`]: ok({ max_cash_buy: '1', max_position_sell: '0' }),
+      [`${accounts}/281756479194114175/orders`]: json({ s: 'error', errmsg: 'Do you want to continue?', need_order_confirm: true, confirm_id: 'test-ref-1' }),
+      [`${accounts}/281756479194114175/order_confirm`]: ok({ order_id: 'FH1D5A40DCB7B63000' }),
+    });
+    const typed = { broker: 'moomoo', accountId: '281756479194114175', symbol: 'brk-b', side: 'buy', quantity: '1', type: 'limit', limitPrice: '400' };
+    const previewed = await send('post', '/orders/preview', typed);
+    const { id } = previewed.body.order;
+    expect(previewed.body.order).toMatchObject({
+      accountName: 'Cash Account (1087)', isPaper: false, symbol: 'BRK-B', price: 410, value: 400, fees: null,
+      warnings: ['Fees are not included. moomoo gives them after the order.'],
+    });
+
+    vi.setSystemTime(Date.now() + 2.5 * 60_000);
+    const confirmed = await send('post', `/orders/${id}/confirm`);
+    expect(confirmed.body.order).toMatchObject({ status: 'question', message: 'Do you want to continue?', brokerOrderId: null });
+    const answered = await send('post', `/orders/${id}/answer`);
+    expect([answered.status, answered.body.order]).toEqual([200, expect.objectContaining({ id, status: 'sent', message: null, brokerOrderId: 'FH1D5A40DCB7B63000' })]);
+    expect((await send('post', `/orders/${id}/answer`)).body).toEqual(answered.body);
+
+    const sent = (path) => fetch.mock.calls.filter(([url, { method }]) => method === 'POST' && new URL(url).pathname.endsWith(path))
+      .map(([, { headers, body }]) => [headers.Authorization, path === '/token' ? String(body) : JSON.parse(body)]);
+    expect(sent('/token')).toEqual([[undefined, 'grant_type=refresh_token&refresh_token=test-secret-1&client_id=client-1']]);
+    expect(sent('/orders')).toEqual([['Bearer test-key-2', expect.objectContaining({ code: 'US.BRK.B', qty: '1', price: '400.00', client_request_id: id })]]);
+    expect(sent('/order_confirm')).toEqual([['Bearer test-key-2', { confirm_id: 'test-ref-1' }]]);
+    for (const res of [previewed, confirmed, answered]) isClean(res.text);
+  });
+
   it.each([[{ symbol: 'RY.TO' }], [{ quantity: 0 }], [{ side: 'short' }], [{ limitPrice: null }]])('answer 400 to %j, and Alpaca is not asked', async (change) => {
     await connectAlpaca();
     const res = await send('post', '/orders/preview', { ...ORDER, ...change });
@@ -528,9 +586,10 @@ describe('orders', () => {
 });
 
 describe('limits for one user in one minute', () => {
-  it('are 20 previews and confirms together', async () => {
+  it('are 20 previews, confirms and answers together', async () => {
     const statuses = [];
-    for (let i = 0; i < 21; i += 1) statuses.push((await send('post', i % 2 ? '/orders/preview' : '/orders/o-1/confirm', {})).status);
+    const paths = ['/orders/preview', '/orders/o-1/confirm', '/orders/o-1/answer'];
+    for (let i = 0; i < 21; i += 1) statuses.push((await send('post', paths[i % 3], {})).status);
     expect(statuses).toEqual([...Array(20).fill(404), 429]);
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });
@@ -538,10 +597,10 @@ describe('limits for one user in one minute', () => {
   it('are 30 requests that read from a broker, check keys there, cancel an order or open a page', async () => {
     const requests = [
       ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
-      ['post', '/connections/other/portal'],
+      ['post', '/connections/other/portal'], ['post', '/connections/other/start'],
     ];
     const statuses = [];
-    for (let i = 0; i < 30; i += 1) statuses.push((await send(...requests[i % 6])).status);
+    for (let i = 0; i < 30; i += 1) statuses.push((await send(...requests[i % requests.length])).status);
     expect(statuses).not.toContain(429);
     for (const [method, path] of requests) expect((await send(method, path)).status).toBe(429);
     expect((await send('get', '/connections')).status).toBe(200); // asks no broker

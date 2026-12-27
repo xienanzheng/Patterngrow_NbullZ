@@ -2,33 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { usMarketOpen } from '../utils/tradingDays.js';
 import { liveOrdersOn, orderLimits } from './access.js';
-import { BrokerError, logCause } from './errors.js';
+import { BrokerError, checkStored as check, logCause } from './errors.js';
 import { openBroker, requireRealAccounts } from './index.js';
 import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from './orderRules.js';
 import { seal, unseal } from './secretBox.js';
 
 // The only way an order leaves this site: stored as a preview, claimed once by confirmOrder, sent once.
+// The same goes for the yes to a question that the broker asks first, with answerOrder.
 
 const MINUTE = 60_000;
 const PREVIEW_LIFE = 5 * MINUTE;
 const CLAIM_LIFE = MINUTE; // an order that has not gone out by then does not go out
 const SENDING_LIFE = 2 * MINUTE; // so nobody works on it any more: a claim and the request that places the order take less
+const QUESTION_LIFE = 10 * MINUTE;
 const DAY = 24 * 60 * MINUTE;
 
 const REVIEW_AGAIN = 'Please review the order again.';
 const UNKNOWN = { status: 'unknown', message: new BrokerError('UNKNOWN_OUTCOME').message };
+const NOT_ANSWERED = { status: 'refused', message: "The broker's question was not answered, so nothing was sent." };
 // What a broker says when it has certainly not placed an order.
 const REFUSALS = ['REFUSED', 'NOT_TRADABLE', 'SIGN_IN_AGAIN', 'RATE_LIMITED'];
 
 const orders = () => supabaseAdmin.from('broker_orders');
 const isoTime = (ms) => new Date(ms).toISOString();
 const refContext = (userId, orderId) => `${userId}:order:${orderId}`;
-
-function check(error) {
-  // The database has not had backend/sql/broker_accounts.sql yet.
-  if (['PGRST205', '42P01'].includes(error?.code)) throw new BrokerError('NOT_SET_UP');
-  if (error) throw error;
-}
 
 async function readRow(userId, id) {
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new BrokerError('NOT_FOUND');
@@ -38,10 +35,18 @@ async function readRow(userId, id) {
   return data;
 }
 
-/** What the browser gets of a row. An order that was still being sent long ago lost its answer. */
+const isOlder = (time, life) => !(Date.now() - Date.parse(time) <= life);
+
+/** How an order stands. One that was still being sent long ago lost its answer, and a question does not wait for ever. */
+function standing(row) {
+  if (row.status === 'sending' && isOlder(row.confirmed_at, SENDING_LIFE)) return UNKNOWN;
+  if (row.status === 'question' && isOlder(row.updated_at, QUESTION_LIFE)) return NOT_ANSWERED;
+  return row;
+}
+
+/** What the browser gets of a row. */
 function toOrder(row, warnings = []) {
-  const isLost = row.status === 'sending' && !(Date.now() - Date.parse(row.confirmed_at) <= SENDING_LIFE);
-  const { status, message } = isLost ? UNKNOWN : row;
+  const { status, message } = standing(row);
   return {
     id: row.id,
     broker: row.broker,
@@ -150,8 +155,11 @@ export async function previewOrder(user, { broker: brokerId, accountId, ...typed
   return toOrder(row, warnings);
 }
 
-/** Everything that has to be true at the moment of sending. Gives the function that sends. A market order gets its value anew. */
-async function prepare(userId, row) {
+/**
+ * Everything that has to be true at the moment of sending. Gives the function that sends: `method` is 'place', or 'answer'
+ * for the yes to a question. A market order gets its value anew.
+ */
+async function prepare(userId, row, method) {
   const broker = await openBroker(userId, row.broker);
   const account = await tradingAccount(broker, row.account_id);
   // The reader may have connected another account since, and practice money must never become real.
@@ -184,17 +192,18 @@ async function prepare(userId, row) {
     requireRealOrders(userId, order); // again, because the market may have closed since
   }
   // Nothing may wait between this check and sending.
-  if (!(Date.now() - Date.parse(row.confirmed_at) <= CLAIM_LIFE)) {
+  if (isOlder(row.confirmed_at, CLAIM_LIFE)) {
     throw new BrokerError('REFUSED', `This took too long, so nothing was sent. ${REVIEW_AGAIN}`);
   }
+  if (method === 'answer') return () => broker.ask('answer', row.account_id, preview.ref, row.id);
   return () => broker.ask('place', row.account_id, order, preview, row.id);
 }
 
-/** Sends a claimed order at most once. Never throws, because whatever happened is the answer. */
-async function send(userId, row) {
-  let place;
+/** Sends a claimed order, or the yes to its question, at most once. Never throws, because whatever happened is the answer. */
+async function send(userId, row, method) {
+  let sendNow;
   try {
-    place = await prepare(userId, row);
+    sendNow = await prepare(userId, row, method);
   } catch (error) {
     logCause(error);
     if (error instanceof BrokerError) {
@@ -205,7 +214,8 @@ async function send(userId, row) {
     return { status: 'refused', message: `Something went wrong on the server, so nothing was sent. ${REVIEW_AGAIN}` };
   }
   try {
-    const { status, brokerOrderId, url, message = null } = await place();
+    const { status, brokerOrderId, url, message = null, question, ref } = await sendNow();
+    if (status === 'question') return { status, message: question, sealed_ref: seal(ref, refContext(userId, row.id)) };
     return { status, broker_order_id: brokerOrderId, url, message };
   } catch (error) {
     logCause(error);
@@ -216,35 +226,49 @@ async function send(userId, row) {
   }
 }
 
+/** The order, taken for this request alone, or undefined when it is not in the state that `isReady` asks for any more. */
+async function claim(userId, orderId, isReady) {
+  const now = isoTime(Date.now());
+  const claiming = orders()
+    .update({ status: 'sending', message: null, confirmed_at: now, updated_at: now })
+    .eq('id', orderId)
+    .eq('user_id', userId);
+  const { data, error } = await isReady(claiming).select();
+  check(error);
+  return data[0];
+}
+
+async function sendClaimed(userId, claimed, method) {
+  const outcome = await send(userId, claimed, method);
+  const { error } = await orders()
+    .update({ ...outcome, updated_at: isoTime(Date.now()) })
+    .eq('id', claimed.id)
+    .eq('user_id', userId);
+  if (error) console.error(`Order ${claimed.id} is ${outcome.status}, which could not be saved:`, error.message);
+  return toOrder({ ...claimed, ...outcome });
+}
+
 /** Sends a preview. A second confirm of the same order finds it claimed, and only tells how it stands. */
 export async function confirmOrder(user, orderId) {
   const row = await readRow(user.id, orderId);
   if (row.status !== 'previewed') return toOrder(row);
   if (!(Date.parse(row.expires_at) > Date.now())) throw new BrokerError('PREVIEW_EXPIRED');
 
-  const now = isoTime(Date.now());
-  const { data, error } = await orders()
-    .update({ status: 'sending', confirmed_at: now, updated_at: now })
-    .eq('id', orderId)
-    .eq('user_id', user.id)
-    .eq('status', 'previewed')
-    .gt('expires_at', now)
-    .select();
-  check(error);
-  const [claimed] = data;
+  const claimed = await claim(user.id, orderId, (rows) => rows.eq('status', 'previewed').gt('expires_at', isoTime(Date.now())));
   if (!claimed) {
     const current = await readRow(user.id, orderId);
     if (current.status === 'previewed') throw new BrokerError('PREVIEW_EXPIRED');
     return toOrder(current);
   }
+  return sendClaimed(user.id, claimed, 'place');
+}
 
-  const outcome = await send(user.id, claimed);
-  const { error: saveError } = await orders()
-    .update({ ...outcome, updated_at: isoTime(Date.now()) })
-    .eq('id', orderId)
-    .eq('user_id', user.id);
-  if (saveError) console.error(`Order ${orderId} is ${outcome.status}, which could not be saved:`, saveError.message);
-  return toOrder({ ...claimed, ...outcome });
+/** Sends the reader's yes to the question of the broker. Without an open question, it only tells how the order stands. */
+export async function answerOrder(user, orderId) {
+  const row = await readRow(user.id, orderId);
+  if (standing(row).status !== 'question') return toOrder(row);
+  const claimed = await claim(user.id, orderId, (rows) => rows.eq('status', 'question').gte('updated_at', isoTime(Date.now() - QUESTION_LIFE)));
+  return claimed ? sendClaimed(user.id, claimed, 'answer') : getOrder(user, orderId);
 }
 
 export async function getOrder(user, id) {

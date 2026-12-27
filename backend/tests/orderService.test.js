@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { saveConnection } from '../brokers/connections.js';
 import { BrokerError } from '../brokers/errors.js';
 import { adapters } from '../brokers/index.js';
-import { confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
+import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { brokerTables, namesOneUser } from './brokerTables.js';
 
@@ -60,6 +60,7 @@ beforeEach(async () => {
     preview: vi.fn(async () => preview()),
     latestPrice: vi.fn(async () => 100),
     place: vi.fn(async () => ({ status: 'sent', brokerOrderId: 'b-1', url: null })),
+    answer: vi.fn(async () => ({ status: 'sent', brokerOrderId: 'b-2', url: null })),
   };
   adapters.push(fake);
   await connect();
@@ -589,6 +590,133 @@ describe('confirmOrder', () => {
   });
 });
 
+describe('answerOrder', () => {
+  const QUESTION = 'This fund moves three times as much as its index. Do you want to continue?';
+  const NOT_ANSWERED = "The broker's question was not answered, so nothing was sent.";
+  const asks = (question = QUESTION, confirmId = 'test-ref-2') => ({ status: 'question', question, ref: { quoteId: 'test-ref', confirmId } });
+  /** An order at which the broker asked something. */
+  const askedOrder = async (typed = LIMIT) => {
+    fake.place.mockResolvedValueOnce(asks());
+    return confirmOrder(USER, (await previewOrder(USER, typed)).id);
+  };
+
+  it('is about a question that is kept with the order, while what answers it stays on the server', async () => {
+    const order = await askedOrder();
+    expect(order).toMatchObject({ status: 'question', message: QUESTION, brokerOrderId: null, url: null });
+    expect(order).not.toHaveProperty('ref');
+    expect(await getOrder(USER, order.id)).toEqual(order);
+    expect(stored()[0]).toMatchObject({ status: 'question', message: QUESTION, sealed_ref: expect.stringMatching(/^v1\./) });
+    expect(JSON.stringify(stored())).not.toContain('test-ref');
+    expect(await spentLastDay(USER.id)).toBe(0); // nothing was sent
+  });
+
+  it('sends the yes once, and never places the order again', async () => {
+    const { id } = await askedOrder();
+    vi.setSystemTime(NOW + MINUTE);
+    const order = await answerOrder(USER, id);
+    expect(order).toMatchObject({ id, status: 'sent', brokerOrderId: 'b-2', message: null, confirmedAt: fromDatabase(MINUTE) });
+    expect(fake.answer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ credentials: { token: 'test-value' }, isPaper: false }), 'acc-1', { quoteId: 'test-ref', confirmId: 'test-ref-2' }, id,
+    );
+    expect(await answerOrder(USER, id)).toEqual(order);
+    expect(await confirmOrder(USER, id)).toEqual(order);
+    expect(fake.answer).toHaveBeenCalledTimes(1);
+    expect(fake.place).toHaveBeenCalledTimes(1);
+    expect(await spentLastDay(USER.id)).toBe(199);
+  });
+
+  it('sends one yes for two presses at the same time', async () => {
+    const { id } = await askedOrder();
+    const answers = await Promise.all([answerOrder(USER, id), answerOrder(USER, id)]);
+    expect(answers.map(({ status, message }) => [status, message]).toSorted()).toEqual([['sending', null], ['sent', null]]);
+    expect(fake.answer).toHaveBeenCalledTimes(1);
+  });
+
+  it('can lead to a second question, which waits for its own answer', async () => {
+    const { id } = await askedOrder();
+    vi.setSystemTime(NOW + 9 * MINUTE);
+    fake.answer.mockResolvedValueOnce(asks('Really?', 'test-ref-3'));
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'question', message: 'Really?' });
+    vi.setSystemTime(NOW + 18 * MINUTE); // its ten minutes are its own
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent', brokerOrderId: 'b-2', message: null });
+    expect(fake.answer.mock.calls.map(([, , ref]) => ref.confirmId)).toEqual(['test-ref-2', 'test-ref-3']);
+    expect(fake.place).toHaveBeenCalledTimes(1);
+  });
+
+  it('comes too late after ten minutes', async () => {
+    const { id } = await askedOrder();
+    vi.setSystemTime(NOW + 10 * MINUTE);
+    expect(await getOrder(USER, id)).toMatchObject({ status: 'question' });
+    vi.setSystemTime(NOW + 10 * MINUTE + 1);
+    const over = { id, status: 'refused', message: NOT_ANSWERED };
+    expect(await getOrder(USER, id)).toMatchObject(over);
+    expect(await listSiteOrders(USER)).toEqual([expect.objectContaining(over)]);
+    expect(await answerOrder(USER, id)).toMatchObject(over);
+    expect(await confirmOrder(USER, id)).toMatchObject(over);
+    expect(fake.answer).not.toHaveBeenCalled();
+  });
+
+  it('comes too late when the ten minutes end while it is being claimed', async () => {
+    const { id } = await askedOrder();
+    db.fail = ({ action }) => { if (action === 'update') changeOrders({ updated_at: at(-10 * MINUTE - 1) }); return null; };
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'refused', message: NOT_ANSWERED });
+    expect(fake.answer).not.toHaveBeenCalled();
+  });
+
+  it('is not for an order without a question', async () => {
+    const { id } = await previewOrder(USER, LIMIT);
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'previewed' });
+    await confirmOrder(USER, id);
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent', brokerOrderId: 'b-1' });
+    expect(fake.answer).not.toHaveBeenCalled();
+  });
+
+  it('is only for the user whose order it is', async () => {
+    const { id } = await askedOrder();
+    await expect(answerOrder({ id: 'user-2' }, id)).rejects.toThrow(withCode('NOT_FOUND'));
+    await expect(answerOrder(USER, 'preview')).rejects.toThrow(withCode('NOT_FOUND'));
+    expect(fake.answer).not.toHaveBeenCalled();
+    expect(stored()[0]).toMatchObject({ status: 'question' });
+  });
+
+  it.each([
+    ['the user is not listed any more', () => vi.stubEnv('BROKER_OWNER_IDS', ''), 'Your sign-in can only use practice accounts on this site.'],
+    ['real orders were switched off', () => vi.stubEnv('LIVE_ORDERS', ''), 'Real orders are switched off on this site.'],
+    ['the limit for one order was lowered', () => vi.stubEnv('ORDER_MAX_USD', '150'), 'This order is worth $200.00. One real order can be at most $150.00 on this site.'],
+    ['the limit for a day was lowered', () => vi.stubEnv('ORDER_DAILY_MAX_USD', '150'),
+      'With this order, your real orders of the last 24 hours would be worth $200.00. They can be at most $150.00 on this site.'],
+    ['the price has moved', () => fake.latestPrice.mockResolvedValue(101.1), `The price has moved by more than 1% since the preview, so nothing was sent. ${REVIEW_AGAIN}`],
+    ['the market has closed', () => { setTime('2026-12-28T21:00:00Z'); changeOrders({ updated_at: '2026-12-28T20:59:00Z' }); }, CLOSED],
+    ['the account cannot trade any more', () => fake.listAccounts.mockResolvedValue([account({ canTrade: false, reason: 'This account is closed.' })]), 'This account is closed.'],
+    ['checking took too long', () => fake.listAccounts.mockImplementation(async () => { vi.setSystemTime(NOW + MINUTE + 1); return [account()]; }), TOO_LONG],
+    ['the broker cannot be reached', () => fake.listAccounts.mockRejectedValue(new BrokerError('UNREACHABLE')), NOT_REACHED],
+  ])('checks everything again: nothing is sent when %s', async (_name, change, message) => {
+    const { id } = await askedOrder(MARKET);
+    change();
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'refused', message });
+    expect(fake.answer).not.toHaveBeenCalled();
+    expect(stored()[0]).toMatchObject({ status: 'refused', message });
+  });
+
+  it('may end in a refusal, or in nobody knowing', async () => {
+    const [first, second] = [await askedOrder(), await askedOrder()];
+    fake.answer.mockRejectedValueOnce(new BrokerError('REFUSED', 'The question is over.')).mockRejectedValueOnce(new BrokerError('UNKNOWN_OUTCOME'));
+    expect(await answerOrder(USER, first.id)).toMatchObject({ status: 'refused', message: 'The question is over.' });
+    expect(await answerOrder(USER, second.id)).toMatchObject({ status: 'unknown', message: UNKNOWN });
+    expect(await answerOrder(USER, second.id)).toMatchObject({ status: 'unknown' });
+    expect(fake.answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not known when the answer has been sending for more than two minutes', async () => {
+    const { id } = await askedOrder();
+    db.fail = ({ action, values }) => (action === 'update' && values.status !== 'sending' ? { code: 'XX000', message: 'database unavailable' } : null);
+    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent' });
+    expect(await getOrder(USER, id)).toMatchObject({ status: 'sending', message: null });
+    vi.setSystemTime(NOW + 3 * MINUTE);
+    expect(await getOrder(USER, id)).toMatchObject({ status: 'unknown', message: UNKNOWN });
+  });
+});
+
 describe('spentLastDay', () => {
   it('counts the real orders of this user that may have been placed in the last 24 hours', async () => {
     await previewOrder(USER, LIMIT);
@@ -597,7 +725,7 @@ describe('spentLastDay', () => {
     db.rows.broker_orders = [
       order(1, { status: 'sending' }), order(2), order(4, { status: 'waiting' }), order(8, { status: 'drafted' }), order(16, { status: 'unknown' }),
       order(32, { side: 'sell' }), order(64, { confirmed_at: at(-24 * HOUR) }),
-      order(1000, { status: 'previewed', confirmed_at: null }), order(1001, { status: 'refused' }), order(1002, { is_paper: true }),
+      order(1000, { status: 'previewed', confirmed_at: null }), order(1001, { status: 'refused' }), order(1002, { is_paper: true }), order(1005, { status: 'question' }),
       order(1003, { confirmed_at: at(-24 * HOUR - 1) }), order(1004, { user_id: 'user-2' }),
     ];
     expect(await spentLastDay('user-1')).toBe(127);

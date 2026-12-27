@@ -6,6 +6,8 @@ import { usStock } from './symbols.js';
 const MAX = 1_000_000_000; // shares, and dollars a share
 const LIMIT_MARGIN = 0.1;
 const PRICE_MARGIN = 0.01;
+const PRICE_LIFE = 5 * 60_000;
+const newYorkTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
 
 /** The tiny allowance is for binary fractions: 0.1 + 0.2 is a hair more than 0.3. What is not a number is over every limit. */
 const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));
@@ -93,6 +95,14 @@ export function checkLimits({ value, spent, limits: { perOrder, perDay } }) {
   }
   return null;
 }
+
+/** When a price is from, in words, if that is more than five minutes ago. Else null. */
+export const oldSince = (time) => (Date.now() - time > PRICE_LIFE ? newYorkTime.format(time) : null);
+
+export const oldPriceWarning = (since) => `This price is from ${since} in New York. The stock may cost more or less now.`;
+
+/** Why no market order with real money goes out at a price from `since`: it may cost anything. */
+export const oldPriceProblem = (symbol, since) => `The last price for ${symbol} is from ${since} in New York. That is too old for a market order. Use a limit order.`;
 
 /** By more than 1%. A price that is not known counts as moved. */
 export function priceMoved(before, now) {

@@ -3,11 +3,16 @@
 
 -- key_id and secret_key are the plain-text Alpaca keys of an earlier version. The backend moves them into
 -- credentials, sealed, the next time it uses them, and writes nothing to them any more.
+-- token_version goes up each time the credentials are renewed, and refresh_lease_until keeps two requests from
+-- renewing them at the same moment. sign_in_ends_at is when the reader has to sign in at the broker again.
 alter table public.broker_connections
   add column if not exists credentials text,
   add column if not exists label text,
   add column if not exists needs_sign_in boolean not null default false,
   add column if not exists updated_at timestamptz,
+  add column if not exists token_version integer not null default 0,
+  add column if not exists refresh_lease_until timestamptz,
+  add column if not exists sign_in_ends_at timestamptz,
   alter column key_id drop not null,
   alter column secret_key drop not null;
 
@@ -34,7 +39,8 @@ create table if not exists public.broker_oauth_clients (
   primary key (broker, redirect_uri)
 );
 
--- Every order, stored as a preview before it can be sent. sealed_ref is what the broker needs to place it.
+-- Every order, stored as a preview before it can be sent. sealed_ref is what the broker needs to place it, or
+-- to answer the question in message that it asked first.
 create table if not exists public.broker_orders (
   id uuid default gen_random_uuid() primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -52,7 +58,7 @@ create table if not exists public.broker_orders (
   value numeric not null,
   fees numeric,
   sealed_ref text,
-  status text not null check (status in ('previewed', 'sending', 'sent', 'waiting', 'drafted', 'refused', 'unknown')),
+  status text not null check (status in ('previewed', 'sending', 'sent', 'waiting', 'question', 'drafted', 'refused', 'unknown')),
   message text,
   broker_order_id text,
   url text,

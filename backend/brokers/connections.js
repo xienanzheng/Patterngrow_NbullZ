@@ -31,7 +31,7 @@ function needsSignIn(userId, row) {
 
 export async function listConnections(userId) {
   const read = (columns) => connections().select(columns).eq('user_id', userId).order('created_at');
-  let { data, error } = await read('broker, is_paper, created_at, key_id, label, needs_sign_in, credentials');
+  let { data, error } = await read('broker, is_paper, created_at, key_id, label, needs_sign_in, credentials, sign_in_ends_at');
   if (lacksColumns(error)) ({ data, error } = await read('broker, is_paper, created_at, key_id'));
   if (error) throw error;
   return data.map((row) => ({
@@ -40,6 +40,7 @@ export async function listConnections(userId) {
     label: row.label ?? null,
     connectedAt: row.created_at,
     needsSignIn: needsSignIn(userId, row),
+    signInEnds: row.sign_in_ends_at ?? null,
   }));
 }
 
@@ -51,8 +52,8 @@ export async function openConnection(userId, broker) {
   if (!row) return null;
   if (row.needs_sign_in) throw new BrokerError('SIGN_IN_AGAIN');
 
-  // Only this very row: a connection that was removed or made again meanwhile stays as it is.
-  const update = (values) => connections().update(values).eq('id', row.id).eq('user_id', userId);
+  // Only this very row with these credentials: a connection that was removed, made again or renewed meanwhile stays as it is.
+  const update = (values) => connections().update(values).eq('id', row.id).eq('user_id', userId).eq('token_version', row.token_version);
 
   const isPlain = Boolean(row.key_id);
   const credentials = isPlain ? { keyId: row.key_id, secretKey: row.secret_key } : unseal(row.credentials, contextOf(userId, broker));
@@ -67,9 +68,26 @@ export async function openConnection(userId, broker) {
     isPaper: row.is_paper,
     label: row.label ?? null,
     credentials,
+    /** False when nothing was saved, because the connection is not the one that was opened any more. */
     async save(renewed) {
-      const { error: saveError } = await update(sealedColumns(userId, broker, renewed));
+      const values = { ...sealedColumns(userId, broker, renewed), token_version: row.token_version + 1, refresh_lease_until: null };
+      const { data, error: saveError } = await update(values).select('id');
       if (saveError) throw saveError;
+      return data.length > 0;
+    },
+    /** Lets this request alone renew the credentials, for `ms`. False when another one does, or has done it already. */
+    async takeLease(ms) {
+      const [now, end] = [0, ms].map((offset) => new Date(Date.now() + offset).toISOString());
+      const { data, error: leaseError } = await update({ refresh_lease_until: end })
+        .or(`refresh_lease_until.is.null,refresh_lease_until.lt.${now}`)
+        .select('id');
+      if (leaseError) throw leaseError;
+      return data.length > 0;
+    },
+    /** Never fails: the lease also ends by itself. */
+    async releaseLease() {
+      const { error: releaseError } = await update({ refresh_lease_until: null });
+      if (releaseError) console.warn('The lease on a broker connection could not be released:', releaseError.message);
     },
     /** Never fails: the reader is already being told to connect again. */
     async signInNeeded() {
@@ -80,10 +98,22 @@ export async function openConnection(userId, broker) {
 }
 
 /** Replaces the connection there was. The new id keeps a request that still uses the old one from writing over it. */
-export async function saveConnection(userId, broker, { credentials, isPaper, label = null }) {
+export async function saveConnection(userId, broker, { credentials, isPaper, label = null, signInEnds = null }) {
   const sealed = sealedColumns(userId, broker, credentials);
   const { error } = await connections().upsert(
-    { id: randomUUID(), user_id: userId, broker, is_paper: isPaper, label, needs_sign_in: false, created_at: sealed.updated_at, ...sealed },
+    {
+      id: randomUUID(),
+      user_id: userId,
+      broker,
+      is_paper: isPaper,
+      label,
+      needs_sign_in: false,
+      created_at: sealed.updated_at,
+      ...sealed,
+      token_version: 0,
+      refresh_lease_until: null,
+      sign_in_ends_at: signInEnds,
+    },
     { onConflict: 'user_id,broker' },
   );
   if (lacksColumns(error)) throw new BrokerError('NOT_SET_UP');

@@ -3,7 +3,7 @@ import { deleteConnection, listConnections, openConnection, saveConnection } fro
 import { seal, unseal } from '../brokers/secretBox.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
-const NEW_COLUMNS = ['credentials', 'label', 'needs_sign_in', 'updated_at'];
+const NEW_COLUMNS = ['credentials', 'label', 'needs_sign_in', 'updated_at', 'token_version', 'refresh_lease_until', 'sign_in_ends_at'];
 const KEYS = { keyId: 'test-id', secretKey: 'test-value' };
 const NOW = '2026-12-26T12:00:00.000Z';
 
@@ -39,6 +39,7 @@ function from(name) {
     upsert: (values, options) => Object.assign(call, { action: 'upsert', values, options }) && query,
     delete: () => Object.assign(call, { action: 'delete' }) && query,
     eq: (column, value) => Object.assign(call.filters, { [column]: value }) && query,
+    or: (parts) => Object.assign(call, { or: parts }) && query,
     not: (...filter) => {
       expect(filter.slice(1)).toEqual(['is', null]);
       return Object.assign(call, { filled: filter[0] }) && query;
@@ -52,7 +53,7 @@ function from(name) {
 
 const plainRow = (change = {}) => ({
   id: 'row-1', user_id: 'user-1', broker: 'alpaca', key_id: KEYS.keyId, secret_key: KEYS.secretKey, is_paper: true, created_at: '2026-11-01T09:00:00Z',
-  credentials: null, label: null, needs_sign_in: false, updated_at: null, ...change,
+  credentials: null, label: null, needs_sign_in: false, updated_at: null, token_version: 0, refresh_lease_until: null, sign_in_ends_at: null, ...change,
 });
 const sealedRow = (change = {}) => plainRow({
   key_id: null, secret_key: null, credentials: seal(KEYS, 'user-1:alpaca'), label: 'Practice account', ...change,
@@ -63,9 +64,10 @@ const oldDatabase = () => {
   table = [Object.fromEntries(Object.entries(plainRow()).filter(([column]) => !NEW_COLUMNS.includes(column)))];
 };
 const opened = async (...args) => {
-  const { save, signInNeeded, ...connection } = await openConnection(...args);
-  expect([typeof save, typeof signInNeeded]).toEqual(['function', 'function']);
-  return connection;
+  const connection = await openConnection(...args);
+  const isFunction = ([, value]) => typeof value === 'function';
+  expect(Object.entries(connection).filter(isFunction).map(([name]) => name).toSorted()).toEqual(['releaseLease', 'save', 'signInNeeded', 'takeLease']);
+  return Object.fromEntries(Object.entries(connection).filter((entry) => !isFunction(entry)));
 };
 const withCode = (code) => expect.objectContaining({ code });
 /** What the client gives for an answer of the database, and for none. */
@@ -101,16 +103,19 @@ describe('saveConnection', () => {
     expect(table).toEqual([{
       id: expect.stringMatching(/^[0-9a-f-]{36}$/), user_id: 'user-1', broker: 'alpaca', is_paper: true, label: 'Practice account',
       credentials: expect.stringMatching(/^v1\./), key_id: null, secret_key: null, needs_sign_in: false, created_at: NOW, updated_at: NOW,
+      token_version: 0, refresh_lease_until: null, sign_in_ends_at: null,
     }]);
     expect(unseal(table[0].credentials, 'user-1:alpaca')).toEqual(KEYS);
     expect(() => unseal(table[0].credentials, 'user-2:alpaca')).toThrow(withCode('SIGN_IN_AGAIN'));
   });
 
   it('replaces everything of the connection before it', async () => {
-    table = [plainRow({ label: 'Old account', needs_sign_in: true })];
-    await saveConnection('user-1', 'alpaca', { credentials: { keyId: 'new' }, isPaper: false });
+    const [lease, ends] = ['2026-12-26T12:00:20.000Z', '2027-01-09T12:00:00.000Z'];
+    table = [plainRow({ label: 'Old account', needs_sign_in: true, token_version: 7, refresh_lease_until: lease, sign_in_ends_at: '2026-12-26T11:00:00Z' })];
+    await saveConnection('user-1', 'alpaca', { credentials: { keyId: 'new' }, isPaper: false, signInEnds: ends });
     expect(table).toEqual([expect.objectContaining({
       key_id: null, secret_key: null, label: null, is_paper: false, needs_sign_in: false, created_at: NOW,
+      token_version: 0, refresh_lease_until: null, sign_in_ends_at: ends,
     })]);
     expect(unseal(table[0].credentials, 'user-1:alpaca')).toEqual({ keyId: 'new' });
   });
@@ -217,11 +222,12 @@ describe('the save of an open connection', () => {
   const RENEWED = { accessToken: 'test-value-2' };
 
   it('stores renewed credentials sealed, and changes nothing else', async () => {
-    table = [sealedRow()];
+    const ends = '2027-01-09T12:00:00Z';
+    table = [sealedRow({ token_version: 3, refresh_lease_until: '2026-12-26T12:00:20Z', sign_in_ends_at: ends })];
     const { save } = await openConnection('user-1', 'alpaca');
-    await save(RENEWED);
-    expect(calls[1]).toMatchObject({ action: 'update', filters: { id: 'row-1', user_id: 'user-1' } });
-    expect(table).toEqual([sealedRow({ credentials: expect.stringMatching(/^v1\./), updated_at: NOW })]);
+    expect(await save(RENEWED)).toBe(true);
+    expect(calls[1]).toMatchObject({ action: 'update', filters: { id: 'row-1', user_id: 'user-1', token_version: 3 } });
+    expect(table).toEqual([sealedRow({ credentials: expect.stringMatching(/^v1\./), updated_at: NOW, token_version: 4, sign_in_ends_at: ends })]);
     expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: RENEWED });
   });
 
@@ -229,8 +235,16 @@ describe('the save of an open connection', () => {
     table = [sealedRow()];
     const { save } = await openConnection('user-1', 'alpaca');
     await deleteConnection('user-1', 'alpaca');
-    await save(RENEWED);
+    expect(await save(RENEWED)).toBe(false);
     expect(table).toEqual([]);
+  });
+
+  it('does not write over credentials that another request has renewed meanwhile', async () => {
+    table = [sealedRow()];
+    const [first, second] = [await openConnection('user-1', 'alpaca'), await openConnection('user-1', 'alpaca')];
+    expect(await first.save(RENEWED)).toBe(true);
+    expect(await second.save({ accessToken: 'test-value-3' })).toBe(false);
+    expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: RENEWED });
   });
 
   it('does not write over a connection that was made meanwhile', async () => {
@@ -268,6 +282,14 @@ describe('the signInNeeded of an open connection', () => {
     expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: { accessToken: 'another account' } });
   });
 
+  it('does not mark a connection whose credentials were renewed meanwhile', async () => {
+    table = [sealedRow()];
+    const { signInNeeded } = await openConnection('user-1', 'alpaca');
+    await (await openConnection('user-1', 'alpaca')).save({ accessToken: 'test-value-2' });
+    await signInNeeded();
+    expect(table[0]).toMatchObject({ needs_sign_in: false, token_version: 1 });
+  });
+
   // It runs while the reader is being told to connect again, which must not turn into another message.
   it('fails quietly', async () => {
     oldDatabase();
@@ -285,19 +307,19 @@ describe('listConnections', () => {
     table = [
       plainRow(),
       sealedRow({ id: 'row-2', broker: 'snaptrade', is_paper: false, label: 'Mine', credentials: seal(KEYS, 'user-1:snaptrade') }),
-      sealedRow({ id: 'row-3', broker: 'moomoo', credentials: seal(KEYS, 'user-1:moomoo'), needs_sign_in: true }),
+      sealedRow({ id: 'row-3', broker: 'moomoo', credentials: seal(KEYS, 'user-1:moomoo'), needs_sign_in: true, sign_in_ends_at: '2026-11-15T09:00:00Z' }),
       sealedRow({ id: 'row-4', broker: 'ibkr', credentials: seal(KEYS, 'user-2:ibkr') }),
       sealedRow({ id: 'row-5', user_id: 'user-2' }),
     ];
     const connectedAt = '2026-11-01T09:00:00Z';
     expect(await listConnections('user-1')).toEqual([
-      { broker: 'alpaca', isPaper: true, label: null, connectedAt, needsSignIn: false },
-      { broker: 'snaptrade', isPaper: false, label: 'Mine', connectedAt, needsSignIn: false },
-      { broker: 'moomoo', isPaper: true, label: 'Practice account', connectedAt, needsSignIn: true },
-      { broker: 'ibkr', isPaper: true, label: 'Practice account', connectedAt, needsSignIn: true },
+      { broker: 'alpaca', isPaper: true, label: null, connectedAt, needsSignIn: false, signInEnds: null },
+      { broker: 'snaptrade', isPaper: false, label: 'Mine', connectedAt, needsSignIn: false, signInEnds: null },
+      { broker: 'moomoo', isPaper: true, label: 'Practice account', connectedAt, needsSignIn: true, signInEnds: '2026-11-15T09:00:00Z' },
+      { broker: 'ibkr', isPaper: true, label: 'Practice account', connectedAt, needsSignIn: true, signInEnds: null },
     ]);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ columns: ['broker', 'is_paper', 'created_at', 'key_id', 'label', 'needs_sign_in', 'credentials'], order: 'created_at' });
+    expect(calls[0]).toMatchObject({ columns: ['broker', 'is_paper', 'created_at', 'key_id', 'label', 'needs_sign_in', 'credentials', 'sign_in_ends_at'], order: 'created_at' });
   });
 
   it.each([['NO_KEY', undefined], ['NOT_AUTHENTIC', Buffer.alloc(32, 2).toString('base64')]])(
@@ -323,7 +345,7 @@ describe('listConnections', () => {
   it('works on a database without the new columns', async () => {
     oldDatabase();
     expect(await listConnections('user-1'))
-      .toEqual([{ broker: 'alpaca', isPaper: true, label: null, connectedAt: '2026-11-01T09:00:00Z', needsSignIn: false }]);
+      .toEqual([{ broker: 'alpaca', isPaper: true, label: null, connectedAt: '2026-11-01T09:00:00Z', needsSignIn: false, signInEnds: null }]);
     expect(calls.at(-1).columns).toEqual(['broker', 'is_paper', 'created_at', 'key_id']);
   });
 

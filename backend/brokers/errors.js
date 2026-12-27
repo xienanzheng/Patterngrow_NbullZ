@@ -22,6 +22,13 @@ export class BrokerError extends Error {
   }
 }
 
+/** Throws what went wrong with a request to the database, if anything did. */
+export function checkStored(error) {
+  // The database has not had backend/sql/broker_accounts.sql yet.
+  if (['PGRST205', '42P01'].includes(error?.code)) throw new BrokerError('NOT_SET_UP');
+  if (error) throw error;
+}
+
 /** Logs what is behind a BrokerError, if anything is. Never the message of the cause, which may repeat what was sent. */
 export function logCause(error) {
   if (!(error instanceof BrokerError) || !error.cause) return;
