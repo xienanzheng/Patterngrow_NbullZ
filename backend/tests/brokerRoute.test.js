@@ -468,7 +468,7 @@ describe('orders', () => {
       '/snapTrade/partners': json({ can_access_trades: true, allowed_brokerages: [{ slug: 'WEBULL' }] }),
       '/authorizations': json([{ id: 'c-1', type: 'trade', disabled: false, brokerage: { slug: 'WEBULL', display_name: 'Webull', allows_trading: true } }]),
       '/accounts/all': json({ results: [{ kind: 'investment', id: 'a-1', connection_id: 'c-1', status: 'open', display_name: 'Individual' }] }),
-      '/accounts/a-1/balances/v2': json({ net_value: { amount: '900', currency: 'USD' } }),
+      '/accounts/a-1/balances/v2': json({ net_value: { amount: '900', currency: 'USD' }, cash: [{ currency: 'USD', amount: '400' }] }),
       '/accounts/a-1/symbols': json([stock]),
       '/accounts/a-1/quotes': json([{ symbol: stock, last_trade_price: 410 }]),
       '/trade/impact': json({}, 503),

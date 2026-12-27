@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from '../brokers/orderRules.js';
+import { checkCash, checkHeld, checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from '../brokers/orderRules.js';
 import { fromBroker, usStock, withDot } from '../brokers/symbols.js';
 
 const LIMIT = { symbol: 'AAPL', side: 'buy', quantity: 2, type: 'limit', limitPrice: 100 };
@@ -163,6 +163,26 @@ describe('the value of an order and the limits', () => {
   it('is refused when it is not a number', () => {
     expect(checkLimits({ value: NaN, spent: 0, limits })).not.toBeNull();
     expect(checkLimits({ value: 1, spent: NaN, limits })).not.toBeNull();
+  });
+});
+
+describe('an order that would borrow', () => {
+  it('is a sale of more than the account holds', () => {
+    const sale = { ...LIMIT, side: 'sell' };
+    expect([2, 3, 2.5].map((held) => checkHeld(sale, held))).toEqual([null, null, null]);
+    expect(checkHeld({ ...sale, quantity: 0.8 }, 0.1 + 0.7)).toBeNull(); // which is a hair less in binary fractions
+    for (const held of [1.999, 0, -5]) expect(checkHeld(sale, held)).toBe('This order sells more AAPL than this account holds. This site sells no borrowed shares.');
+    expect(checkHeld(sale, null)).toBe('The broker did not say how much AAPL this account holds, so this order cannot be sent.');
+  });
+
+  it('is a purchase that costs more than the cash, at the limit or else at the price', () => {
+    const noMoney = (cash) => `This order costs more than this account has in cash, which is ${cash}. This site sends no orders with borrowed money.`;
+    expect(checkCash(LIMIT, 105, 200)).toBeNull();
+    expect(checkCash(MARKET, 105, 210)).toBeNull();
+    expect(checkCash(LIMIT, 95, 199.99)).toBe(noMoney('$199.99'));
+    expect(checkCash(MARKET, 105, 209.99)).toBe(noMoney('$209.99'));
+    expect(checkCash(LIMIT, 105, -50)).toBe(noMoney('-$50.00'));
+    expect(checkCash(LIMIT, 105, null)).toBe('The broker did not say how much cash this account has, so this order cannot be sent.');
   });
 });
 

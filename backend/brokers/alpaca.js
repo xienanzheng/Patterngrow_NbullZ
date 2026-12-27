@@ -1,5 +1,6 @@
 import { BrokerError, cleanText } from './errors.js';
 import { number } from './numbers.js';
+import { checkCash, checkHeld } from './orderRules.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const WAIT_MS = 10_000;
@@ -79,6 +80,20 @@ async function lastTrade(ctx, symbol) {
 function refuseOldPrice({ isPaper }, symbol, oldSince) {
   if (isPaper || !oldSince) return;
   throw new BrokerError('REFUSED', `The last price for ${symbol} is from ${oldSince} in New York. That is too old for a market order. Use a limit order.`);
+}
+
+/** With real money, an order may not need shares or money that Alpaca would lend. */
+async function refuseBorrowing(ctx, order, price) {
+  if (ctx.isPaper) return;
+  let problem;
+  if (order.side === 'sell') {
+    const position = (await askList(ctx, '/v2/positions')).find(({ symbol }) => fromBroker(symbol) === order.symbol);
+    problem = checkHeld(order, position ? number(position.qty) : 0);
+  } else {
+    const { cash } = await ask(ctx, `${api(ctx)}/v2/account`);
+    problem = checkCash(order, price, number(cash));
+  }
+  if (problem) throw new BrokerError('REFUSED', problem);
 }
 
 /** A pair of keys opens one account, so `accountId` is only for the brokers that have several. */
@@ -162,13 +177,15 @@ export default {
     });
   },
 
-  async preview(ctx, _accountId, { symbol, type }) {
+  async preview(ctx, _accountId, order) {
+    const { symbol, type } = order;
     const [asset, { price, oldSince }] = await Promise.all([
       ask(ctx, `${api(ctx)}/v2/assets/${withDot(symbol)}`),
       lastTrade(ctx, symbol),
     ]);
     if (!asset.tradable) throw new BrokerError('NOT_TRADABLE', `${symbol} cannot be traded at Alpaca.`);
     if (type === 'market') refuseOldPrice(ctx, symbol, oldSince);
+    await refuseBorrowing(ctx, order, price);
     return {
       // Alpaca names no currency: it only has US listings.
       instrument: { symbol: fromBroker(asset.symbol), name: cleanText(asset.name), exchange: cleanText(asset.exchange), currency: 'USD' },

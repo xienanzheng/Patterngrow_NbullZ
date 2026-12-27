@@ -168,14 +168,16 @@ describe('preview and latestPrice', () => {
   const FIVE_MINUTES_AGO = '2026-12-28T14:55:00.123456789Z';
   const OLDER = '2026-12-28T14:54:59.999999999Z';
   const ON_THURSDAY = '2026-12-24T17:59:58.123456789Z';
+  const [ACCOUNT_URL, POSITIONS_URL] = [`${LIVE_API}/v2/account`, `${LIVE_API}/v2/positions`];
+  const cash = (amount) => ({ [ACCOUNT_URL]: json({ ...ACCOUNT, cash: amount }) });
 
   it('asks for the instrument and its price, and places nothing', async () => {
-    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
+    answers = { ...cash('381'), [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
     expect(await alpaca.preview(LIVE, 'acc-1', order)).toEqual({
       instrument: { symbol: 'BRK-B', name: 'Berkshire Hathaway Inc. Class B', exchange: 'NYSE', currency: 'USD' },
       price: 412.34, fees: null, warnings: [], expiresAt: null, ref: {},
     });
-    expect(requests()).toEqual([['GET', `${LIVE_API}/v2/assets/BRK.B`], ['GET', PRICE_OF('BRK.B')]]);
+    expect(requests()).toEqual([['GET', `${LIVE_API}/v2/assets/BRK.B`], ['GET', PRICE_OF('BRK.B')], ['GET', ACCOUNT_URL]]);
   });
 
   it('refuses what Alpaca does not trade', async () => {
@@ -188,14 +190,14 @@ describe('preview and latestPrice', () => {
   it.each([
     ['a limit order in a real account', LIVE, order], ['a limit order in a practice account', PAPER, order], ['a market order in a practice account', PAPER, MARKET],
   ])('says how old the price is for %s', async (_name, ctx, typed) => {
-    answers = { [`${ctx.isPaper ? PAPER_API : LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(ON_THURSDAY) };
+    answers = { ...cash('5000'), [`${ctx.isPaper ? PAPER_API : LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(ON_THURSDAY) };
     expect(await alpaca.preview(ctx, 'acc-1', typed)).toMatchObject({
       price: 412.34, warnings: ['This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.'],
     });
   });
 
   it('takes no market order in a real account at a price older than five minutes', async () => {
-    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
+    answers = { ...cash('5000'), [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
     expect(await alpaca.preview(LIVE, 'acc-1', MARKET)).toMatchObject({ price: 412.34, warnings: [] });
     answers[PRICE_OF('BRK.B')] = trade(OLDER);
     expect(await failure(alpaca.preview(LIVE, 'acc-1', MARKET))).toEqual(withCode(
@@ -220,11 +222,50 @@ describe('preview and latestPrice', () => {
   });
 
   it('has no price when Alpaca names none, or not its time', async () => {
-    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset) };
+    answers = { ...cash('5000'), [`${LIVE_API}/v2/assets/BRK.B`]: json(asset) };
     for (const answer of [json({ symbol: 'BRK.B' }), trade(undefined), trade('soon'), trade(FIVE_MINUTES_AGO, null)]) {
       answers[PRICE_OF('BRK.B')] = answer;
       expect(await alpaca.preview(LIVE, 'acc-1', MARKET)).toMatchObject({ price: null, warnings: [] });
     }
+  });
+
+  describe('of an order that would borrow', () => {
+    const SALE = { ...order, side: 'sell' };
+    const TOO_MANY = 'This order sells more BRK-B than this account holds. This site sells no borrowed shares.';
+    const NOT_ENOUGH = (amount) => `This order costs more than this account has in cash, which is ${amount}. This site sends no orders with borrowed money.`;
+    const preview = (typed, ctx = LIVE) => alpaca.preview(ctx, 'acc-1', typed);
+    beforeEach(() => { answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) }; });
+
+    it('takes a sale of what a real account holds, and refuses more', async () => {
+      answers[POSITIONS_URL] = json([{ symbol: 'AAPL', qty: '50' }, { symbol: 'BRK.B', qty: '2' }]);
+      expect(await preview(SALE)).toMatchObject({ price: 412.34 });
+      expect(await failure(preview({ ...SALE, quantity: 3 }))).toEqual(withCode('REFUSED', TOO_MANY));
+      for (const positions of [[], [{ symbol: 'AAPL', qty: '50' }], [{ symbol: 'BRK.B', qty: '-2' }]]) {
+        answers[POSITIONS_URL] = json(positions);
+        expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', TOO_MANY));
+      }
+    });
+
+    it('refuses a purchase that costs more than the cash of a real account, whatever its buying power', async () => {
+      Object.assign(answers, cash('380.99'));
+      expect(await failure(preview(order))).toEqual(withCode('REFUSED', NOT_ENOUGH('$380.99'))); // 2 at $190.50
+      Object.assign(answers, cash('824.67'));
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', NOT_ENOUGH('$824.67'))); // 2 at $412.34
+    });
+
+    it('refuses when the holdings or the cash are not known', async () => {
+      Object.assign(answers, cash(null), { [POSITIONS_URL]: json([{ symbol: 'BRK.B', qty: null }]) });
+      expect(await failure(preview(order))).toEqual(withCode('REFUSED', 'The broker did not say how much cash this account has, so this order cannot be sent.'));
+      expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', 'The broker did not say how much BRK-B this account holds, so this order cannot be sent.'));
+      Object.assign(answers, { [ACCOUNT_URL]: timeout, [POSITIONS_URL]: json({}, 503) });
+      for (const typed of [order, SALE]) expect(await failure(preview(typed))).toEqual(withCode('UNREACHABLE'));
+    });
+
+    it('leaves a practice account as it was', async () => {
+      answers[`${PAPER_API}/v2/assets/BRK.B`] = json(asset);
+      for (const typed of [order, SALE]) expect(await preview(typed, PAPER)).toMatchObject({ price: 412.34 });
+      expect(requests().map(([, url]) => url)).not.toContain(`${PAPER_API}/v2/account`);
+    });
   });
 });
 

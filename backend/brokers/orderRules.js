@@ -70,6 +70,21 @@ export function orderValue({ side, quantity, type, limitPrice }, price) {
   return quantity * (side === 'sell' ? Math.max(limitPrice, price) : limitPrice);
 }
 
+/**
+ * Why a sale would need borrowed shares, or null. A broker lends shares and money to a margin account, so an adapter
+ * asks this before a real sale, and checkCash before a real purchase. `held` and `cash` are null when the broker does not say.
+ */
+export function checkHeld({ symbol, quantity }, held) {
+  if (held === null) return `The broker did not say how much ${symbol} this account holds, so this order cannot be sent.`;
+  return isOver(quantity, held) ? `This order sells more ${symbol} than this account holds. This site sells no borrowed shares.` : null;
+}
+
+export function checkCash(order, price, cash) {
+  if (cash === null) return 'The broker did not say how much cash this account has, so this order cannot be sent.';
+  if (!isOver(orderValue(order, price), cash)) return null;
+  return `This order costs more than this account has in cash, which is ${money(cash)}. This site sends no orders with borrowed money.`;
+}
+
 /** For real orders, in US dollars. `spent` is what the other orders of the last 24 hours come to. */
 export function checkLimits({ value, spent, limits: { perOrder, perDay } }) {
   if (isOver(value, perOrder)) return `This order is worth ${money(value)}. One real order can be at most ${money(perOrder)} on this site.`;

@@ -40,6 +40,11 @@ const found = (change) => ({
   id: STOCK_ID, symbol: 'AAPL', raw_symbol: 'AAPL', description: 'Apple Inc.', currency: { id: USD_ID, code: 'USD', name: 'US Dollar' },
   exchange: { id: 'e-1', code: 'NASDAQ', mic_code: 'XNAS', name: 'NASDAQ', suffix: null }, type: { id: 't-1', code: 'cs', description: 'Common Stock' }, ...change,
 });
+const position = ({ kind = 'stock', ...change } = {}) => ({
+  instrument: { kind, id: 'i-1', symbol: 'AAPL', raw_symbol: 'AAPL', description: 'Apple Inc.', currency: 'USD', exchange: 'XNAS' },
+  units: '10.5', price: '124', cost_basis: '100', currency: 'USD', ...change,
+});
+const named = (symbol, kind, description) => ({ kind, id: 'i-2', symbol, raw_symbol: symbol, description, currency: 'USD' });
 const quote = (change) => ({ symbol: { id: STOCK_ID, symbol: 'AAPL' }, last_trade_price: 150.31, bid_price: 150.3, ask_price: 150.32, bid_size: 260, ask_size: 344, ...change });
 const impact = ({ trade, ...change } = {}) => ({
   trade: {
@@ -197,12 +202,6 @@ describe('listAccounts', () => {
 });
 
 describe('listPositions', () => {
-  const position = ({ kind = 'stock', ...change } = {}) => ({
-    instrument: { kind, id: 'i-1', symbol: 'AAPL', raw_symbol: 'AAPL', description: 'Apple Inc.', currency: 'USD', exchange: 'XNAS' },
-    units: '10.5', price: '124', cost_basis: '100', currency: 'USD', ...change,
-  });
-  const named = (symbol, kind, description) => ({ kind, id: 'i-2', symbol, raw_symbol: symbol, description, currency: 'USD' });
-
   it('has stocks and funds, and counts the rest', async () => {
     answers[POSITIONS] = json({
       results: [
@@ -364,9 +363,10 @@ describe('preview', () => {
   });
 
   it('names no price for a market order, and does not compare one', async () => {
+    answers[POSITIONS] = json({ results: [position()] });
     answers[IMPACT] = json(impact({ trade: { order_type: 'Market', action: 'SELL', price: 149 } }));
     expect(await preview({ ...MARKET, side: 'sell' })).toMatchObject({ price: 150.31, fees: 0 });
-    expect(requests()[2]).toEqual([IMPACT, { account_id: ACCOUNT_ID, action: 'SELL', universal_symbol_id: STOCK_ID, order_type: 'Market', time_in_force: 'Day', units: 2 }]);
+    expect(requests()[3]).toEqual([IMPACT, { account_id: ACCOUNT_ID, action: 'SELL', universal_symbol_id: STOCK_ID, order_type: 'Market', time_in_force: 'Day', units: 2 }]);
   });
 
   it.each(['cs', 'et', 'ad'])('takes the type %s, and only the listing in US dollars', async (code) => {
@@ -461,8 +461,97 @@ describe('preview', () => {
       expect(await failure(preview())).toEqual(withCode(
         'REFUSED', 'This order costs more than the cash in this account, which would be at -$50.50 after it. This site sends no orders with borrowed money.',
       ));
+      answers[POSITIONS] = json({ results: [position()] });
       answers[IMPACT] = json(impact({ remaining_cash: -50.5, trade: { action: 'SELL' } }));
       expect((await preview({ ...LIMIT, side: 'sell' })).warnings).toEqual([DELAYED, 'After this order, this account would have about -$50.50 in cash.']);
+    });
+  });
+
+  describe('of a sale', () => {
+    const sell = (quantity, change) => preview({ ...LIMIT, side: 'sell', quantity, ...change });
+    const TOO_MANY = 'This order sells more AAPL than this account holds. This site sells no borrowed shares.';
+    const hold = (...results) => { answers[POSITIONS] = json({ results }); };
+    beforeEach(() => { answers[IMPACT] = json(impact({ trade: { action: 'SELL', units: undefined } })); });
+
+    it('takes what the account holds, and refuses more before the broker checks it', async () => {
+      hold(position({ units: '10' }));
+      expect((await sell(10)).ref).toEqual({ universalSymbolId: STOCK_ID });
+      expect(await failure(sell(11))).toEqual(withCode('REFUSED', TOO_MANY));
+      expect(await failure(sell(100, { type: 'market', limitPrice: null }))).toEqual(withCode('REFUSED', TOO_MANY));
+      expect([asked(POSITIONS), asked(IMPACT)]).toEqual([1, 1]);
+    });
+
+    it.each([
+      ['a depositary receipt, which the list of holdings leaves out', 'AAPL', [position({ kind: 'adr', units: '2' })]],
+      ['a share class', 'BRK-B', [position({ instrument: named('BRK.B', 'stock'), units: '2' })]],
+      ['two lots together', 'AAPL', [position({ units: '1' }), position({ units: '1' })]],
+    ])('counts %s', async (_name, symbol, results) => {
+      hold(...results);
+      answers[SEARCH] = json([found({ symbol: symbol.replace('-', '.') })]);
+      expect((await sell(2, { symbol })).ref).toEqual({ universalSymbolId: STOCK_ID });
+      expect(await failure(sell(3, { symbol }))).toEqual(withCode('REFUSED', TOO_MANY.replace('AAPL', symbol)));
+    });
+
+    it.each([
+      ['holds nothing', []], ['holds another stock', [position({ instrument: named('AAPLX', 'stock') })]], ['holds the listing in Mexico', [position({ instrument: named('AAPL.MX', 'stock') })]],
+      ['has another kind under the same ticker', [position({ kind: 'cfd' })]], ['is short already', [position({ units: '-3' })]],
+    ])('refuses when the account %s', async (_name, results) => {
+      hold(...results);
+      expect(await failure(sell(1))).toEqual(withCode('REFUSED', TOO_MANY));
+    });
+
+    it('refuses when nobody knows what the account holds', async () => {
+      hold(position(), position({ units: null }));
+      expect(await failure(sell(1))).toEqual(withCode('REFUSED', 'The broker did not say how much AAPL this account holds, so this order cannot be sent.'));
+    });
+
+    it.each([
+      ['are not there in time', timeout, 'UNREACHABLE'], ['are a 503', json({}, 503), 'UNREACHABLE'], ['are a 429', json({}, 429), 'RATE_LIMITED'], ['have another shape', json([position()]), 'UNREACHABLE'],
+    ])('refuses when the holdings %s', async (_name, answer, code) => {
+      answers[POSITIONS] = answer;
+      expect(await failure(sell(1))).toEqual(withCode(code));
+      expect(asked(IMPACT)).toBe(0);
+    });
+
+    it('does not need cash', async () => {
+      hold(position());
+      answers[IMPACT] = json({}, 503);
+      answers[BALANCES] = json({ ...BALANCE, cash: [{ currency: 'USD', amount: '-50' }] });
+      expect((await sell(10)).warnings).toEqual([DELAYED, NOT_CHECKED]);
+    });
+  });
+
+  describe('of a purchase when the broker does not say how much cash would be left', () => {
+    const NOT_ENOUGH = (cash) => `This order costs more than this account has in cash, which is ${cash}. This site sends no orders with borrowed money.`;
+    const NOT_SAID = 'The broker did not say how much cash this account has, so this order cannot be sent.';
+    const have = (cash) => { answers[BALANCES] = json({ ...BALANCE, cash }); };
+    const SILENT = [
+      ['no check', json({}, 503)], ['no amount', json(impact({ remaining_cash: null, trade: { units: undefined } }))],
+      ['an amount in another currency', json(impact({ currency: 'c-1', trade: { units: undefined } }))],
+    ];
+
+    it.each(SILENT)('refuses what costs more than the cash in US dollars, with %s', async (_name, answer) => {
+      answers[IMPACT] = answer;
+      expect(await failure(preview({ ...LIMIT, quantity: 10 }))).toEqual(withCode('REFUSED', NOT_ENOUGH('$1,500.25'))); // 10 at $150.25
+      ctx = newClient();
+      have([{ currency: 'CAD', amount: '9000' }, { currency: 'USD', amount: '300.49' }]);
+      expect(await failure(preview())).toEqual(withCode('REFUSED', NOT_ENOUGH('$300.49'))); // 2 at $150.25
+      ctx = newClient();
+      have([{ currency: 'USD', amount: '300.50' }]);
+      expect((await preview()).ref).toEqual({ universalSymbolId: STOCK_ID });
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', NOT_ENOUGH('$300.50'))); // 2 at $150.31
+    });
+
+    it.each([[[]], [null], [[{ currency: 'CAD', amount: '9000' }]], [[{ currency: 'USD', amount: null }]]])('refuses when the cash is not known either (%j)', async (cash) => {
+      answers[IMPACT] = json({}, 503);
+      have(cash);
+      expect(await failure(preview())).toEqual(withCode('REFUSED', NOT_SAID));
+    });
+
+    it('refuses when the cash cannot be read', async () => {
+      answers[IMPACT] = json({}, 503);
+      answers[BALANCES] = timeout;
+      expect(await failure(preview())).toEqual(withCode('UNREACHABLE', AWAY));
     });
   });
 });

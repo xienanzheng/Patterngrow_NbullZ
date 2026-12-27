@@ -1,6 +1,7 @@
 import { createRequestCache } from '../utils/requestCache.js';
 import { BrokerError, cleanText, logCause } from './errors.js';
 import { money, number } from './numbers.js';
+import { checkCash, checkHeld } from './orderRules.js';
 import { snaptradeClient } from './snaptradeClient.js';
 import { fromBroker, withDot } from './symbols.js';
 
@@ -54,6 +55,8 @@ function read(ctx, accountId, what) {
   return kept(`${key}:${orderCounts.get(key) ?? 0}:${what}`, () => request(ctx, 'GET', inAccount(accountId, what)), () => MINUTE);
 }
 
+const amountIn = (currency, amounts) => number(amounts?.find((one) => one.currency === currency)?.amount);
+
 /** Places or cancels an order. Without a clear answer it may have happened too, so that counts as well. */
 async function changeOrders(ctx, accountId, path, options) {
   try {
@@ -91,6 +94,14 @@ async function findStock(ctx, accountId, symbol) {
   return stock;
 }
 
+/** How much of a stock an account holds. Other kinds can have the same ticker, such as a contract on its price. */
+async function unitsHeld(ctx, accountId, symbol) {
+  const units = list((await read(ctx, accountId, 'positions/all')).results)
+    .filter(({ instrument }) => ['stock', 'etf', 'adr'].includes(instrument?.kind) && fromBroker(instrument.symbol) === symbol)
+    .map((position) => number(position.units));
+  return units.includes(null) ? null : units.reduce((sum, one) => sum + one, 0);
+}
+
 async function lastPrice(ctx, accountId, stockId) {
   const quotes = list(await request(ctx, 'GET', inAccount(accountId, 'quotes'), { query: { symbols: stockId } }));
   return number(quotes.find(({ symbol }) => symbol?.id === stockId)?.last_trade_price);
@@ -113,7 +124,7 @@ function isAnother(body, { stockId, action, units, price }) {
     || (body.price !== undefined && isOther(number(price), body.price)); // a broker may give a market order a limit of its own
 }
 
-/** Lets the broker check the order without placing it: its fee, and the cash that would be left. */
+/** Lets the broker check the order without placing it: its fee, and the cash that would be left. Null is what it does not say. */
 async function checkOrder(ctx, body) {
   let answer;
   try {
@@ -123,7 +134,7 @@ async function checkOrder(ctx, body) {
     logCause(error);
   }
   const { trade, trade_impacts: impacts } = answer ?? {};
-  if (!trade) return { fees: null, warnings: [NOT_CHECKED] };
+  if (!trade) return { fees: null, cashLeft: null, warnings: [NOT_CHECKED] };
 
   const { universal_symbol_id: stockId, currency } = trade.symbol ?? {};
   if ((trade.account ?? body.account_id) !== body.account_id || (currency?.code ?? 'USD') !== 'USD' || isAnother(body, { ...trade, stockId })) {
@@ -139,6 +150,7 @@ async function checkOrder(ctx, body) {
   }
   return {
     fees: commission === null ? null : commission + (exchangeFee ?? 0),
+    cashLeft: cash,
     warnings: cash === null ? [] : [`After this order, this account would have about ${money(cash)} in cash.`],
   };
 }
@@ -184,7 +196,6 @@ export default {
         return {}; // the account is still there, with amounts nobody knows
       });
       const currency = balances.net_value?.currency ?? null;
-      const inCurrency = (amounts) => number(amounts?.find((one) => one.currency === currency)?.amount);
       return {
         id: account.id,
         name: cleanText(account.display_name) || institution,
@@ -192,8 +203,8 @@ export default {
         lastDigits: /\w{1,4}$/.exec(account.masked_account_number ?? '')?.[0] ?? null,
         currency,
         totalValue: number(balances.net_value?.amount),
-        cash: inCurrency(balances.cash),
-        buyingPower: inCurrency(balances.buying_power),
+        cash: amountIn(currency, balances.cash),
+        buyingPower: amountIn(currency, balances.buying_power),
         isPaper: account.is_paper === true,
         canTrade: reason === null,
         reason,
@@ -250,10 +261,19 @@ export default {
 
   async preview(ctx, accountId, order) {
     const stock = await findStock(ctx, accountId, order.symbol);
-    const [price, { fees, warnings }] = await Promise.all([
+    if (order.side === 'sell') {
+      const problem = checkHeld(order, await unitsHeld(ctx, accountId, order.symbol));
+      if (problem) throw new BrokerError('REFUSED', problem);
+    }
+    const [price, { fees, cashLeft, warnings }] = await Promise.all([
       lastPrice(ctx, accountId, stock.id),
       checkOrder(ctx, toBody(accountId, order, stock.id)),
     ]);
+    if (order.side === 'buy' && cashLeft === null) {
+      const { cash } = await read(ctx, accountId, 'balances/v2');
+      const problem = checkCash(order, price, amountIn('USD', cash));
+      if (problem) throw new BrokerError('REFUSED', problem);
+    }
     return {
       instrument: {
         symbol: fromBroker(stock.symbol),
