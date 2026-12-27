@@ -8,7 +8,7 @@ const WAIT_MS = 20_000;
 const MINUTE = 60_000;
 const US_MARKET = 2;
 const SCOPE = 'quote:read trade:read trade:write accid:*';
-const TICK = 'Connect moomoo again and tick Trade Query, Trade Execution and your account.';
+const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ADVICE = { 344: 'Switch on US stocks in the moomoo app first.', 485210003: TICK }; // for errors that the reader can put right
 
 const STATUSES = {
@@ -189,7 +189,7 @@ export default {
   name: 'moomoo',
   kind: 'oauth',
   terms: null,
-  beforeSignIn: "On moomoo's page the boxes Trade Query and Trade Execution start unticked, and no account is chosen. Tick both boxes and your account there, or this site cannot use it.",
+  beforeSignIn: "On moomoo's page the boxes Trade Query and Trade Execution start unticked, and no account is chosen. Tick Trade Query and your account there, or this site cannot use it. Tick Trade Execution only if you want to send real orders from this site.",
   afterDisconnect: {
     text: "Disconnecting here does not end the access at moomoo. Remove it in moomoo's developer console as well.",
     url: 'https://open.moomoo.com/dashboard',

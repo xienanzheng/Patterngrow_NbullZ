@@ -172,6 +172,15 @@ describe('what protects money', () => {
     expect(loose(/(turn|switch)\w* (off Trade approvals|Trade approvals off)/i)).toEqual([]);
     expect(loose(/Trade Execution/).filter((text) => /^Tick Trade Execution/.test(text))).toEqual([]);
   });
+
+  it.each([
+    ['before signing in', moomoo.beforeSignIn],
+    ['after a sign-in without an account', moomoo.oauth.granted('').problem],
+  ])('agrees with the words of moomoo on this site %s: Trade Execution is only for orders', (_when, words) => {
+    const asks = words.split(/(?<=\.) /).filter((sentence) => /\btick\b/i.test(sentence));
+    expect(asks).toEqual([expect.not.stringMatching(/Trade Execution|both/), 'Tick Trade Execution only if you want to send real orders from this site.']);
+    expect(textsOf(guideOf('moomoo-site').parts)).toContain('Leave Trade Execution as it starts, unticked, if you only want to look. Tick it only if you want to send real orders from this site.');
+  });
 });
 
 describe('what the brokers have not confirmed', () => {

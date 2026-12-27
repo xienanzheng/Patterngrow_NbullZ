@@ -18,7 +18,7 @@ const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
 const FEES = 'Fees are not included. moomoo gives them after the order.';
 const AWAY = 'The broker could not be reached. Please try again.';
 const UNKNOWN = "The broker did not confirm this order. It may have been placed, so check the broker's own app.";
-const TICK = 'Connect moomoo again and tick Trade Query, Trade Execution and your account.';
+const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ALL = 'quote:read trade:read trade:write accid:123456';
 
 const row = (change) => ({
@@ -106,7 +106,7 @@ describe('signing in', () => {
         },
         scope: 'quote:read trade:read trade:write accid:*', extra: {}, issuer: null, daysUntilSignIn: 14,
       },
-      beforeSignIn: expect.stringContaining('start unticked'),
+      beforeSignIn: "On moomoo's page the boxes Trade Query and Trade Execution start unticked, and no account is chosen. Tick Trade Query and your account there, or this site cannot use it. Tick Trade Execution only if you want to send real orders from this site.",
       afterDisconnect: { text: expect.stringContaining('developer console'), url: 'https://open.moomoo.com/dashboard' },
     });
   });
