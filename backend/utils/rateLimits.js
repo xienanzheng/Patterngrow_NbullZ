@@ -87,8 +87,7 @@ export const portfolioLimiter = rateLimit({
   message: { error: 'Portfolio rate limit reached (10/minute). Try again later.' },
 });
 
-// POST /order places paper trades against Alpaca — throttle per-user so a runaway
-// client loop can't spam order submissions.
+// A preview and a confirm of an order count together, so a runaway client loop can't spam a broker with orders.
 export const orderLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
@@ -96,4 +95,14 @@ export const orderLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? req.ip,
   message: { error: 'Order rate limit reached (20/minute). Try again later.' },
+});
+
+// Accounts and holdings ask every connected broker, and each of them has a limit of its own.
+export const brokerReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip,
+  message: { error: 'Broker account limit reached (30/minute). Try again in a minute.' },
 });

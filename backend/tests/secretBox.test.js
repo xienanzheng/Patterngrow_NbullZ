@@ -122,6 +122,7 @@ describe('broker errors', () => {
   };
 
   it.each([
+    ['BAD_REQUEST', 400], ['NOT_FOUND', 404], ['PREVIEW_EXPIRED', 410],
     ['NOT_SET_UP', 503], ['SIGN_IN_AGAIN', 409], ['REFUSED', 422], ['NOT_TRADABLE', 422], ['UNKNOWN_OUTCOME', 502], ['UNREACHABLE', 502], ['RATE_LIMITED', 429],
   ])('answers %s with %i', (code, status) => {
     expect(answer(new BrokerError(code, 'Not enough money.'))).toEqual([status, { error: 'Not enough money.', code }]);

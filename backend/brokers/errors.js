@@ -2,6 +2,9 @@ import { sendServerError } from '../utils/routeErrors.js';
 
 // The HTTP status of each code, and what the reader sees when the broker gave no reason.
 const ANSWERS = {
+  BAD_REQUEST: [400, 'The request could not be read.'],
+  NOT_FOUND: [404, 'This order could not be found.'],
+  PREVIEW_EXPIRED: [410, 'This preview has expired, so nothing was sent. Please review the order again.'],
   NOT_SET_UP: [503, 'Broker connections are not set up on this site yet.'],
   SIGN_IN_AGAIN: [409, 'The saved sign-in for this broker no longer works. Please connect it again.'],
   REFUSED: [422, 'The broker refused this and gave no reason.'],

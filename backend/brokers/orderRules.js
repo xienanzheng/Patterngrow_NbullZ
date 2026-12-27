@@ -1,0 +1,77 @@
+import { usStock } from './symbols.js';
+
+// What an order has to be, before and after the broker is asked. Nothing here asks anybody.
+
+const MAX = 1_000_000_000; // shares, and dollars a share
+const LIMIT_MARGIN = 0.1;
+const PRICE_MARGIN = 0.01;
+
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
+const money = (value) => dollars.format(value);
+
+/** The tiny allowance is for binary fractions: 0.1 + 0.2 is a hair more than 0.3. What is not a number is over every limit. */
+const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));
+
+/** The number as it was typed, or null. Not 1e3, which is sooner a slip than a thousand. */
+function readNumber(value, decimals) {
+  const text = typeof value === 'number' ? String(value) : value;
+  if (typeof text !== 'string' || !/^\d*\.?\d+$/.test(text.trim())) return null;
+  const number = Number(text);
+  return number > 0 && number <= MAX && Number(number.toFixed(decimals)) === number ? number : null;
+}
+
+/** The order in `body`, or what the reader has to change. `fractions` allows parts of a share. */
+export function readOrder(body, { fractions }) {
+  const { symbol: typed, side, quantity: shares, type, limitPrice: limit } = body ?? {};
+  const symbol = typeof typed === 'string' ? typed.trim().toUpperCase() : null;
+  if (!usStock(symbol)) return { problem: 'Enter a US stock or fund, such as AAPL or BRK-B.' };
+  if (side !== 'buy' && side !== 'sell') return { problem: 'Choose buy or sell.' };
+  if (type !== 'limit' && type !== 'market') return { problem: 'Choose a limit order or a market order.' };
+
+  const quantity = readNumber(shares, fractions ? 9 : 0);
+  if (!quantity) {
+    return {
+      problem: fractions
+        ? 'Enter a number of shares above zero and up to 1,000,000,000, with at most 9 decimals.'
+        : 'Enter a whole number of shares, from 1 to 1,000,000,000.',
+    };
+  }
+  const limitPrice = type === 'limit' ? readNumber(limit, 4) : null;
+  if (type === 'limit' && !limitPrice) return { problem: 'Enter a limit price above zero, with at most 4 decimals.' };
+  return { order: { symbol, side, quantity, type, limitPrice } };
+}
+
+/** `instrument` is what the broker found. Its symbol is not repeated, because it may be anything. */
+export function checkInstrument({ symbol }, instrument) {
+  if (instrument?.symbol !== symbol) return `The broker answered with something other than ${symbol}, so this order cannot be sent.`;
+  if (instrument.currency !== 'USD') {
+    return `${symbol} is not priced in US dollars at this broker. Only US stocks and funds in US dollars can be ordered here.`;
+  }
+  return null;
+}
+
+/** Catches a slip of the keyboard: a limit far on the wrong side of the market is filled at once, at a bad price. */
+export function checkLimitPrice({ side, type, limitPrice }, price) {
+  if (type !== 'limit') return null;
+  const isWorse = side === 'buy' ? isOver(limitPrice, price * (1 + LIMIT_MARGIN)) : isOver(price * (1 - LIMIT_MARGIN), limitPrice);
+  if (!isWorse) return null;
+  return `Your limit of ${money(limitPrice)} is more than 10% ${side === 'buy' ? 'above' : 'below'} the current price of ${money(price)}.`;
+}
+
+export function orderValue({ quantity, type, limitPrice }, price) {
+  return quantity * (type === 'limit' ? limitPrice : price);
+}
+
+/** For real orders, in US dollars. `spent` is what the other orders of the last 24 hours come to. */
+export function checkLimits({ value, spent, limits: { perOrder, perDay } }) {
+  if (isOver(value, perOrder)) return `This order is worth ${money(value)}. One real order can be at most ${money(perOrder)} on this site.`;
+  if (isOver(spent + value, perDay)) {
+    return `With this order, your real orders of the last 24 hours would be worth ${money(spent + value)}. They can be at most ${money(perDay)} on this site.`;
+  }
+  return null;
+}
+
+/** By more than 1%. A price that is not known counts as moved. */
+export function priceMoved(before, now) {
+  return !(now > 0) || isOver(Math.abs(now - before), before * PRICE_MARGIN);
+}
