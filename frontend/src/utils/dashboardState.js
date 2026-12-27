@@ -202,13 +202,14 @@ export function selectCompareView({ answer, request, compareSymbol, symbol, payl
   };
 }
 
-// The forecast has one point per trading day, whatever bars the chart shows.
+// The forecast has one point per trading day, whatever bars the chart shows. Its last day always stays: the card
+// gives the range of that day too.
 const TRADING_DAYS_PER_BAR = { '1d': 1, '1wk': 5, '1mo': 21 };
 
 export function forecastForInterval(points, interval) {
   const step = TRADING_DAYS_PER_BAR[interval];
   if (!step || !Array.isArray(points)) return [];
-  return points.filter((_point, index) => (index + 1) % step === 0);
+  return points.filter((point, index) => (index + 1) % step === 0 || point === points.at(-1));
 }
 
 // Stored sizes are finer than the three choices: Mega is over $10B, Micro is under $2B.

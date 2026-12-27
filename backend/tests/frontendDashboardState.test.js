@@ -315,10 +315,10 @@ describe('daily forecast on other bar sizes', () => {
     for (const interval of ['5m', '15m', '1h']) expect(forecastForInterval(points, interval)).toEqual([]);
   });
 
-  it('draws every point on daily, every 5th on weekly and every 21st on monthly charts', () => {
+  it('draws every point on daily, every 5th on weekly and every 21st on monthly charts, always up to the last day', () => {
     expect(forecastForInterval(points, '1d')).toEqual(points);
     expect(days('1wk')).toEqual([5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60]);
-    expect(days('1mo')).toEqual([21, 42]);
+    expect(days('1mo')).toEqual([21, 42, 60]);
   });
 
   it('treats a missing forecast as empty', () => {

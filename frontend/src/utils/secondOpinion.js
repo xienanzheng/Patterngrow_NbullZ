@@ -58,12 +58,14 @@ export function secondOpinionView(symbol, saved, basis) {
 
 /**
  * The opinion with one point for each bar of the chart. On weekly and monthly charts it takes the dates of `forecast`,
- * the main forecast at that spacing: other dates would give the shared time axis extra steps.
+ * the main forecast at that spacing: other dates would give the shared time axis extra steps. Only its own last day,
+ * the one the card gives, is always there.
  */
 export function opinionForInterval(opinion, forecast, interval) {
   if (!opinion) return null;
   const dates = new Set(forecast.map((point) => point.date));
   const points = interval === '1d' || !dates.size
-    ? forecastForInterval(opinion.points, interval) : opinion.points.filter((point) => dates.has(point.date));
+    ? forecastForInterval(opinion.points, interval)
+    : opinion.points.filter((point) => dates.has(point.date) || point === opinion.points.at(-1));
   return { ...opinion, points };
 }

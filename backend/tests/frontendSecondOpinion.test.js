@@ -116,14 +116,19 @@ describe('its points on the chart', () => {
   });
 
   it('share the dates of the main forecast on weekly and monthly charts, so the time axis gets no extra steps', () => {
+    const forecast = [{ date: POINTS[20].date }, { date: POINTS[41].date }, { date: POINTS[59].date }];
+    expect(opinionForInterval(opinion, forecast, '1mo').points).toEqual([POINTS[20], POINTS[41], POINTS[59]]);
+  });
+
+  it('end on the last day of the second opinion, as the card does, when the main forecast is from another day', () => {
     // Made a day later than the second opinion, so every fifth day is another day.
     const forecast = [{ date: POINTS[5].date }, { date: POINTS[10].date }, { date: '2027-04-01' }];
-    expect(opinionForInterval(opinion, forecast, '1wk').points).toEqual([POINTS[5], POINTS[10]]);
+    expect(opinionForInterval(opinion, forecast, '1wk').points).toEqual([POINTS[5], POINTS[10], POINTS[59]]);
   });
 
   it('are thinned on their own when there is no main forecast', () => {
     expect(opinionForInterval(opinion, [], '1wk').points).toHaveLength(12);
-    expect(opinionForInterval(opinion, [], '1mo').points).toEqual([POINTS[20], POINTS[41]]);
+    expect(opinionForInterval(opinion, [], '1mo').points).toEqual([POINTS[20], POINTS[41], POINTS[59]]);
   });
 
   it('are nothing without an opinion', () => {
