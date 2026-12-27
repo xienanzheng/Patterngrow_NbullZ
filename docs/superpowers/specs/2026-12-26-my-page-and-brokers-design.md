@@ -60,13 +60,13 @@ Order on the page: since your last visit; look at these first; your stocks; your
 
 1. The reader types ticker, side, whole number of shares, limit price (or picks a market order).
 2. The broker names the instrument and its price. The site shows the full company name, exchange, value, fees and the account, and stores the order as a preview that lives for five minutes.
-3. The reader confirms. The row is claimed once. Limits are checked again. If the price has moved by more than 1% since the preview, nothing is sent and the reader reviews again.
+3. The reader confirms. The row is claimed once. Limits are checked again. For a market order whose price has moved by more than 1% since the preview, nothing is sent and the reader reviews again. A limit order needs no such check: its limit is the protection.
 4. The broker gets the order with the row's own ID where it takes one.
 5. A clear no is "not placed". No clear answer is "not known", says to check the broker's own app, and is never retried by the site.
 
 ### Limits
 
-- $1,000 an order and $3,000 a day for real orders, changed with `ORDER_MAX_USD` and `ORDER_DAILY_MAX_USD`.
+- $1,000 an order and $3,000 in any 24 hours for real orders, sales included, changed with `ORDER_MAX_USD` and `ORDER_DAILY_MAX_USD`.
 - A limit price more than 10% worse than the market is refused.
 - US stocks and funds in US dollars only.
 
