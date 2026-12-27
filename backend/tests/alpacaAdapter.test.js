@@ -157,11 +157,19 @@ describe('listPositions and listOrders', () => {
 });
 
 describe('preview and latestPrice', () => {
+  beforeEach(() => vi.useFakeTimers({ now: Date.parse('2026-12-28T15:00:00Z'), toFake: ['Date'] }));
+  afterEach(() => vi.useRealTimers());
+
   const asset = { id: 'a-1', class: 'us_equity', exchange: 'NYSE', symbol: 'BRK.B', name: 'Berkshire Hathaway Inc. Class B', status: 'active', tradable: true };
   const order = { ...LIMIT, symbol: 'BRK-B' };
+  const MARKET = { ...order, type: 'market', limitPrice: null };
+  const trade = (t, p = 412.34) => json({ symbol: 'BRK.B', trade: { t, x: 'V', p } });
+  const FIVE_MINUTES_AGO = '2026-12-28T14:55:00.123456789Z';
+  const OLDER = '2026-12-28T14:54:59.999999999Z';
+  const ON_THURSDAY = '2026-12-24T17:59:58.123456789Z';
 
   it('asks for the instrument and its price, and places nothing', async () => {
-    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: json({ symbol: 'BRK.B', trade: { p: 412.34, t: '2026-12-28T15:00:00Z' } }) };
+    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
     expect(await alpaca.preview(LIVE, 'acc-1', order)).toEqual({
       instrument: { symbol: 'BRK-B', name: 'Berkshire Hathaway Inc. Class B', exchange: 'NYSE', currency: 'USD' },
       price: 412.34, fees: null, warnings: [], expiresAt: null, ref: {},
@@ -170,17 +178,50 @@ describe('preview and latestPrice', () => {
   });
 
   it('refuses what Alpaca does not trade', async () => {
-    answers = { [`${PAPER_API}/v2/assets/BRK.B`]: json({ ...asset, tradable: false }), [PRICE_OF('BRK.B')]: json({ trade: { p: 412 } }) };
+    answers = { [`${PAPER_API}/v2/assets/BRK.B`]: json({ ...asset, tradable: false }), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
     expect(await failure(alpaca.preview(PAPER, 'acc-1', order))).toEqual(withCode('NOT_TRADABLE', 'BRK-B cannot be traded at Alpaca.'));
     answers[`${PAPER_API}/v2/assets/BRK.B`] = json({ code: 40410000, message: 'asset not found for BRK.B' }, 404);
     expect(await failure(alpaca.preview(PAPER, 'acc-1', order))).toEqual(withCode('REFUSED', 'asset not found for BRK.B'));
   });
 
+  it.each([
+    ['a limit order in a real account', LIVE, order], ['a limit order in a practice account', PAPER, order], ['a market order in a practice account', PAPER, MARKET],
+  ])('says how old the price is for %s', async (_name, ctx, typed) => {
+    answers = { [`${ctx.isPaper ? PAPER_API : LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(ON_THURSDAY) };
+    expect(await alpaca.preview(ctx, 'acc-1', typed)).toMatchObject({
+      price: 412.34, warnings: ['This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.'],
+    });
+  });
+
+  it('takes no market order in a real account at a price older than five minutes', async () => {
+    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
+    expect(await alpaca.preview(LIVE, 'acc-1', MARKET)).toMatchObject({ price: 412.34, warnings: [] });
+    answers[PRICE_OF('BRK.B')] = trade(OLDER);
+    expect(await failure(alpaca.preview(LIVE, 'acc-1', MARKET))).toEqual(withCode(
+      'REFUSED', 'The last price for BRK-B is from Dec 28, 2026, 9:54 AM in New York. That is too old for a market order. Use a limit order.',
+    ));
+  });
+
   it('gives the price of the last trade, or null when there is none', async () => {
-    answers = { [PRICE_OF('AAPL')]: json({ symbol: 'AAPL', trade: { p: 191.25 } }) };
+    answers = { [PRICE_OF('AAPL')]: trade(FIVE_MINUTES_AGO, 191.25) };
     expect(await alpaca.latestPrice(PAPER, 'acc-1', PREVIEW)).toBe(191.25);
+    expect(await alpaca.latestPrice(LIVE, 'acc-1', PREVIEW)).toBe(191.25);
     answers = { [PRICE_OF('AAPL')]: json({ symbol: 'AAPL' }) };
     expect(await alpaca.latestPrice(PAPER, 'acc-1', PREVIEW)).toBeNull();
+  });
+
+  it('does not know the latest price in a real account when the last trade is older than five minutes', async () => {
+    answers = { [PRICE_OF('AAPL')]: trade(OLDER, 191.25) };
+    expect(await alpaca.latestPrice(LIVE, 'acc-1', PREVIEW)).toBeNull();
+    expect(await alpaca.latestPrice(PAPER, 'acc-1', PREVIEW)).toBe(191.25);
+  });
+
+  it('has no price when Alpaca names none, or not its time', async () => {
+    answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset) };
+    for (const answer of [json({ symbol: 'BRK.B' }), trade(undefined), trade('soon'), trade(FIVE_MINUTES_AGO, null)]) {
+      answers[PRICE_OF('BRK.B')] = answer;
+      expect(await alpaca.preview(LIVE, 'acc-1', MARKET)).toMatchObject({ price: null, warnings: [] });
+    }
   });
 });
 

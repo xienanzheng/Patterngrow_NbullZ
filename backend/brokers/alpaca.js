@@ -2,6 +2,7 @@ import { BrokerError, cleanText } from './errors.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const WAIT_MS = 10_000;
+const PRICE_LIFE = 5 * 60_000;
 const PRICES = 'https://data.alpaca.markets';
 const api = ({ isPaper }) => (isPaper ? 'https://paper-api.alpaca.markets' : 'https://api.alpaca.markets');
 
@@ -23,6 +24,7 @@ const STATUSES = {
 const number = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 /** Written out, because Alpaca does not read 1e-7. */
 const decimal = (value) => value.toFixed(9).replace(/\.?0+$/, '');
+const newYorkTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
 const accountName = ({ isPaper }) => (isPaper ? 'Practice account' : 'Real account');
 
 /** Alpaca's answer. `unclear` is what no clear answer means: for an order that is not the same as a no. */
@@ -60,9 +62,16 @@ async function askList(ctx, path) {
   return list;
 }
 
+/**
+ * The last trade on one exchange, which can be hours old: at night, or when the stock rarely trades there.
+ * `oldSince` is then its time in words. Without a time nobody knows how old it is, so that is no price.
+ */
 async function lastTrade(ctx, symbol) {
   const { trade } = await ask(ctx, `${PRICES}/v2/stocks/${withDot(symbol)}/trades/latest?feed=iex`);
-  return number(trade?.p);
+  const price = number(trade?.p);
+  const time = Date.parse(trade?.t);
+  if (!price || !time) return { price: null, oldSince: null };
+  return { price, oldSince: Date.now() - time > PRICE_LIFE ? newYorkTime.format(time) : null };
 }
 
 /** A pair of keys opens one account, so `accountId` is only for the brokers that have several. */
@@ -144,25 +153,30 @@ export default {
     });
   },
 
-  async preview(ctx, _accountId, { symbol }) {
-    const [asset, price] = await Promise.all([
+  async preview(ctx, _accountId, { symbol, type }) {
+    const [asset, { price, oldSince }] = await Promise.all([
       ask(ctx, `${api(ctx)}/v2/assets/${withDot(symbol)}`),
       lastTrade(ctx, symbol),
     ]);
     if (!asset.tradable) throw new BrokerError('NOT_TRADABLE', `${symbol} cannot be traded at Alpaca.`);
+    if (oldSince && type === 'market' && !ctx.isPaper) {
+      throw new BrokerError('REFUSED', `The last price for ${symbol} is from ${oldSince} in New York. That is too old for a market order. Use a limit order.`);
+    }
     return {
       // Alpaca names no currency: it only has US listings.
       instrument: { symbol: fromBroker(asset.symbol), name: cleanText(asset.name), exchange: cleanText(asset.exchange), currency: 'USD' },
       price,
       fees: null,
-      warnings: [],
+      warnings: oldSince ? [`This price is from ${oldSince} in New York. The stock may cost more or less now.`] : [],
       expiresAt: null,
       ref: {},
     };
   },
 
-  latestPrice(ctx, _accountId, { instrument }) {
-    return lastTrade(ctx, instrument.symbol);
+  /** Only asked for market orders. With real money an old price is as good as none. */
+  async latestPrice(ctx, _accountId, { instrument }) {
+    const { price, oldSince } = await lastTrade(ctx, instrument.symbol);
+    return oldSince && !ctx.isPaper ? null : price;
   },
 
   async place(ctx, _accountId, { symbol, side, quantity, type, limitPrice }, _preview, orderId) {

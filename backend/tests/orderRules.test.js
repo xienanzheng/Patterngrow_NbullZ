@@ -67,6 +67,12 @@ describe('readOrder', () => {
     expect(read({ limitPrice })).toEqual({ problem: 'Enter a limit price above zero, with at most 4 decimals.' });
   });
 
+  it.each(['quantity', 'limitPrice'])('refuses a %s of 90,000 characters at once, because the server does nothing else meanwhile', (field) => {
+    const started = performance.now();
+    expect(read({ [field]: `${'1'.repeat(90_000)}x` }, true)).toEqual({ problem: expect.any(String) });
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it.each([undefined, null, 'AAPL', []])('does not fail on %j instead of an order', (body) => {
     expect(readOrder(body, { fractions: false })).toEqual({ problem: expect.any(String) });
   });

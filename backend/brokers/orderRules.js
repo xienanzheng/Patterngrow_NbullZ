@@ -12,10 +12,13 @@ const money = (value) => dollars.format(value);
 /** The tiny allowance is for binary fractions: 0.1 + 0.2 is a hair more than 0.3. What is not a number is over every limit. */
 const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));
 
+// Each text can be read in one way only. With \d*\.?\d+ a long one that is no number takes seconds, and the whole server waits.
+const NUMBER = /^(\d+(\.\d+)?|\.\d+)$/;
+
 /** The number as it was typed, or null. Not 1e3, which is sooner a slip than a thousand. */
 function readNumber(value, decimals) {
   const text = typeof value === 'number' ? String(value) : value;
-  if (typeof text !== 'string' || !/^\d*\.?\d+$/.test(text.trim())) return null;
+  if (typeof text !== 'string' || !NUMBER.test(text.trim())) return null;
   const number = Number(text);
   return number > 0 && number <= MAX && Number(number.toFixed(decimals)) === number ? number : null;
 }

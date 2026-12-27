@@ -57,7 +57,7 @@ beforeEach(() => {
     '/v2/positions': json([{ symbol: 'AAPL', qty: '3', avg_entry_price: '190', current_price: '200', market_value: '600', unrealized_pl: '30', unrealized_plpc: '0.05' }]),
     '/v2/orders': json([]),
     '/v2/assets/AAPL': json({ symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', tradable: true }),
-    '/v2/stocks/AAPL/trades/latest': json({ trade: { p: 191 } }),
+    '/v2/stocks/AAPL/trades/latest': json({ trade: { p: 191, t: new Date().toISOString() } }),
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
     const answer = answers[new URL(url).pathname];
