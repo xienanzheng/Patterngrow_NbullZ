@@ -36,13 +36,14 @@ import {
 import { BandPrimitive, DrawingsPrimitive, setScaleModes } from '../utils/chartPrimitives';
 import { addPoint, describeDrawing, hasOneBar, isComplete, MAX_DRAWINGS, moveHandle } from '../utils/drawings';
 import { formatChange, formatCompact, formatNumber, formatPrice } from '../utils/format';
+import { SECOND_OPINION_NAME } from '../utils/secondOpinion';
 
 const NONE = [];
 const FONT = 'ui-sans-serif, system-ui, sans-serif';
 const MAIN_COLOR = '#e4e4e7';
 const COMPARE_COLOR = '#60a5fa';
 const FORECAST = { label: 'Forecast', color: '#fbbf24', dash: 'dashed' };
-const SECOND_OPINION = { label: 'Second opinion', color: '#d4d4d8', dash: 'dotted' };
+const SECOND_OPINION = { label: SECOND_OPINION_NAME, color: '#d4d4d8', dash: 'dotted' };
 const LINE_STYLES = { dashed: LineStyle.Dashed, dotted: LineStyle.Dotted };
 const PANE_LABELS = { volume: 'Volume', rsi: 'RSI 14', macd: 'MACD 12, 26, 9', stochastic: 'Stochastic 14, 3' };
 
@@ -100,7 +101,7 @@ function buildModel({ history, warmup, interval, indicators, forecast, secondOpi
   });
   const source = { history, bars, interval };
   const forecastPoints = comparing ? NONE : forecastLine(forecast, source);
-  const secondPoints = comparing ? NONE : forecastLine(secondOpinion, source);
+  const secondPoints = comparing ? NONE : forecastLine(secondOpinion?.points, { ...source, made: secondOpinion });
   return {
     bars,
     interval,
@@ -109,7 +110,7 @@ function buildModel({ history, warmup, interval, indicators, forecast, secondOpi
     symbol,
     panes: chartPanes(indicators),
     lines: comparing ? lines.filter((line) => line.pane !== 'price') : lines,
-    linesHidden: comparing && (Boolean(forecast?.length) || lines.some((line) => line.pane === 'price')),
+    linesHidden: comparing && (Boolean(forecast?.length || secondOpinion?.points.length) || lines.some((line) => line.pane === 'price')),
     forecast: forecastPoints,
     secondOpinion: secondPoints,
     compare: comparing ? { symbol: compare.symbol, points: comparePoints } : null,
@@ -349,8 +350,9 @@ const CONTROL = 'min-h-10 shrink-0 rounded-md bg-zinc-800 px-3 text-xs font-semi
  *
  * - `history` and `signals` are the server's rows, one signal for each row.
  * - `warmup` are earlier rows that only settle the indicators; they are never drawn.
- * - `forecast` and `secondOpinion` are points `{ date, value, lower, upper }`
- *   already spaced for `interval` (see forecastForInterval).
+ * - `forecast` are points `{ date, value, lower, upper }` already spaced for
+ *   `interval` (see forecastForInterval).
+ * - `secondOpinion` is `{ asOf, lastClose, points }` with points of the same kind, or null.
  * - `compare` is `{ symbol, history }` or null.
  * - `tool` is a value from DRAWING_TOOLS, or null when not drawing.
  */
@@ -360,7 +362,7 @@ export default function PriceChart({
   interval,
   indicators = NONE,
   forecast = NONE,
-  secondOpinion = NONE,
+  secondOpinion = null,
   signals = NONE,
   news = NONE,
   compare = null,
@@ -594,7 +596,7 @@ export default function PriceChart({
         Arrow keys move the chart, + and − zoom, 0 resets the view.
       </p>
       {model.linesHidden ? (
-        <p className="mt-2 text-xs text-zinc-400">Price averages, bands and the forecast are hidden while you compare.</p>
+        <p className="mt-2 text-xs text-zinc-400">Price averages, bands and forecasts are hidden while you compare.</p>
       ) : null}
       {noValues.length ? (
         <p className="mt-2 text-xs text-zinc-400">Not enough data for {new Intl.ListFormat('en-GB').format(noValues)} on this chart.</p>

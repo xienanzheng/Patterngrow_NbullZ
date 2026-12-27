@@ -1,10 +1,11 @@
 import { trackRecord } from '../utils/analysisText';
 import { FORECAST_MODELS } from '../utils/dashboardState';
 import { formatDay, formatPrice } from '../utils/format';
+import { SECOND_OPINION_MODEL } from '../utils/secondOpinion';
 import { FOCUS } from '../utils/ui';
 
 const SHOWN = 10;
-const modelName = (id) => FORECAST_MODELS.find((model) => model.value === id)?.label ?? id;
+const modelName = (id) => (id === SECOND_OPINION_MODEL ? 'TimesFM' : FORECAST_MODELS.find((model) => model.value === id)?.label ?? id);
 const verdict = (value, yes, no) => (value == null ? '--' : value ? yes : no);
 
 /** Earlier forecasts beside the price on the day they were for. */

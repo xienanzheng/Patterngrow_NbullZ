@@ -2,6 +2,7 @@
 import { forecastForInterval } from './dashboardState.js';
 import { formatDay, formatPrice } from './format.js';
 
+export const SECOND_OPINION_MODEL = 'timesfm-2.5'; // its name in the forecast record
 export const SECOND_OPINION_NAME = 'Second opinion (TimesFM)';
 export const SECOND_OPINION_TEST = 'In testing it was about level with the built-in models, and no model beat assuming the price stays put.';
 

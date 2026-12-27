@@ -20,6 +20,7 @@ import ToggleButton from './ToggleButton';
 import TrackRecordPanel from './TrackRecordPanel';
 import WatchlistTable from './WatchlistTable';
 import { useRecents } from '../hooks/useRecents';
+import { useSecondOpinion } from '../hooks/useSecondOpinion';
 import { useUserPreferences } from '../hooks/useUserPreferences';
 import { useWatchlist } from '../hooks/useWatchlist';
 import { createLatestRequestGate, getAccountability, getHistory, getInsights, getNews } from '../services/api';
@@ -49,6 +50,7 @@ import {
 import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
 import { formatChange } from '../utils/format';
 import { newsView } from '../utils/news';
+import { opinionForInterval, SECOND_OPINION_NAME, secondOpinionView } from '../utils/secondOpinion';
 import { BUTTON, FOCUS, PANEL } from '../utils/ui';
 
 // Downloaded when they are first shown.
@@ -286,6 +288,14 @@ export default function Dashboard({ user, session, onSignOut }) {
     [payload],
   );
 
+  const second = useSecondOpinion(symbol, { ready, refresh: refreshCount });
+  const lastDailyClose = payload?.modelBasis?.lastClose;
+  const { opinion = null, missing: opinionMissing } = useMemo(
+    () => (second.loaded ? secondOpinionView(symbol, second.saved, lastDailyClose) : {}),
+    [second.loaded, second.saved, symbol, lastDailyClose],
+  );
+  const chartOpinion = useMemo(() => opinionForInterval(opinion, forecastPoints, shownInterval), [opinion, forecastPoints, shownInterval]);
+
   // Pressing Compare or Refresh again asks for the same prices again.
   const compareWanted = Boolean(compareSymbol) && compareSymbol !== symbol;
   const compareRequest = JSON.stringify([compareSymbol, range, chartInterval, compareCount, refreshCount]);
@@ -349,6 +359,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     drawings.lines.length >= MAX_DRAWINGS ? `This chart has ${MAX_DRAWINGS} lines, the most it can hold. Delete one to draw another.`
       : drawingTool === 'horizontal' ? 'Click the chart to place the line.'
         : drawingTool ? 'Click the chart twice, once for each end of the line.' : '',
+    second.loading ? 'Loading the second opinion…' : opinionMissing,
     compareMessage,
   ].filter(Boolean).join(' ');
 
@@ -360,8 +371,9 @@ export default function Dashboard({ user, session, onSignOut }) {
             <ToggleButton key={period.label} tick={false} pressed={range === period.range} onClick={() => goTo({ range: period.range })}>{period.label}</ToggleButton>
           ))}
         </div>
-        <div role="group" aria-label="Show on the chart" className="flex flex-wrap">
+        <div role="group" aria-label="Show on the chart" className="flex flex-wrap gap-1">
           <ToggleButton pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>Forecast</ToggleButton>
+          <ToggleButton pressed={second.shown} onClick={second.toggle}>{SECOND_OPINION_NAME}</ToggleButton>
           <ToggleButton pressed={showSignals} onClick={() => setShowSignals((v) => !v)}>Signals</ToggleButton>
           <ToggleButton pressed={showHeadlines} onClick={() => setShowHeadlines((v) => !v)}>Headlines</ToggleButton>
         </div>
@@ -403,7 +415,7 @@ export default function Dashboard({ user, session, onSignOut }) {
           <button type="button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)} className={BUTTON}>Settings</button>
         </div>
       </div>
-      <p role="status" className="min-h-5 text-xs leading-5 text-zinc-300">{[insightsLoading ? (dimmed ? 'Updating…' : 'Loading…') : '', chartNotes].filter(Boolean).join(' ')}</p>
+      <p role="status" className="min-h-7 py-1 text-xs leading-5 text-zinc-300">{[insightsLoading ? (dimmed ? 'Updating…' : 'Loading…') : '', chartNotes].filter(Boolean).join(' ')}</p>
 
       <PriceChart
         symbol={symbol}
@@ -412,6 +424,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         interval={shownInterval}
         indicators={selectedIndicators}
         forecast={showForecast ? forecastPoints : NO_ROWS}
+        secondOpinion={chartOpinion}
         signals={showSignals ? payload?.signals : NO_ROWS}
         news={showHeadlines ? news.items : NO_ROWS}
         compare={compare}
@@ -423,7 +436,7 @@ export default function Dashboard({ user, session, onSignOut }) {
       />
       <div className="mt-2 space-y-1 text-xs leading-relaxed text-zinc-400">
         <p>{pricesFrom(payload ?? undefined)}</p>
-        {showForecast && payload?.forecast?.length && isIntraday(shownInterval) ? (
+        {isIntraday(shownInterval) && ((showForecast && payload?.forecast?.length) || opinion) ? (
           <p>No forecast is drawn here: it has one price per day, and this chart shows minutes. Choose 1M or longer to see it.</p>
         ) : null}
         {showSignals && payload && shownStrategy ? (
@@ -475,6 +488,7 @@ export default function Dashboard({ user, session, onSignOut }) {
                   currency={currency}
                   directional={payload?.directional}
                   record={shownRecord}
+                  opinion={opinion}
                   loading={waiting}
                 />
               </div>
