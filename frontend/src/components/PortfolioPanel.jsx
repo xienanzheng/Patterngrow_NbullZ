@@ -5,12 +5,12 @@ import { useAccountData } from '../hooks/useAccountData';
 import { createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
 import { formatChange, formatDay, formatGain, formatNumber, formatPrice } from '../utils/format';
 import { readHolding, splitText, totalsNotes } from '../utils/portfolio';
-import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY } from '../utils/ui';
+import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY, WIDE } from '../utils/ui';
 
 const EMPTY = { symbol: '', shares: '', costBasis: '', openedAt: '' };
 const HEAD = 'py-2 pl-2 sm:pl-3 text-right font-medium';
 const CELL = 'py-2 pl-2 sm:pl-3 text-right align-top';
-const WIDE = 'hidden sm:table-cell';
+const FROM_SM = 'hidden sm:table-cell';
 
 function Field({ label, ...props }) {
   return (
@@ -62,6 +62,13 @@ function EditRow({ row, onSave, onClose }) {
 
 function Holding({ row, onEdit, onRemove }) {
   const { id, symbol, shares, costBasis, currency, price, value, pnl, pnlPct, openedAt } = row;
+  // Under the value on phones, where a column of its own would not fit.
+  const gain = pnl == null ? null : (
+    <span className={`font-medium ${directionColor(pnl)}`}>
+      {formatGain(pnl, currency)}
+      {pnlPct == null ? null : <span className="block text-xs font-normal">{formatChange(pnlPct)}</span>}
+    </span>
+  );
   return (
     <tr>
       <th scope="row" className="py-2 text-left align-top font-normal">
@@ -69,16 +76,14 @@ function Holding({ row, onEdit, onRemove }) {
         <span className="block text-xs text-zinc-400 sm:hidden">{formatNumber(shares, 9)} at {formatPrice(costBasis, currency)}</span>
         {openedAt ? <span className="block text-xs text-zinc-400">Since {formatDay(openedAt)}</span> : null}
       </th>
-      <td className={`${CELL} ${WIDE}`}>{formatNumber(shares, 9)}</td>
-      <td className={`${CELL} ${WIDE}`}>{formatPrice(costBasis, currency)}</td>
-      <td className={`${CELL} ${WIDE}`}>{formatPrice(price, currency)}</td>
-      {price == null
-        ? <td className={`${CELL} text-xs text-zinc-400`}>Price not available</td>
-        : <td className={`${CELL} whitespace-nowrap`}>{formatPrice(value, currency)}</td>}
-      <td className={`${CELL} whitespace-nowrap font-medium ${directionColor(pnl)}`}>
-        {pnl == null ? '' : formatGain(pnl, currency)}
-        {pnlPct == null ? null : <span className="block text-xs font-normal">{formatChange(pnlPct)}</span>}
+      <td className={`${CELL} ${FROM_SM}`}>{formatNumber(shares, 9)}</td>
+      <td className={`${CELL} ${FROM_SM}`}>{formatPrice(costBasis, currency)}</td>
+      <td className={`${CELL} ${FROM_SM}`}>{formatPrice(price, currency)}</td>
+      <td className={`${CELL} whitespace-nowrap`}>
+        {price == null ? <span className="text-xs text-zinc-400">Price not available</span> : formatPrice(value, currency)}
+        <span className="block sm:hidden">{gain}</span>
       </td>
+      <td className={`${CELL} ${FROM_SM} whitespace-nowrap`}>{gain}</td>
       <td className="py-1 text-right align-top sm:pl-2">
         <span className="inline-flex flex-col sm:flex-row">
           <button id={`edit-${id}`} type="button" aria-label={`Edit ${symbol}`} onClick={onEdit} className={`min-h-10 min-w-10 rounded-md px-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white sm:min-h-8 ${FOCUS}`}>Edit</button>
@@ -152,15 +157,15 @@ export default function PortfolioPanel({ accessToken }) {
         {!data && !error ? <p className="min-h-20 text-sm text-zinc-400">Loading…</p> : null}
         {data && !rows.length ? <p className="text-sm text-zinc-300">Nothing here yet. Add what you hold below to see its value and gain.</p> : null}
         {rows.length ? (
-          <table className="w-full text-sm text-zinc-100">
+          <div className={WIDE}><table className="w-full text-sm text-zinc-100">
             <thead className="border-b border-zinc-800 text-xs text-zinc-400">
               <tr>
                 <th scope="col" className="py-2 text-left font-medium">Name</th>
-                <th scope="col" className={`${HEAD} ${WIDE}`}>Shares</th>
-                <th scope="col" className={`${HEAD} ${WIDE}`}>Cost per share</th>
-                <th scope="col" className={`${HEAD} ${WIDE}`}>Price</th>
-                <th scope="col" className={HEAD}>Value</th>
-                <th scope="col" className={HEAD}>Gain</th>
+                <th scope="col" className={`${HEAD} ${FROM_SM}`}>Shares</th>
+                <th scope="col" className={`${HEAD} ${FROM_SM}`}>Cost per share</th>
+                <th scope="col" className={`${HEAD} ${FROM_SM}`}>Price</th>
+                <th scope="col" className={HEAD}>Value<span className="sm:hidden"> and gain</span></th>
+                <th scope="col" className={`${HEAD} ${FROM_SM}`}>Gain</th>
                 <th scope="col"><span className="sr-only">Change</span></th>
               </tr>
             </thead>
@@ -175,7 +180,7 @@ export default function PortfolioPanel({ accessToken }) {
                 {editingId === row.id ? <EditRow row={row} onSave={(values) => saveEdit(row, values)} onClose={() => stopEditing(row.id)} /> : null}
               </tbody>
             ))}
-          </table>
+          </table></div>
         ) : null}
         <p role="status" className={message ? 'mt-3 text-sm text-zinc-200' : 'sr-only'}>{message}</p>
       </Card>
