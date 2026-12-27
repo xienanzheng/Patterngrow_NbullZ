@@ -79,6 +79,86 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
     });
   });
 
+  describe('broker_accounts.sql', () => {
+    const user = '0a1b2c3d-0000-4000-8000-000000000001';
+    const TABLES = ['broker_connections', 'broker_oauth_clients', 'broker_oauth_states', 'broker_orders'];
+    // The table as an earlier version made it.
+    const [connections] = sql('features.sql').match(/create table if not exists public\.broker_connections[\s\S]*?enable row level security;/);
+    const order = (change = {}) => {
+      const row = {
+        user_id: user, broker: 'alpaca', account_id: 'a1', is_paper: true, symbol: 'BRK-B', instrument: '{"symbol":"BRK-B"}', side: 'buy',
+        quantity: 2, order_type: 'limit', limit_price: 500.25, price: 501, value: 1000.5, status: 'previewed', ...change,
+      };
+      const columns = Object.keys(row);
+      return db.query(`insert into broker_orders (${columns}) values (${columns.map((_, i) => `$${i + 1}`)})`, Object.values(row));
+    };
+    beforeEach(async () => {
+      // A Supabase database gives the public roles every new table.
+      await db.exec(`create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${user}');
+        create role anon; create role authenticated; create role service_role;
+        alter default privileges in schema public grant all on tables to anon, authenticated;
+        ${connections}
+        insert into broker_connections (user_id, key_id, secret_key) values ('${user}', 'plain-id', 'plain-value')`);
+    });
+
+    it('runs twice and leaves a connection of the earlier version as it is', async () => {
+      const [before] = await rows('select * from broker_connections');
+      await db.exec(sql('broker_accounts.sql'));
+      await db.exec(sql('broker_accounts.sql'));
+      expect(await rows('select * from broker_connections'))
+        .toEqual([{ ...before, credentials: null, label: null, needs_sign_in: false, updated_at: null }]);
+    });
+
+    it('takes a sealed connection without the two plain columns', async () => {
+      await db.exec(sql('broker_accounts.sql'));
+      await db.exec(`insert into broker_connections (user_id, broker, credentials, label) values ('${user}', 'snaptrade', 'v1.a.b.c', 'Mine')`);
+      expect(await rows(`select key_id, secret_key, credentials, label, needs_sign_in from broker_connections where broker = 'snaptrade'`))
+        .toEqual([{ key_id: null, secret_key: null, credentials: 'v1.a.b.c', label: 'Mine', needs_sign_in: false }]);
+    });
+
+    it('lets a new connection take the place of the old one, with an id of its own', async () => {
+      await db.exec(sql('broker_accounts.sql'));
+      const id = '0a1b2c3d-0000-4000-8000-00000000000a';
+      // What PostgREST makes of the upsert in brokers/connections.js.
+      await db.exec(`insert into broker_connections (id, user_id, broker, credentials, key_id, secret_key) values ('${id}', '${user}', 'alpaca', 'v1.a.b.c', null, null)
+        on conflict (user_id, broker) do update set id = excluded.id, credentials = excluded.credentials, key_id = excluded.key_id, secret_key = excluded.secret_key`);
+      expect(await rows('select id, credentials, key_id, secret_key from broker_connections'))
+        .toEqual([{ id, credentials: 'v1.a.b.c', key_id: null, secret_key: null }]);
+    });
+
+    it('refuses an order that is not complete or not one the site makes', async () => {
+      await db.exec(sql('broker_accounts.sql'));
+      for (const change of [
+        { side: 'short' }, { side: null }, { status: 'done' }, { status: null }, { order_type: 'stop' }, { order_type: null },
+        { quantity: 0 }, { quantity: -1 }, { quantity: null }, { limit_price: null },
+      ]) await expect(order(change), JSON.stringify(change)).rejects.toThrow(/violates (check|not-null) constraint/);
+    });
+
+    it('keeps a limit order and a market order, and nothing of an account that is gone', async () => {
+      await db.exec(sql('broker_accounts.sql'));
+      await order();
+      await order({ order_type: 'market', limit_price: null, side: 'sell' });
+      await db.exec(`insert into broker_oauth_states values ('hash', '${user}', 'moomoo', 'v1.a.b.c', now())`);
+      expect(await rows(`select side, order_type, limit_price::float, id is not null and created_at is not null as filled from broker_orders order by side`))
+        .toEqual([
+          { side: 'buy', order_type: 'limit', limit_price: 500.25, filled: true },
+          { side: 'sell', order_type: 'market', limit_price: null, filled: true },
+        ]);
+      await db.exec('delete from auth.users');
+      expect(await rows(`select (select count(*) from broker_connections)::int as connections, (select count(*) from broker_oauth_states)::int as states,
+        (select count(*) from broker_orders)::int as orders`)).toEqual([{ connections: 0, states: 0, orders: 0 }]);
+    });
+
+    it('closes all four tables to the public keys', async () => {
+      const rights = () => rows(`select grantee::text, table_name::text as name, count(*)::int as rights from information_schema.role_table_grants
+        where table_schema = 'public' and grantee in ('anon', 'authenticated', 'service_role') group by 1, 2 order by 1, 2`);
+      expect((await rights()).map((row) => row.grantee)).toEqual(['anon', 'authenticated']);
+      await db.exec(sql('broker_accounts.sql'));
+      expect(await rights()).toEqual(TABLES.map((name) => ({ grantee: 'service_role', name, rights: 4 })));
+      expect(await rows('select relname::text as name from pg_class where relrowsecurity order by 1')).toEqual(TABLES.map((name) => ({ name })));
+    });
+  });
+
   describe('ticker_metadata_fund_symbols.sql', () => {
     const list = () => rows('select * from ticker_metadata order by symbol');
     const fill = (symbols) => db.exec(`create table ticker_metadata (symbol text primary key, name text);
