@@ -274,7 +274,10 @@ function buildMetadataFromYahoo(symbol, yahoo) {
 }
 
 async function upsertSupabaseMetadata(row) {
-  const { error } = await supabaseAdmin.from('ticker_metadata').upsert(row, { onConflict: 'symbol' });
+  const { error } = await supabaseAdmin
+    .from('ticker_metadata')
+    .upsert(row, { onConflict: 'symbol' })
+    .abortSignal(AbortSignal.timeout(5_000));
   if (error) throw error;
   return row;
 }
@@ -294,7 +297,12 @@ export async function upsertMetadataRows(rows = []) {
 export async function getTickerMetadata(symbol) {
   if (!symbol) return null;
   try {
-    const { data, error } = await supabaseAdmin.from('ticker_metadata').select('*').eq('symbol', normalizeSymbol(symbol)).maybeSingle();
+    const { data, error } = await supabaseAdmin
+      .from('ticker_metadata')
+      .select('*')
+      .eq('symbol', normalizeSymbol(symbol))
+      .abortSignal(AbortSignal.timeout(5_000))
+      .maybeSingle();
     if (error) throw error;
     if (data) return data;
 
