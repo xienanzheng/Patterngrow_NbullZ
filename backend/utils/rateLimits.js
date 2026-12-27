@@ -87,6 +87,17 @@ export const portfolioLimiter = rateLimit({
   message: { error: 'Portfolio rate limit reached (10/minute). Try again later.' },
 });
 
+// GET /predictions fetches up to 20 histories when calls are due, and POST one.
+// Mounted after requireAuth, so req.user is always present.
+export const predictionsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.id,
+  message: { error: 'You can load or change predictions 30 times a minute. Try again in a minute.' },
+});
+
 // POST /order places paper trades against Alpaca — throttle per-user so a runaway
 // client loop can't spam order submissions.
 export const orderLimiter = rateLimit({
