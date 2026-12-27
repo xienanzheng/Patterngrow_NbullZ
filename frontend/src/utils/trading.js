@@ -111,6 +111,16 @@ export async function sendOrder(before, send, ask) {
   return followOrder(before, ask);
 }
 
+/**
+ * The outcome that this page has, or the order as the server lists it when that says more: how a lost order ended, or what
+ * another tab did. A question that was answered or declined here is no news, because the list may be from before.
+ */
+export function latestOf(outcome, orders) {
+  const listed = orders?.find(({ id }) => id === outcome?.id);
+  if (!listed || !['unknown', 'refused'].includes(outcome.status) || listed.status === 'sending') return outcome;
+  return listed.status === 'question' && listed.questionId === outcome.questionId ? outcome : listed;
+}
+
 /** The time left to confirm, for example "4:59", or null when it is over. */
 export function timeLeft(expiresAt, now) {
   const seconds = Math.floor((Date.parse(expiresAt) - now) / 1000);

@@ -4,8 +4,8 @@ import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
 import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboardState.js';
 import {
-  accountLabel, chooseAccount, followOrder, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft,
-  whyBlocked,
+  accountLabel, chooseAccount, followOrder, latestOf, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords,
+  timeLeft, whyBlocked,
 } from '../../frontend/src/utils/trading.js';
 
 const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
@@ -234,6 +234,37 @@ describe('sending an order', () => {
   it('can be followed after the page was opened again, where a no to asking says nothing about the order', async () => {
     const ask = vi.fn().mockImplementationOnce(failed(401)).mockResolvedValue(is('sent'));
     expect(await wait(followOrder(is('sending'), ask))).toEqual({ order: is('sent'), seconds: 6 });
+  });
+});
+
+describe('an outcome next to the list of the server', () => {
+  const is = (status, questionId = null) => ({ id: 'one', status, questionId });
+  const shown = (outcome, listed) => latestOf(outcome, [{ id: 'other', status: 'sent', questionId: null }, listed]);
+
+  it('gives way when the list knows how a lost order ended', () => {
+    for (const listed of [is('sent'), is('refused'), is('drafted'), is('question', 'q1')]) expect(shown(is('unknown'), listed)).toBe(listed);
+  });
+
+  it('gives way when another tab has sent what was refused here', () => {
+    expect(shown(is('refused', 'q1'), is('sent', 'q1'))).toEqual(is('sent', 'q1'));
+  });
+
+  it('stays not known while the list still has the question whose answer was lost', () => {
+    expect(shown(is('unknown', 'q1'), is('question', 'q1'))).toEqual(is('unknown', 'q1'));
+    expect(shown(is('unknown', 'q1'), is('question', 'q2'))).toEqual(is('question', 'q2'));
+  });
+
+  it('stays declined, although the server still has the question', () => {
+    expect(shown(is('refused', 'q1'), is('question', 'q1'))).toEqual(is('refused', 'q1'));
+  });
+
+  it('stays while the list is older or has nothing to say', () => {
+    expect(shown(is('unknown'), is('sending'))).toEqual(is('unknown'));
+    expect(shown(is('sent', 'q1'), is('question', 'q1'))).toEqual(is('sent', 'q1'));
+    expect(shown(is('sending', 'q1'), is('question', 'q1'))).toEqual(is('sending', 'q1'));
+    expect(latestOf(is('unknown'), [])).toEqual(is('unknown'));
+    expect(latestOf(is('unknown'), undefined)).toEqual(is('unknown'));
+    expect(latestOf(null, [is('sent')])).toBeNull();
   });
 });
 

@@ -9,7 +9,7 @@ import { EarlierOrders, OrderOutcome } from './trading/OrderOutcome';
 import { useAccountData } from '../hooks/useAccountData';
 import { useOneRequest } from '../hooks/useOneRequest';
 import { answerOrder, confirmOrder, getBrokerAccounts, getBrokerConnections, getOrder, getSiteOrders } from '../services/api';
-import { accountLabel, chooseAccount, followOrder, sendOrder } from '../utils/trading';
+import { accountLabel, chooseAccount, followOrder, latestOf, sendOrder } from '../utils/trading';
 
 const FILL_WAIT_MS = 2000; // a practice order is usually filled by then
 const EMPTY = { symbol: null, side: '', quantity: '', type: 'limit', limitPrice: '' }; // no symbol follows the stock on the chart
@@ -70,9 +70,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
 
   const accountOf = (order) => found?.accounts.find(({ broker, id }) => broker === order.broker && id === order.accountId);
   const brokerOf = (order) => accountOf(order)?.institution ?? setup?.brokers.find(({ id }) => id === order.broker)?.name ?? 'Your broker';
-  // This page may have given up on an order whose outcome the server knows by now.
-  const known = outcome?.status === 'unknown' && site?.orders.find(({ id, status }) => id === outcome.id && status !== 'sending');
-  const last = known || outcome;
+  const last = latestOf(outcome, site?.orders);
   const earlier = site?.orders.filter(({ id }) => id !== last?.id) ?? [];
 
   const confirm = () => run(async () => {
