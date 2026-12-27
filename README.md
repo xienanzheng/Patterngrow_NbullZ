@@ -82,7 +82,7 @@ SEC_CONTACT=
 - `SUPABASE_SERVICE_KEY` is required only by the backend for authenticated account features.
 - `VITE_*` variables are consumed by the Vite dev server.
 - `SEC_CONTACT` (optional, server only) turns on company figures from SEC filings. The SEC asks automated clients to say how to reach their operator, so set it to an e-mail address you read. It is sent to sec.gov in the `User-Agent` header and nowhere else; it is never logged or returned. Without it no request goes to the SEC. Keep the value out of the repository. The ticker list is cached for 24 hours and company figures for 12, with at most 5 requests a second, per server instance.
-- Optional keys: `OPENAI_API_KEY`, `GOOGLE_API_KEY` if you want the backend to call LLM providers. Add them to `backend/.env` (server only). If you proxy LLM calls back to the browser, expose the proxy URL via `VITE_OPENAI_PROXY_URL`.
+- The assistant uses the reader's own OpenAI or Google key, entered on its page. The server has none: anybody with an account could spend it. `OPENAI_API_KEY` and `GOOGLE_API_KEY` from an older setup are ignored and can be removed.
 
 ### 2. Install dependencies
 
@@ -145,7 +145,6 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
    - `SUPABASE_ANON_KEY`
    - `SUPABASE_SERVICE_KEY` (Server only – mark as encrypted)
    - `SEC_CONTACT` (optional, server only)
-- `OPENAI_API_KEY`, `GOOGLE_API_KEY` (optional)
 
 3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
 4. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).
@@ -153,7 +152,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 ## API security
 
 - `POST /api/analytics/chat` requires a verified Supabase bearer token. Shared metadata writes (`metadata/manual`, `metadata/csv`) additionally require a user ID in `METADATA_ADMIN_USER_IDS` or a trusted `app_metadata.role=admin`; user-editable `user_metadata` never authorizes these writes.
-- Assistant requests are limited to 8,000 prompt characters, 800 output tokens and a 25-second provider deadline. Summaries describe evidence and uncertainty rather than giving buy/sell instructions. Provider errors are sanitized.
+- Assistant requests are limited to 8,000 prompt characters, 800 output tokens and a 25-second provider deadline. Summaries describe evidence and uncertainty rather than giving buy/sell instructions. It needs the reader's own key in the request (`apiKey`) and never uses one of the server. Provider errors are sanitized.
 - All `/api/analytics/*` routes are rate-limited to 60 requests/min per IP; `/chat` is additionally capped at 20 requests/hour per user (limits are per serverless instance — best-effort cost bounds).
 - Read endpoints (`search`, `quote`, `history`, `news`, `insights`, `metadata` GET, `evaluate`, `accountability`, `second-opinion`, `news-sentiment`) stay public.
 

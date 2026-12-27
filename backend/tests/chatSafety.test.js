@@ -113,6 +113,39 @@ describe('POST /chat request and provider safeguards', () => {
     expect(JSON.parse(init.body).input[1]).toEqual({ role: 'user', content: 'Explain volume.' });
   });
 
+  it.each(['openai', 'google'])('uses only the key in the request for %s, never one of the server', async (provider) => {
+    vi.stubEnv('OPENAI_API_KEY', 'server-key');
+    vi.stubEnv('GOOGLE_API_KEY', 'server-key');
+    for (const apiKey of [undefined, null, '', '  ', 42, { key: 'x' }]) {
+      const result = await postChat({ provider, apiKey, symbol: 'AAPL' });
+      expect(result.status).toBe(400);
+      expect(result.body.error).toMatch(/^Add your (OpenAI|Google Gemini) key under Settings first\.$/);
+    }
+    expect(buildAssistantContext).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['openai', 401, {}],
+    ['openai', 403, {}],
+    ['google', 403, {}],
+    // Google answers 400 to a wrong key and to other mistakes, and names the reason.
+    ['google', 400, { error: { message: 'private detail', details: [{ reason: 'API_KEY_INVALID' }] } }],
+  ])('says so when %s does not accept the key (HTTP %i)', async (provider, status, body) => {
+    fetchMock.mockResolvedValue(responseWith(body, status));
+    const result = await postChat({ provider });
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({ error: 'The AI service did not accept this key. Check it under Settings.' });
+  });
+
+  it('does not blame the key for another refused request', async () => {
+    fetchMock.mockResolvedValue(responseWith({ error: { details: [{ reason: 'INVALID_ARGUMENT' }] } }, 400));
+    const result = await postChat({ provider: 'google' });
+    expect(result.status).toBe(502);
+    expect(result.body).toEqual({ error: 'The assistant provider could not complete this request.' });
+  });
+
   it.each(['openai', 'google'])('does not expose raw %s provider errors', async (provider) => {
     const rawBody = 'Provider internal detail: secret-token=test-provider-key; private project identifier.';
     const text = vi.fn().mockResolvedValue(rawBody);

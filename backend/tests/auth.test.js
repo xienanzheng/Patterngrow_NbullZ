@@ -15,18 +15,15 @@ describe('route protection', () => {
     expect(res.status).toBe(401);
   });
 
-  it('chat with valid token but no key configured returns 400 (auth passed)', async () => {
+  it('chat with valid token but no key returns 400 (auth passed)', async () => {
     vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({
       data: { user: { id: 'user-1' } },
       error: null,
     });
-    const prevKey = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
     const res = await request(app)
       .post('/api/analytics/chat')
       .set('Authorization', 'Bearer fake-token')
       .send({ prompt: 'hello', provider: 'openai' });
-    if (prevKey) process.env.OPENAI_API_KEY = prevKey;
     expect(res.status).toBe(400);
   });
 });

@@ -20,7 +20,6 @@ Use Node.js 24 LTS. Public research and the MCP server work without Supabase. Se
 - `SUPABASE_SERVICE_KEY`
 - `SUPABASE_ANON_KEY` (optional fallback)
 - `ALLOWED_ORIGINS` (comma separated list of allowed origins)
-- API keys for optional providers such as `OPENAI_API_KEY` and `GOOGLE_API_KEY`.
 
 `SEC_CONTACT` turns on company figures from SEC filings (`utils/secFundamentals.js`); see the [main README](../README.md#1-environment-variables).
 
