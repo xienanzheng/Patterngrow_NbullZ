@@ -16,27 +16,37 @@ afterEach(() => vi.unstubAllGlobals());
 describe('the choice to show the second opinion', () => {
   const store = (value) => {
     const stored = new Map(value == null ? [] : [['pg:second-opinion:v1', value]]);
-    vi.stubGlobal('localStorage', { getItem: (key) => stored.get(key) ?? null, setItem: (key, next) => stored.set(key, next) });
+    vi.stubGlobal('localStorage', {
+      getItem: (key) => stored.get(key) ?? null, setItem: (key, next) => stored.set(key, next), removeItem: (key) => stored.delete(key),
+    });
   };
 
-  it('is not made until the reader makes it, and is remembered in this browser', () => {
+  it('is not made until the reader makes it, and is remembered in this browser for that account only', () => {
     store();
-    expect(loadSecondOpinionShown()).toBeNull();
-    saveSecondOpinionShown(true);
-    expect(loadSecondOpinionShown()).toBe(true);
-    saveSecondOpinionShown(false);
-    expect(loadSecondOpinionShown()).toBe(false);
+    expect(loadSecondOpinionShown('user-1')).toBeNull();
+    saveSecondOpinionShown('user-1', true);
+    expect(loadSecondOpinionShown('user-1')).toBe(true);
+    saveSecondOpinionShown('user-1', false);
+    expect(loadSecondOpinionShown('user-1')).toBe(false);
+    expect(loadSecondOpinionShown('user-2')).toBeNull();
+  });
+
+  it('is that of the first account to sign in when it was made before accounts were told apart', () => {
+    store('off');
+    expect(loadSecondOpinionShown('user-1')).toBe(false);
+    expect(loadSecondOpinionShown('user-2')).toBeNull();
+    expect(loadSecondOpinionShown('user-1')).toBe(false);
   });
 
   it('is not made when something else is stored', () => {
     store('yes');
-    expect(loadSecondOpinionShown()).toBeNull();
+    expect(loadSecondOpinionShown('user-1')).toBeNull();
   });
 
   it('works without storage', () => {
     vi.stubGlobal('localStorage', undefined);
-    expect(loadSecondOpinionShown()).toBeNull();
-    expect(() => saveSecondOpinionShown(true)).not.toThrow();
+    expect(loadSecondOpinionShown('user-1')).toBeNull();
+    expect(() => saveSecondOpinionShown('user-1', true)).not.toThrow();
   });
 });
 

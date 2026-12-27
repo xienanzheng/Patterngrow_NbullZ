@@ -14,13 +14,25 @@ function countText({ graded, right }) {
 export function recordText({ graded, right, withdrawn, secondOpinion, alwaysUp }) {
   return {
     mine: countText({ graded, right }),
-    timesfm: countText(secondOpinion),
+    timesfm: graded && !secondOpinion.graded ? 'It had no view on these calls.' : countText(secondOpinion),
     alwaysUp: countText(alwaysUp),
     note: [
       graded > 0 && graded < FEW ? 'Fewer than ten marked calls are too few to judge by.' : null,
+      graded >= FEW && secondOpinion.graded > 0 && secondOpinion.graded < FEW
+        ? 'TimesFM had a view on fewer than ten of them, too few to judge by.' : null,
       withdrawn ? `${withdrawn} ${withdrawn === 1 ? 'call was withdrawn and is' : 'calls were withdrawn and are'} not counted.` : null,
     ].filter(Boolean).join(' '),
   };
+}
+
+/** The calls with `row` as it is now: in its own place, or first when it is new. */
+export function withRow(rows, row) {
+  return rows.some(({ id }) => id === row.id) ? rows.map((old) => (old.id === row.id ? row : old)) : [row, ...rows];
+}
+
+/** What the list leaves out. The server sends the newest 200 calls and counts all of them. */
+export function olderText(older) {
+  return `${older} older ${older === 1 ? 'call is' : 'calls are'} counted in the record and not listed here.`;
 }
 
 /** What was called. The row has no currency of its own, so it gets one as `currency` where that is known. */
@@ -36,15 +48,19 @@ const RESULTS = {
   waiting: () => 'It is due, but the price for its result could not be loaded yet. The next visit tries again.',
 };
 
-/** How a call turned out, or how an open one stands. `stock` is `{ status, price, currency }`, undefined while it loads. */
+/**
+ * How a call turned out, or how an open one stands. `stock` is `{ status, price, currency, splits }`, undefined while it
+ * loads. It has no `splits` where they are not known.
+ */
 export function standingText(row, stock) {
   if (row.status !== 'open') return RESULTS[row.status](row);
   if (!stock) return 'Loading the last price…';
   if (stock.status === 'not_found') return 'This ticker has no prices any more.';
   if (stock.status !== 'ok') return 'The last price could not be loaded.';
   const last = `Last price ${formatPrice(stock.price, stock.currency)}`;
-  // The start price is in the shares of its day, and splits since then are not known here.
-  return fitsPrices({ lastClose: row.startPrice }, { lastClose: stock.price })
-    ? `${last}, ${formatChange((stock.price / row.startPrice - 1) * 100)} since the call.`
+  // The start price is in the shares of its day, the last price in those of today.
+  const start = (stock.splits ?? []).filter(({ date }) => date > row.priceDate).reduce((price, { ratio }) => price / ratio, row.startPrice);
+  return stock.splits || fitsPrices({ lastClose: start }, { lastClose: stock.price })
+    ? `${last}, ${formatChange((stock.price / start - 1) * 100)} since the call.`
     : `${last}. It does not fit the start price, as after a stock split, so no change is shown. The result counts splits.`;
 }

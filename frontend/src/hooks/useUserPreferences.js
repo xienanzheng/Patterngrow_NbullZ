@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getPreferences, updatePreferences } from '../services/api';
-import { preferencesToSave, stillPending } from '../utils/dashboardState';
+import { accountKeeps, NOT_KEPT, preferencesToSave, stillPending } from '../utils/dashboardState';
 
 const SAVE_DELAY_MS = 1500;
 // The dashboard waits for this answer before its first request, so it must not hang.
@@ -8,15 +8,15 @@ const LOAD_TIMEOUT_MS = 8000;
 
 const NOT_LOADED = 'Your saved preferences could not be loaded, so changes are not saved to your account. Reload the page to try again.';
 const NOT_SAVED = 'Your preferences could not be saved to your account. The next change tries again.';
-const NOT_KEPT = 'This site cannot keep these preferences in your account yet. The strategy and the second opinion stay in this browser, and the rest lasts until you reload the page.';
 
 // `loaded` is true only after the server answered. "Loaded and empty" is a new
 // user whose settings may be saved; "failed to load" is not.
-// `problem` says why the account does not keep what is chosen here, or is null.
+// `problem` says why the account does not keep what is chosen here, or is null. `kept` is true once it is known to.
 export function useUserPreferences(accessToken) {
   const [state, setState] = useState({ preferences: null, loading: true, loaded: false });
-  const [problem, setProblem] = useState(null);
-  const timerRef = useRef(null);
+  const [failure, setFailure] = useState(null);
+  const [kept, setKept] = useState(null); // see accountKeeps
+  const waitingRef = useRef(null); // the delayed save as { prefs, timer }, or null
   const savedRef = useRef(null); // the settings of the last request, so the same ones are not sent again
   const pendingRef = useRef({}); // see preferencesToSave
   const tokenRef = useRef(accessToken);
@@ -37,13 +37,15 @@ export function useUserPreferences(accessToken) {
     let cancelled = false;
     getPreferences(tokenRef.current, { signal: controller.signal })
       .then((data) => {
-        if (!cancelled) setState({ preferences: data?.preferences ?? null, loading: false, loaded: true });
+        if (cancelled) return;
+        setState({ preferences: data?.preferences ?? null, loading: false, loaded: true });
+        setKept(accountKeeps(data?.preferences));
       })
       .catch(() => {
         // The page runs on defaults and, because nothing was loaded, saves nothing.
         if (cancelled) return;
         setState({ preferences: null, loading: false, loaded: false });
-        setProblem(NOT_LOADED);
+        setFailure(NOT_LOADED);
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -58,25 +60,38 @@ export function useUserPreferences(accessToken) {
     pendingRef.current = { ...pendingRef.current, ...settings };
   }, []);
 
-  const save = useCallback((prefs) => {
-    clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      const body = preferencesToSave({ prefs, pending: pendingRef.current, last: savedRef.current });
-      if (!tokenRef.current || !body) return;
-      savedRef.current = prefs;
-      updatePreferences(body, tokenRef.current)
-        .then(({ preferences }) => {
-          // Before backend/sql/my_page.sql has been run, the answer lacks the newer settings: they were not saved.
-          const kept = 'horizon_days' in preferences;
-          if (kept) pendingRef.current = stillPending(pendingRef.current, body);
-          setProblem(kept ? null : NOT_KEPT);
-        })
-        .catch(() => {
-          savedRef.current = null;
-          setProblem(NOT_SAVED);
-        });
-    }, SAVE_DELAY_MS);
+  const send = useCallback(() => {
+    if (!waitingRef.current) return;
+    const { prefs, timer } = waitingRef.current;
+    clearTimeout(timer);
+    waitingRef.current = null;
+    const body = preferencesToSave({ prefs, pending: pendingRef.current, last: savedRef.current });
+    if (!tokenRef.current || !body) return;
+    savedRef.current = prefs;
+    updatePreferences(body, tokenRef.current)
+      .then(({ preferences }) => {
+        const keeps = accountKeeps(preferences);
+        if (keeps) pendingRef.current = stillPending(pendingRef.current, body);
+        setKept(keeps);
+        setFailure(null);
+      })
+      .catch(() => {
+        savedRef.current = null;
+        setFailure(NOT_SAVED);
+      });
   }, []);
 
-  return { ...state, problem, save, giveAccount };
+  const save = useCallback((prefs) => {
+    clearTimeout(waitingRef.current?.timer);
+    waitingRef.current = { prefs, timer: setTimeout(send, SAVE_DELAY_MS) };
+  }, [send]);
+
+  // A hidden page may be about to close, and a phone can stop it without another event.
+  useEffect(() => {
+    const sendWhenHidden = () => { if (document.visibilityState === 'hidden') send(); };
+    document.addEventListener('visibilitychange', sendWhenHidden);
+    return () => document.removeEventListener('visibilitychange', sendWhenHidden);
+  }, [send]);
+
+  return { ...state, problem: failure ?? (kept === false ? NOT_KEPT : null), kept, save, giveAccount };
 }

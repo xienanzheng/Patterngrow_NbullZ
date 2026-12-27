@@ -28,7 +28,7 @@ async function parseBody(response) {
   }
 }
 
-async function request(path, { method = 'GET', body, token, headers, signal } = {}) {
+async function request(path, { method = 'GET', body, token, headers, signal, keepalive } = {}) {
   const response = await fetch(buildUrl(path), {
     method,
     body: body ? JSON.stringify(body) : undefined,
@@ -38,6 +38,7 @@ async function request(path, { method = 'GET', body, token, headers, signal } = 
       ...headers,
     },
     signal,
+    keepalive,
     credentials: 'include',
   });
 
@@ -260,6 +261,7 @@ export function updatePreferences(prefs, token) {
     method: 'PUT',
     body: prefs,
     token,
+    keepalive: true, // a save still arrives when the page is closed while it runs
   });
 }
 

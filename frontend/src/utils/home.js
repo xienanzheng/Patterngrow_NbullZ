@@ -28,8 +28,9 @@ function hasMoved({ changePercent, usualMovePercent, asOf }, today) {
   return Math.abs(changePercent) >= Math.max(BIG_MOVE, USUAL_DAYS * usualMovePercent);
 }
 
+// `asOf` is in UTC, where the next day begins on an evening in the US. Coins trade then.
 const moveText = ({ changePercent, usualMovePercent, asOf }, today) => `Moved ${formatChange(changePercent)} ${
-  asOf.slice(0, 10) === today ? 'today' : 'on its last trading day'}. A usual day is about ${formatNumber(usualMovePercent, 2, { fixed: true })}%.`;
+  asOf.slice(0, 10) >= today ? 'today' : 'on its last trading day'}. A usual day is about ${formatNumber(usualMovePercent, 2, { fixed: true })}%.`;
 
 /**
  * The stocks to look at first: one line each, five at most. `today` is the reader's date. The words of an alert are
@@ -78,8 +79,44 @@ export function myStockRows({ stocks, saved, horizonDays }) {
   });
 }
 
-/** Whether nothing is saved yet. The three are the answers of the page's requests, null until they arrive. */
-export function isNewAccount({ home, stocks, predictions }) {
-  if (!home || !stocks || !predictions || home.missing.includes('alerts')) return false;
-  return !stocks.rows.length && !predictions.rows.length && !home.alerts.length;
+// The three requests of the page, as `{ data, error }`: `data` is null until it arrives, and stays when a later one fails.
+const hasAlerts = ({ data }) => Boolean(data) && !data.missing.includes('alerts');
+
+/**
+ * Whether the reader has a stock, a call or an alert. An account counts as in use when that could not be read, and not
+ * yet while it is loading.
+ */
+export function isInUse({ home, stocks, predictions }) {
+  if (home.error || stocks.error || predictions.error || home.data?.missing.includes('alerts')) return true;
+  // `saved` names the stocks long before their prices are there.
+  return [home.data?.alerts, Object.keys(home.data?.saved ?? {}), stocks.data?.rows, predictions.data?.rows].some((list) => list?.length);
+}
+
+/** Says that a load failed. With figures on the page from before, it is only the refresh that did. */
+export const failedText = (what, hasFigures) => `${what} could not be ${hasFigures ? 'refreshed, so what you see is from before' : 'loaded'}.`;
+
+/** What attentionList did not have, so that an empty list is not taken for good news. Empty when it had everything. */
+export function uncheckedText({ home, predictions, stocks }) {
+  const failed = [
+    { name: 'alerts', failed: home.error || (home.data && !hasAlerts(home)), old: hasAlerts(home) },
+    { name: 'your calls', failed: predictions.error, old: predictions.data },
+    { name: 'prices', failed: stocks.error, old: stocks.data },
+    { name: 'some prices', failed: !stocks.error && stocks.data?.rows.some(({ status }) => status === 'unavailable') },
+  ].filter((part) => part.failed);
+  const names = (parts) => parts.map(({ name }) => name).join(', ');
+  const [old, lost] = [failed.filter((part) => part.old), failed.filter((part) => !part.old)];
+  return [
+    lost.length ? `Could not be checked: ${names(lost)}.` : null,
+    old.length ? `Could not be refreshed, so what you see is from before: ${names(old)}.` : null,
+  ].filter(Boolean).join(' ');
+}
+
+/** The same for what /api/home has saved for the stocks: the second opinion where it is shown, and the news. */
+export function savedProblem({ data, error }, showSecondOpinion) {
+  if (!data && !error) return '';
+  const parts = [...(showSecondOpinion ? [['secondOpinion', 'TimesFM']] : []), ['news', 'News']];
+  const hasPart = ([part]) => Boolean(data) && !data.missing.some((name) => name === part || name === 'watchlist');
+  const names = (list) => list.map(([, name]) => name).join(' and ');
+  const [old, lost] = [parts.filter(hasPart), parts.filter((part) => !hasPart(part))];
+  return [lost.length ? failedText(names(lost), false) : null, error && old.length ? failedText(names(old), true) : null].filter(Boolean).join(' ');
 }

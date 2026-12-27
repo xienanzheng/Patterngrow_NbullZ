@@ -6,8 +6,9 @@ import { DEFAULT_SORT, mergeWatchlist, nextSort, sortWatchlist } from '../utils/
 /**
  * The reader's watchlist, shared by the dashboard and the Watchlist tab, so both show the same prices,
  * scores and order. `rows` is null until the list has arrived; `error` says why it could not be loaded.
+ * The prices are only asked for while `pricesShown`.
  */
-export function useWatchlist(accessToken) {
+export function useWatchlist(accessToken, pricesShown) {
   const signedIn = Boolean(accessToken);
   // The token is renewed about once an hour. That must not reload the list.
   const tokenRef = useRef(accessToken);
@@ -17,10 +18,13 @@ export function useWatchlist(accessToken) {
 
   const [saved, setSaved] = useState(null);
   const [error, setError] = useState(null);
-  const [quotes, setQuotes] = useState(null);
+  const [round, setRound] = useState(1); // goes up when the prices have to be asked for again
+  const [priced, setPriced] = useState({ round: 0, quotes: null }); // the last answer and its round
+  const { quotes } = priced;
+  const pricing = priced.round !== round;
+  const refreshing = pricing && quotes != null;
   const [scan, setScan] = useState(null);
   const [sort, setSort] = useState(DEFAULT_SORT);
-  const [refreshing, setRefreshing] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [message, setMessage] = useState('');
   const [finding, setFinding] = useState(null); // the row whose ticker does not exist and is being looked up
@@ -30,16 +34,10 @@ export function useWatchlist(accessToken) {
     lastLoad.current += 1;
     const thisLoad = lastLoad.current;
     const isCurrent = () => thisLoad === lastLoad.current;
-    await Promise.all([
-      getWatchlist(tokenRef.current).then(
-        (answer) => { if (isCurrent()) { setSaved(answer?.rows ?? []); setError(null); } },
-        (err) => { if (isCurrent()) setError(err.message); },
-      ),
-      getWatchlistQuotes(tokenRef.current).then(
-        (answer) => { if (isCurrent()) setQuotes(answer); },
-        () => { if (isCurrent()) setQuotes({ failed: true }); },
-      ),
-    ]);
+    await getWatchlist(tokenRef.current).then(
+      (answer) => { if (isCurrent()) { setSaved(answer?.rows ?? []); setError(null); } },
+      (err) => { if (isCurrent()) setError(err.message); },
+    );
   }, []);
 
   useEffect(() => {
@@ -47,14 +45,23 @@ export function useWatchlist(accessToken) {
     return () => { lastLoad.current += 1; };
   }, [signedIn, load]);
 
-  const refresh = async () => {
+  useEffect(() => {
+    if (!signedIn || !pricesShown || !pricing) return undefined;
+    let cancelled = false;
+    getWatchlistQuotes(tokenRef.current)
+      .then((answer) => answer, () => ({ failed: true }))
+      .then((answer) => { if (!cancelled) setPriced({ round, quotes: answer }); });
+    return () => { cancelled = true; };
+  }, [signedIn, pricesShown, pricing, round]);
+
+  const refresh = () => {
     if (refreshing) return;
-    setRefreshing(true);
-    await load();
-    setRefreshing(false);
+    setRound((count) => count + 1);
+    load();
   };
 
   // Runs one change and says how it went. The list is read again even after a failure, because half of it may be done.
+  // Nothing waits for the prices.
   const change = async (work, done) => {
     setMessage('');
     let result = done;
@@ -63,6 +70,7 @@ export function useWatchlist(accessToken) {
     } catch (err) {
       result = err.message;
     }
+    setRound((count) => count + 1);
     await load();
     setMessage(result);
   };
@@ -101,8 +109,8 @@ export function useWatchlist(accessToken) {
   };
 
   const rows = useMemo(
-    () => (saved ? sortWatchlist(mergeWatchlist({ saved, quotes, scan }), sort) : null),
-    [saved, quotes, scan, sort],
+    () => (saved ? sortWatchlist(mergeWatchlist({ saved, quotes, pricing, scan }), sort) : null),
+    [saved, quotes, pricing, scan, sort],
   );
 
   return {

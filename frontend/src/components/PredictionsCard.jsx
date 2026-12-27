@@ -1,20 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card, RetryButton } from './Card';
 import PredictionForm from './PredictionForm';
 import RemoveButton from './RemoveButton';
 import { getQuote } from '../services/api';
-import { callName } from '../utils/home';
-import { predictionText, recordText, standingText } from '../utils/predictions';
-import { FOCUS } from '../utils/ui';
+import { callName, failedText } from '../utils/home';
+import { olderText, predictionText, recordText, standingText } from '../utils/predictions';
+import { BUTTON, FOCUS } from '../utils/ui';
 
 const NONE = [];
+const NEWEST = 10; // finished calls that are listed at first
 const HEADING = 'mt-4 border-t border-zinc-800 pt-3 text-sm font-medium text-zinc-200';
 
-/** The last prices of stocks that are not on the reader's list, by symbol. One request at a time spares the provider. */
-function useOtherPrices(symbols) {
+/**
+ * The last prices of stocks that are not on the reader's list, by symbol, asked for each time the page is `shown`. One
+ * request at a time spares the provider.
+ */
+function useOtherPrices(symbols, shown) {
   const [prices, setPrices] = useState({});
   const wanted = symbols.join(' ');
   useEffect(() => {
+    if (!shown) return undefined;
     let cancelled = false;
     const load = async () => {
       for (const symbol of wanted.split(' ').filter(Boolean)) {
@@ -28,7 +33,7 @@ function useOtherPrices(symbols) {
     };
     load();
     return () => { cancelled = true; };
-  }, [wanted]);
+  }, [wanted, shown]);
   return prices;
 }
 
@@ -49,14 +54,22 @@ function Record({ summary }) {
   );
 }
 
-function Calls({ title, rows, stockOf, onSelect, onWithdraw }) {
+/** `most` is how many are listed before the reader asks for all. `withdrawing` has the IDs of those on their way out. */
+function Calls({ title, rows, most = Infinity, stockOf, onSelect, onWithdraw, withdrawing }) {
+  const [all, setAll] = useState(false);
+  const listRef = useRef(null);
+  // The button goes away when it is pressed, and the focus with it: it goes on to the first call that was not listed.
+  useEffect(() => {
+    if (all) listRef.current.children[most].querySelector('button').focus();
+  }, [all, most]);
   if (!rows.length) return null;
   return (
     <>
       <h3 className={HEADING}>{title}</h3>
-      <ul className="divide-y divide-zinc-800 text-sm">
-        {rows.map((row) => {
+      <ul ref={listRef} className="divide-y divide-zinc-800 text-sm">
+        {(all ? rows : rows.slice(0, most)).map((row) => {
           const stock = stockOf(row.symbol);
+          const busy = withdrawing?.includes(row.id);
           return (
             <li key={row.id} className="flex items-start justify-between gap-3 py-1">
               <div className="min-w-0 pb-1">
@@ -69,26 +82,35 @@ function Calls({ title, rows, stockOf, onSelect, onWithdraw }) {
               </div>
               {onWithdraw ? (
                 <span className="shrink-0">
-                  <RemoveButton name={`your ${callName(row.horizonDays)} on ${row.symbol}`} action="Withdraw" onRemove={() => onWithdraw(row.id)} />
+                  <RemoveButton
+                    name={`your ${callName(row.horizonDays)} on ${row.symbol}`}
+                    action={busy ? 'Withdrawing…' : 'Withdraw'}
+                    busy={busy}
+                    onRemove={() => onWithdraw(row.id)}
+                  />
                 </span>
               ) : null}
             </li>
           );
         })}
       </ul>
+      {!all && rows.length > most ? <button type="button" onClick={() => setAll(true)} className={`mt-2 ${BUTTON}`}>Show all</button> : null}
     </>
   );
 }
 
-/** The reader's own calls. `predictions` is what usePredictions gives, and `stocks` what useAccountData gives for /api/home/stocks. */
-export default function PredictionsCard({ predictions, stocks, horizonDays, onSelect }) {
-  const { rows, summary, notSetUp, error, reload, withdraw } = predictions;
+/**
+ * The reader's own calls. `predictions` is what usePredictions gives, `stocks` what useAccountData gives for
+ * /api/home/stocks, and `shown` whether the page is open now.
+ */
+export default function PredictionsCard({ shown, predictions, stocks, horizonDays, onSelect }) {
+  const { rows, summary, older, notSetUp, error, reload, withdraw, withdrawing } = predictions;
   const isOpen = ({ status }) => ['open', 'waiting'].includes(status);
   const open = rows?.filter(isOpen) ?? NONE;
 
   const listed = stocks.data?.rows;
   const others = listed ? open.map(({ symbol }) => symbol).filter((symbol) => !listed.some((stock) => stock.symbol === symbol)) : NONE;
-  const otherPrices = useOtherPrices([...new Set(others)]);
+  const otherPrices = useOtherPrices([...new Set(others)], shown);
   const stockOf = (symbol) => listed?.find((stock) => stock.symbol === symbol) ?? otherPrices[symbol]
     ?? (!listed && stocks.error ? { status: 'unavailable' } : undefined);
 
@@ -96,9 +118,7 @@ export default function PredictionsCard({ predictions, stocks, horizonDays, onSe
     <Card title="Your predictions">
       {error ? (
         <div className="mb-3">
-          <p role="alert" className="text-sm text-zinc-300">
-            {rows ? 'Your calls could not be refreshed, so this is how they were before.' : 'Your calls could not be loaded.'} {error}
-          </p>
+          <p role="alert" className="text-sm text-zinc-300">{failedText('Your calls', rows)} {error}</p>
           <RetryButton onRetry={reload} />
         </div>
       ) : null}
@@ -117,8 +137,9 @@ export default function PredictionsCard({ predictions, stocks, horizonDays, onSe
           </div>
         </div>
       )}
-      <Calls title="Open calls" rows={open} stockOf={stockOf} onSelect={onSelect} onWithdraw={withdraw} />
-      <Calls title="Marked and withdrawn" rows={rows?.filter((row) => !isOpen(row)) ?? NONE} stockOf={stockOf} onSelect={onSelect} />
+      <Calls title="Open calls" rows={open} stockOf={stockOf} onSelect={onSelect} onWithdraw={withdraw} withdrawing={withdrawing} />
+      <Calls title="Marked and withdrawn" rows={rows?.filter((row) => !isOpen(row)) ?? NONE} most={NEWEST} stockOf={stockOf} onSelect={onSelect} />
+      {older > 0 ? <p className="mt-3 text-xs leading-relaxed text-zinc-400">{olderText(older)}</p> : null}
     </Card>
   );
 }

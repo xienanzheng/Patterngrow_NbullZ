@@ -1,7 +1,7 @@
 import { Card, RetryButton } from './Card';
 import SymbolSearch from './SymbolSearch';
 import { formatChange, formatPrice, formatSigned, NO_VALUE } from '../utils/format';
-import { HORIZON_WORDS, myStockRows } from '../utils/home';
+import { failedText, HORIZON_WORDS, myStockRows, savedProblem } from '../utils/home';
 import { BUTTON, directionColor, FOCUS, WIDE } from '../utils/ui';
 import { quotesNote, rangeInPercent } from '../utils/watchlist';
 
@@ -52,8 +52,7 @@ function Row({ row, showSecondOpinion, onSelect }) {
 export default function MyStocks({ stocks, home, horizonDays, showSecondOpinion, message, onAdd, onSelect, onOpenTab }) {
   const { data, error, reload } = stocks;
   const horizon = HORIZON_WORDS[horizonDays];
-  const lost = (part) => home.error || home.data?.missing.some((name) => name === part || name === 'watchlist');
-  const lostParts = [showSecondOpinion && lost('secondOpinion') && 'TimesFM', lost('news') && 'News'].filter(Boolean).join(' and ');
+  const savedFailed = savedProblem(home, showSecondOpinion);
   return (
     <Card title="Your stocks" aside={data?.rows.length ? <button type="button" onClick={() => onOpenTab('watchlist')} className={BUTTON}>Open list</button> : null}>
       {data && !data.rows.length ? <p className="mb-3 text-sm text-zinc-300">Add a stock you follow to see its price, its range and its news here.</p> : null}
@@ -64,9 +63,7 @@ export default function MyStocks({ stocks, home, horizonDays, showSecondOpinion,
       {!data && !error ? <p className="min-h-20 text-sm text-zinc-400">Loading…</p> : null}
       {error ? (
         <div className="mb-3">
-          <p role="alert" className="text-sm text-zinc-300">
-            {data ? 'Your stocks could not be refreshed, so these are the figures from before.' : 'Your stocks could not be loaded.'} {error}
-          </p>
+          <p role="alert" className="text-sm text-zinc-300">{failedText('Your stocks', data)} {error}</p>
           <RetryButton onRetry={reload} />
         </div>
       ) : null}
@@ -94,9 +91,9 @@ export default function MyStocks({ stocks, home, horizonDays, showSecondOpinion,
               </tbody>
             </table>
           </div>
-          {lostParts ? (
+          {savedFailed ? (
             <div className="mt-3">
-              <p role="alert" className="text-sm text-zinc-300">{lostParts} could not be loaded.</p>
+              <p role="alert" className="text-sm text-zinc-300">{savedFailed}</p>
               <RetryButton onRetry={home.reload} />
             </div>
           ) : null}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card, RetryButton } from './Card';
 import MarketOverviewPanel from './MarketOverviewPanel';
 import MyStocks from './MyStocks';
@@ -8,7 +8,7 @@ import { useAccountData } from '../hooks/useAccountData';
 import { getHome, getHomeStocks, markHomeSeen } from '../services/api';
 import { eventText } from '../utils/alerts';
 import { formatMoment } from '../utils/format';
-import { attentionList, isNewAccount } from '../utils/home';
+import { attentionList, failedText, isInUse, uncheckedText } from '../utils/home';
 import { BUTTON, FOCUS } from '../utils/ui';
 
 const NONE = [];
@@ -26,7 +26,7 @@ function SinceLastVisit({ home, onOpenTab }) {
       {!data && !error ? <p className="text-sm text-zinc-400">Loading…</p> : null}
       {error || lost ? (
         <div className="mb-3">
-          <p role="alert" className="text-sm text-zinc-300">Your alerts could not be {data && !lost ? 'refreshed' : 'loaded'}. {error}</p>
+          <p role="alert" className="text-sm text-zinc-300">{failedText('Your alerts', data && !lost)} {error}</p>
           <RetryButton onRetry={reload} />
         </div>
       ) : null}
@@ -49,8 +49,8 @@ function SinceLastVisit({ home, onOpenTab }) {
   );
 }
 
-/** `lost` names what could not be loaded, so that an empty list is not taken for good news. */
-function LookFirst({ lines, loading, lost, onRetry, onSelect }) {
+/** `problem` is what uncheckedText gives. */
+function LookFirst({ lines, loading, problem, onRetry, onSelect }) {
   return (
     <Card title="Look at these first">
       {lines.length ? (
@@ -66,13 +66,13 @@ function LookFirst({ lines, loading, lost, onRetry, onSelect }) {
         </ul>
       ) : null}
       {loading ? <p className="text-sm text-zinc-400">Loading…</p> : null}
-      {lost ? (
+      {problem ? (
         <div className={lines.length ? 'mt-3' : ''}>
-          <p role="alert" className="text-sm text-zinc-300">Could not be checked: {lost}.</p>
+          <p role="alert" className="text-sm text-zinc-300">{problem}</p>
           <RetryButton onRetry={onRetry} />
         </div>
       ) : null}
-      {!lines.length && !loading && !lost ? (
+      {!lines.length && !loading && !problem ? (
         <p className="text-sm text-zinc-300">Nothing right now. Alerts that went off, calls that end within three trading days and unusually large moves show up here.</p>
       ) : null}
     </Card>
@@ -81,21 +81,37 @@ function LookFirst({ lines, loading, lost, onRetry, onSelect }) {
 
 /**
  * The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others.
- * `predictions` is what usePredictions gives, and `preferencesProblem` why the account does not keep the preferences.
+ * It stays in place behind another section: `shown` is whether it is open now, and each opening loads it again.
+ * `predictions` is what usePredictions gives. `preferencesProblem` says why the account does not keep the preferences,
+ * and `preferencesKept` is true once it is known to.
  */
 export default function MyPage({
-  accessToken, watchlist, predictions, preferences, preferencesProblem, onPreferences, onOpenSettings, onSelect, onOpenTab,
+  shown, accessToken, watchlist, predictions, preferences, preferencesProblem, preferencesKept, onPreferences, onOpenSettings, onSelect, onOpenTab,
 }) {
-  const home = useAccountData(getHome, accessToken);
-  const stocks = useAccountData(getHomeStocks, accessToken);
+  const home = useAccountData(getHome, accessToken, shown);
+  const stocks = useAccountData(getHomeStocks, accessToken, shown);
+  const { reload: reloadCalls } = predictions;
 
-  // Once for each time the page is opened. Loading again with a renewed token, about once an hour, is no new visit.
-  const markedSeen = useRef(false);
+  // One visit for each opening, when /api/home has answered for it. Loading again with a renewed token, about once an
+  // hour, is no new visit.
+  const opening = useRef({ before: null, marked: false }); // `before` is the answer that was there already
   useEffect(() => {
-    if (!home.data || markedSeen.current) return;
-    markedSeen.current = true;
+    if (!shown) {
+      opening.current = { before: home.data, marked: false };
+      return;
+    }
+    const { before, marked } = opening.current;
+    if (marked || home.data === before || home.data.missing.includes('alerts')) return;
+    opening.current.marked = true;
     markHomeSeen(accessToken).catch(() => {}); // the next visit then starts from an older one, which hides nothing
-  }, [home.data, accessToken]);
+  }, [shown, home.data, accessToken]);
+
+  // The dashboard has loaded the calls already. Coming back reads them again.
+  const wasHidden = useRef(false);
+  useEffect(() => {
+    if (shown && wasHidden.current) reloadCalls();
+    wasHidden.current = !shown;
+  }, [shown, reloadCalls]);
 
   const add = async (symbol) => {
     await watchlist.add(symbol);
@@ -103,36 +119,33 @@ export default function MyPage({
     home.reload();
   };
 
-  const rows = stocks.data?.rows ?? NONE;
   const lines = attentionList({
-    stocks: rows,
+    stocks: stocks.data?.rows ?? NONE,
     alerts: home.data?.alerts ?? NONE,
     predictions: predictions.rows ?? NONE,
     today: new Date().toLocaleDateString('sv-SE'), // the reader's own day, written YYYY-MM-DD
   });
-  const lost = [
-    home.error || home.data?.missing.includes('alerts') ? 'alerts' : null,
-    predictions.error ? 'your calls' : null,
-    stocks.error ? 'prices' : rows.some((row) => row.status === 'unavailable') ? 'some prices' : null,
-  ].filter(Boolean).join(', ');
-  const calls = { data: predictions.rows && predictions, error: predictions.error, reload: predictions.reload };
+  const calls = { data: predictions.rows && predictions, error: predictions.error, reload: reloadCalls };
   const parts = [home, calls, stocks];
-  const isNew = isNewAccount({ home: home.data, stocks: stocks.data, predictions: calls.data });
+
+  // A new account sees one sentence and the search field instead of empty cards. Once the cards are there they stay.
+  const [inUse, setInUse] = useState(false);
+  if (!inUse && isInUse({ home, stocks, predictions: calls })) setInUse(true);
 
   return (
     <div className="space-y-4">
-      {isNew ? null : (
+      {inUse ? (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2 lg:items-start">
           <SinceLastVisit home={home} onOpenTab={onOpenTab} />
           <LookFirst
             lines={lines}
             loading={parts.some(({ data, error }) => !data && !error)}
-            lost={lost}
+            problem={uncheckedText({ home, stocks, predictions: calls })}
             onRetry={() => parts.forEach((part) => part.reload())}
             onSelect={onSelect}
           />
         </div>
-      )}
+      ) : null}
       <MyStocks
         stocks={stocks}
         home={home}
@@ -144,13 +157,13 @@ export default function MyPage({
         onOpenTab={onOpenTab}
       />
       {/* The card for holdings goes here. */}
-      {isNew ? null : (
+      {inUse ? (
         <>
-          <PredictionsCard predictions={predictions} stocks={stocks} horizonDays={preferences.horizonDays} onSelect={onSelect} />
-          <PreferencesCard preferences={preferences} problem={preferencesProblem} onChange={onPreferences} onOpenSettings={onOpenSettings} />
+          <PredictionsCard shown={shown} predictions={predictions} stocks={stocks} horizonDays={preferences.horizonDays} onSelect={onSelect} />
+          <PreferencesCard preferences={preferences} problem={preferencesProblem} kept={preferencesKept} onChange={onPreferences} onOpenSettings={onOpenSettings} />
         </>
-      )}
-      <MarketOverviewPanel onSelectSymbol={onSelect} />
+      ) : null}
+      <MarketOverviewPanel shown={shown} onSelectSymbol={onSelect} />
     </div>
   );
 }

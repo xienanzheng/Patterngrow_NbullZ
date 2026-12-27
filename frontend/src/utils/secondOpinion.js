@@ -1,5 +1,5 @@
 // The forecast the daily job makes with TimesFM. It is shown beside the main forecast and used nowhere else.
-import { forecastForInterval } from './dashboardState.js';
+import { forecastForInterval, loadChoice, saveChoice } from './dashboardState.js';
 import { formatDay, formatPrice } from './format.js';
 
 export const SECOND_OPINION_MODEL = 'timesfm-2.5'; // its name in the forecast record
@@ -9,23 +9,13 @@ export const SECOND_OPINION_TEST = 'TimesFM, an AI model from Google. In testing
 // Also kept in this browser, for when the account cannot be read or cannot hold it yet.
 const SHOWN_KEY = 'pg:second-opinion:v1';
 
-/** Null when nothing was chosen in this browser. */
-export function loadSecondOpinionShown() {
-  try {
-    const saved = localStorage.getItem(SHOWN_KEY);
-    return ['on', 'off'].includes(saved) ? saved === 'on' : null;
-  } catch {
-    return null;
-  }
+/** Null when this account chose nothing in this browser. */
+export function loadSecondOpinionShown(userId) {
+  const saved = loadChoice(SHOWN_KEY, userId);
+  return ['on', 'off'].includes(saved) ? saved === 'on' : null;
 }
 
-export function saveSecondOpinionShown(shown) {
-  try {
-    localStorage.setItem(SHOWN_KEY, shown ? 'on' : 'off');
-  } catch {
-    // Storage is full or blocked: the choice still holds until the page is closed.
-  }
-}
+export const saveSecondOpinionShown = (userId, shown) => saveChoice(SHOWN_KEY, userId, shown ? 'on' : 'off');
 
 // Yahoo restates earlier prices when a stock splits; a saved forecast stays in the old shares. So the close of
 // the forecast's own day tells: it is the same price, a few cents of correction aside, unless the stock has split.

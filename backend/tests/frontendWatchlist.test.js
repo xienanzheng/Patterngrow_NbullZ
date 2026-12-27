@@ -42,6 +42,13 @@ describe('watchlist rows', () => {
     expect(mergeWatchlist({ saved: [{ id: 9, symbol: 'MSFT' }], quotes })[0].status).toBe('unavailable');
   });
 
+  it('are loading for a ticker added since the last prices, while they are asked for again', () => {
+    const rows = mergeWatchlist({ saved: [...saved, { id: 9, symbol: 'MSFT' }], quotes, pricing: true });
+    expect(rows.map(({ symbol, status }) => [symbol, status])).toEqual([
+      ['AAPL', 'ok'], ['FBOOK', 'not_found'], ['NEWCO', 'ok'], ['RY.TO', 'unavailable'], ['MSFT', 'loading'],
+    ]);
+  });
+
   it('show a withheld score as missing history, never as 0 or Neutral', () => {
     const rows = byName(mergeWatchlist({ saved, quotes, scan }));
     expect(rows.AAPL).toMatchObject({ score: 0.4, scoreText: 'Medium Buy' });

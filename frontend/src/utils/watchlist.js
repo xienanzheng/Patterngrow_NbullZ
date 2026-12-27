@@ -10,10 +10,11 @@ export function rangeInPercent({ forecastRange: range }) {
 
 /**
  * One row for each saved ticker. `quotes` is the answer of /watchlist/quotes, null until it arrives and
- * `{ failed: true }` when it did not; `scan` is the answer of /watchlist/scan, or null before the first one.
+ * `{ failed: true }` when it did not; `pricing` is whether it is asked for again. `scan` is the answer of /watchlist/scan,
+ * or null before the first one.
  * `status` is 'loading', 'ok', 'not_found' or 'unavailable'.
  */
-export function mergeWatchlist({ saved, quotes = null, scan = null }) {
+export function mergeWatchlist({ saved, quotes = null, pricing = false, scan = null }) {
   const find = (rows, symbol) => rows?.find((row) => row.symbol === symbol);
   return saved.map(({ id, symbol }) => {
     const quote = find(quotes?.rows, symbol);
@@ -23,7 +24,7 @@ export function mergeWatchlist({ saved, quotes = null, scan = null }) {
     return {
       id,
       symbol,
-      status: notFound ? 'not_found' : quote?.status ?? (quotes ? 'unavailable' : 'loading'),
+      status: notFound ? 'not_found' : quote?.status ?? (quotes && !pricing ? 'unavailable' : 'loading'),
       price: quote?.price ?? null,
       changePercent: quote?.changePercent ?? null,
       currency: quote?.currency ?? null,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPrediction, withdrawPrediction } from '../../frontend/src/services/api.js';
-import { predictionText, recordText, standingText } from '../../frontend/src/utils/predictions.js';
+import { olderText, predictionText, recordText, standingText, withRow } from '../../frontend/src/utils/predictions.js';
 
 const call = (change = {}) => ({
   id: 'call-1', symbol: 'AAPL', direction: 'up', horizonDays: 20, priceDate: '2026-12-24', startPrice: 190.2, targetDate: '2027-01-27',
@@ -22,9 +22,22 @@ describe('the record', () => {
   it('has a percentage from ten marked calls on, and only counts below', () => {
     expect(recordText(summary(9, 6)).mine).toBe('6 of 9 right');
     expect(recordText(summary(10, 6)).mine).toBe('6 of 10 right (60%)');
-    // TimesFM had a view on nine of these twelve only.
-    expect(recordText(summary(12, 8, { secondOpinion: { graded: 9, right: 5 }, alwaysUp: { graded: 12, right: 7 } })))
-      .toEqual({ mine: '8 of 12 right (67%)', timesfm: '5 of 9 right', alwaysUp: '7 of 12 right (58%)', note: '' });
+    expect(recordText(summary(12, 8, { secondOpinion: { graded: 10, right: 5 }, alwaysUp: { graded: 12, right: 7 } })))
+      .toEqual({ mine: '8 of 12 right (67%)', timesfm: '5 of 10 right (50%)', alwaysUp: '7 of 12 right (58%)', note: '' });
+  });
+
+  it('says when TimesFM had no view on any of the marked calls', () => {
+    expect(recordText(summary(1, 1)).timesfm).toBe('It had no view on these calls.');
+    expect(recordText(summary(12, 8))).toMatchObject({ timesfm: 'It had no view on these calls.', note: '' });
+    expect(recordText(summary(0, 0)).timesfm).toBe('None marked yet.');
+  });
+
+  it('says when TimesFM has too few of them to judge by and the reader has enough', () => {
+    const note = (graded, timesfm, change) => recordText(summary(graded, 5, { secondOpinion: { graded: timesfm, right: 1 }, ...change })).note;
+    const few = 'TimesFM had a view on fewer than ten of them, too few to judge by.';
+    expect([1, 9, 10].map((timesfm) => note(12, timesfm))).toEqual([few, few, '']);
+    expect(note(10, 9, { withdrawn: 1 })).toBe(`${few} 1 call was withdrawn and is not counted.`);
+    expect(note(9, 3)).toBe('Fewer than ten marked calls are too few to judge by.'); // that covers both
   });
 
   it('says when nothing is marked yet, which is not the same as none right', () => {
@@ -38,6 +51,19 @@ describe('the record', () => {
     expect(recordText(summary(9, 6)).note).toBe('Fewer than ten marked calls are too few to judge by.');
     expect(recordText(summary(1, 1, { withdrawn: 2 })).note)
       .toBe('Fewer than ten marked calls are too few to judge by. 2 calls were withdrawn and are not counted.');
+  });
+});
+
+describe('the list', () => {
+  it('has a new call first, and a changed one in its own place', () => {
+    const rows = [call({ id: 'b' }), call({ id: 'a' })];
+    expect(withRow(rows, call({ id: 'c' })).map(({ id }) => id)).toEqual(['c', 'b', 'a']);
+    expect(withRow(rows, call({ id: 'a', status: 'withdrawn' })).map(({ id, status }) => [id, status])).toEqual([['b', 'open'], ['a', 'withdrawn']]);
+  });
+
+  it('says how many older calls it leaves out', () => {
+    expect(olderText(1)).toBe('1 older call is counted in the record and not listed here.');
+    expect(olderText(34)).toBe('34 older calls are counted in the record and not listed here.');
   });
 });
 
@@ -68,12 +94,25 @@ describe('how a call stands', () => {
   });
 
   // The start price stays in the shares of its day: 10 for 1 is not a fall of 90%.
-  it('gives no change when the stock seems to have split since the call', () => {
+  it('gives no change when the stock seems to have split since the call and its splits are not known', () => {
     for (const [startPrice, price] of [[1000, 101], [200, 99], [10, 101]]) {
       expect(standingText(call({ startPrice }), stock(price)))
         .toBe(`Last price $${price}.00. It does not fit the start price, as after a stock split, so no change is shown. The result counts splits.`);
     }
     expect(standingText(call({ startPrice: 100 }), stock(139))).toBe('Last price $139.00, +39.00% since the call.');
+    expect(standingText(call({ startPrice: 1000 }), stock(101, { splits: null }))).toContain('no change is shown');
+  });
+
+  it('counts the splits after the day of the call where they are known', () => {
+    const stands = (startPrice, price, splits) => standingText(call({ startPrice }), stock(price, { splits }));
+    expect(stands(100, 80, [{ date: '2026-12-28', ratio: 1.25 }])).toBe('Last price $80.00, 0.00% since the call.');
+    expect(stands(1000, 110, [{ date: '2026-12-28', ratio: 5 }, { date: '2026-12-30', ratio: 2 }])).toBe('Last price $110.00, +10.00% since the call.');
+    // On the day of the call or before it, the start price was in the new shares already.
+    expect(stands(100, 80, [{ date: '2026-12-24', ratio: 1.25 }, { date: '2026-03-02', ratio: 4 }])).toBe('Last price $80.00, −20.00% since the call.');
+  });
+
+  it('gives a change of any size where the splits are known', () => {
+    expect(standingText(call({ startPrice: 100 }), stock(30, { splits: [] }))).toBe('Last price $30.00, −70.00% since the call.');
   });
 
   it('is the result once the call is marked', () => {

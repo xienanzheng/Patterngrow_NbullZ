@@ -8,14 +8,15 @@ import { BUTTON, directionColor, FOCUS } from '../utils/ui';
 const HEAD = 'whitespace-nowrap py-2 pl-2 pr-0 text-right font-medium';
 const CHANGES = [['1 day', 'return1'], ['5 days', 'return5'], ['20 days', 'return20']];
 
-/** Six funds that stand in for the main markets. */
-export default function MarketOverviewPanel({ onSelectSymbol }) {
+/** Six funds that stand in for the main markets, loaded each time the panel is `shown`. */
+export default function MarketOverviewPanel({ shown = true, onSelectSymbol }) {
   const [overview, setOverview] = useState(null); // stays while it is loaded again
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tries, setTries] = useState(0);
 
   useEffect(() => {
+    if (!shown) return undefined;
     const controller = new AbortController();
     setLoading(true);
     getMarketOverview({ signal: controller.signal })
@@ -23,7 +24,7 @@ export default function MarketOverviewPanel({ onSelectSymbol }) {
       .catch((failure) => { if (!controller.signal.aborted) setError(failure.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [tries]);
+  }, [shown, tries]);
 
   const load = () => { if (!loading) setTries((count) => count + 1); };
   const available = overview && overview.status !== 'unavailable';

@@ -148,7 +148,7 @@ export function mergeInitialState({ url, preferences, defaults }) {
 }
 
 // While neither the account nor this browser has a choice.
-export const ACCOUNT_DEFAULTS = { horizonDays: 20, secondOpinion: false, strategy: STRATEGIES[0].value, scoreWeights: DEFAULT_WEIGHTS };
+export const ACCOUNT_DEFAULTS = { horizonDays: 20, secondOpinion: true, strategy: STRATEGIES[0].value, scoreWeights: DEFAULT_WEIGHTS };
 
 const isStrategy = (value) => STRATEGIES.some((strategy) => strategy.value === value);
 const known = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null));
@@ -176,9 +176,8 @@ export function mergeAccountSettings({ preferences, browser }) {
 // My page has a stock and a period in its address and shows neither, and Back can lead there from another stock.
 // So only what was last `opened` on another tab is loaded, and nothing before that (null).
 export function stockToLoad(opened, { tab, symbol, range }) {
-  const stock = `${symbol} ${range}`;
-  const next = tab === 'home' ? opened : stock;
-  return { opened: next, wanted: next === stock };
+  const same = opened?.symbol === symbol && opened.range === range;
+  return { opened: same || tab === 'home' ? opened : { symbol, range }, wanted: same || tab !== 'home' };
 }
 
 // Saving before the stored values are known would replace them with defaults.
@@ -201,31 +200,54 @@ export function stillPending(pending, sent) {
   return Object.fromEntries(Object.entries(pending).filter(([name, value]) => value !== sent[name]));
 }
 
+/**
+ * Whether the account can hold the settings that follow it, from the row of preferences the API returned. Before
+ * backend/sql/my_page.sql has been run the row lacks them. Without a row it is not known: null.
+ */
+export const accountKeeps = (preferences) => (preferences ? 'horizon_days' in preferences : null);
+
+export const NOT_KEPT = 'This site cannot keep all of these in your account yet. The strategy and the second opinion stay in this browser. How far to look ahead and the score weights last until you reload the page.';
+
 // A ticker that was not found must not become the one the page opens with.
 export function lastLoadedSymbol(result) {
   return normalizeTicker(result?.payload?.symbol) ?? undefined;
 }
 
-// Also kept in this browser, for when the account cannot be read or cannot hold it yet.
-const STRATEGY_KEY = 'pg:strategy:v1';
+// Two settings are also kept in this browser, for when the account cannot be read or cannot hold them yet. Several people
+// can sign in here, so each choice is stored under the ID of the account that made it.
+const choiceKey = (key, userId) => `${key}:${userId}`;
 
-/** Null when none was chosen in this browser. */
-export function loadStrategy() {
+export function loadChoice(key, userId) {
   try {
-    const saved = localStorage.getItem(STRATEGY_KEY);
-    return isStrategy(saved) ? saved : null;
+    // From before the ID was stored. Nobody knows whose it is, so the first account to sign in gets it.
+    const unnamed = localStorage.getItem(key);
+    if (unnamed != null) {
+      localStorage.setItem(choiceKey(key, userId), unnamed);
+      localStorage.removeItem(key);
+    }
+    return localStorage.getItem(choiceKey(key, userId));
   } catch {
     return null;
   }
 }
 
-export function saveStrategy(strategy) {
+export function saveChoice(key, userId, value) {
   try {
-    localStorage.setItem(STRATEGY_KEY, strategy);
+    localStorage.setItem(choiceKey(key, userId), value);
   } catch {
     // Storage is full or blocked: the choice still holds until the page is closed.
   }
 }
+
+const STRATEGY_KEY = 'pg:strategy:v1';
+
+/** Null when this account chose none in this browser. */
+export function loadStrategy(userId) {
+  const saved = loadChoice(STRATEGY_KEY, userId);
+  return isStrategy(saved) ? saved : null;
+}
+
+export const saveStrategy = (userId, strategy) => saveChoice(STRATEGY_KEY, userId, strategy);
 
 export function parseCapital(value) {
   const amount = Number(value);

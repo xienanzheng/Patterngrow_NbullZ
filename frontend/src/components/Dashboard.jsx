@@ -70,7 +70,7 @@ const SimulationPanel = lazy(() => import('./SimulationPanel'));
 
 const NO_ROWS = [];
 // Sections that are only hidden after they were opened, so results, filters and typed text survive a tab switch.
-const KEPT_TABS = ['metadata', 'advanced', 'assistant'];
+const KEPT_TABS = ['home', 'metadata', 'advanced', 'assistant'];
 
 export default function Dashboard({ user, session, onSignOut }) {
   const accessToken = session?.access_token;
@@ -81,6 +81,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     loading: prefsLoading,
     loaded: prefsLoaded,
     problem: prefsProblem,
+    kept: prefsKept,
     save: savePreferences,
     giveAccount,
   } = useUserPreferences(accessToken);
@@ -88,7 +89,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   // Tab, symbol and range live in the address bar. The other settings start from
   // the saved preferences; `settingChanges` holds only what was changed on this page.
   const [settingChanges, setSettingChanges] = useState({});
-  const [browser] = useState(() => ({ strategy: loadStrategy(), secondOpinion: loadSecondOpinionShown() }));
+  const [browser] = useState(() => ({ strategy: loadStrategy(user.id), secondOpinion: loadSecondOpinionShown(user.id) }));
   const account = useMemo(() => mergeAccountSettings({ preferences, browser }), [preferences, browser]);
   const {
     tab: activeTab, symbol, range, selectedIndicators, initialCapital,
@@ -107,8 +108,8 @@ export default function Dashboard({ user, session, onSignOut }) {
     if (prefsLoaded) giveAccount(account.toGive);
   }, [prefsLoaded, account, giveAccount]);
   const changeSettings = (change) => {
-    if (change.strategy) saveStrategy(change.strategy);
-    if (change.secondOpinion != null) saveSecondOpinionShown(change.secondOpinion);
+    if (change.strategy) saveStrategy(user.id, change.strategy);
+    if (change.secondOpinion != null) saveSecondOpinionShown(user.id, change.secondOpinion);
     giveAccount(change);
     setSettingChanges((prev) => ({ ...prev, ...change }));
   };
@@ -251,11 +252,12 @@ export default function Dashboard({ user, session, onSignOut }) {
   }, [notFound]);
 
   const loadedSymbol = lastLoadedSymbol(insightsResult);
+  const openedRange = opened?.range; // My page has a period in its address too, from an earlier stock
   useEffect(() => {
     if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
-    savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
+    savePreferences({ lastSymbol: loadedSymbol, lastRange: openedRange, selectedIndicators, initialCapital });
     // `settingChanges` is listed because a setting that went to giveAccount has to start a save too.
-  }, [prefsLoaded, ready, settingChanges, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
+  }, [prefsLoaded, ready, settingChanges, loadedSymbol, openedRange, selectedIndicators, initialCapital, savePreferences]);
 
   const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
   const recents = useRecents(loadedSymbol, loadedName);
@@ -360,7 +362,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   };
 
   const predictions = usePredictions(accessToken);
-  const watchlist = useWatchlist(accessToken);
+  const watchlist = useWatchlist(accessToken, activeTab !== 'home');
   const compactWatchlist = (
     <WatchlistTable
       compact
@@ -546,11 +548,13 @@ export default function Dashboard({ user, session, onSignOut }) {
   const sections = {
     home: () => (
       <MyPage
+        shown={activeTab === 'home'}
         accessToken={accessToken}
         watchlist={watchlist}
         predictions={predictions}
         preferences={{ horizonDays, secondOpinion, strategy }}
         preferencesProblem={prefsProblem}
+        preferencesKept={prefsKept}
         onPreferences={changeSettings}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelect={showSymbol}

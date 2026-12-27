@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatMoment } from '../../frontend/src/utils/format.js';
-import { attentionList, HORIZON_WORDS, isNewAccount, myStockRows } from '../../frontend/src/utils/home.js';
+import { attentionList, failedText, HORIZON_WORDS, isInUse, myStockRows, savedProblem, uncheckedText } from '../../frontend/src/utils/home.js';
 
 // Wednesday. The last price of a US stock is of the same day.
 const TODAY = '2026-12-23';
@@ -106,6 +106,11 @@ describe('an unusual move', () => {
     expect(reason({ changePercent: 8 }, '2026-12-26')).toBe('Moved +8.00% on its last trading day. A usual day is about 1.50%.');
   });
 
+  // Its last price is of the next day in UTC.
+  it('is of today for a coin on an evening in the US', () => {
+    expect(reason({ changePercent: 8, asOf: '2026-12-24T02:30:00.000Z' })).toBe('Moved +8.00% today. A usual day is about 1.50%.');
+  });
+
   it('is no news once the stock has stopped trading', () => {
     expect(reason({ changePercent: -60 }, '2026-12-28')).toContain('Moved −60.00%'); // three weekdays later
     expect(reason({ changePercent: -60 }, '2026-12-29')).toBeUndefined();
@@ -156,20 +161,74 @@ describe('the rows of your stocks', () => {
   });
 });
 
-describe('a new account', () => {
-  const nothing = { home: { alerts: [], missing: [] }, stocks: { rows: [] }, predictions: { rows: [] } };
+describe('an account in use', () => {
+  const answered = (data) => ({ data, error: null });
+  const loading = { data: null, error: null };
+  const failed = { data: null, error: 'Something went wrong.' };
+  const home = (change) => answered({ alerts: [], saved: {}, missing: [], ...change });
+  const nothing = { home: home(), stocks: answered({ rows: [] }), predictions: answered({ rows: [] }) };
 
-  it('has no stock, no call and no alert', () => {
-    expect(isNewAccount(nothing)).toBe(true);
-    expect(isNewAccount({ ...nothing, stocks: { rows: [stock('AAPL')] } })).toBe(false);
-    expect(isNewAccount({ ...nothing, predictions: { rows: [call('AAPL', '2026-12-28')] } })).toBe(false);
-    expect(isNewAccount({ ...nothing, home: { alerts: [alert('AAPL')], missing: [] } })).toBe(false);
+  it('is not one without a stock, a call and an alert', () => {
+    expect(isInUse(nothing)).toBe(false);
+    // Before the tables of My page exist, only the last visit is missing.
+    expect(isInUse({ ...nothing, home: home({ missing: ['visit'] }) })).toBe(false);
   });
 
-  it('is not assumed while something is loading or could not be read', () => {
-    for (const part of ['home', 'stocks', 'predictions']) expect(isNewAccount({ ...nothing, [part]: null })).toBe(false);
-    expect(isNewAccount({ ...nothing, home: { alerts: [], missing: ['alerts'] } })).toBe(false);
-    // Before the tables of My page exist, only the last visit is missing.
-    expect(isNewAccount({ ...nothing, home: { alerts: [], missing: ['visit'] } })).toBe(true);
+  it('has any one of them, whatever is still loading', () => {
+    const all = { home: loading, stocks: loading, predictions: loading };
+    expect(isInUse({ ...all, stocks: answered({ rows: [stock('AAPL')] }) })).toBe(true);
+    expect(isInUse({ ...all, predictions: answered({ rows: [call('AAPL', '2026-12-28')] }) })).toBe(true);
+    expect(isInUse({ ...all, home: home({ alerts: [alert('AAPL')] }) })).toBe(true);
+    // The prices of the stocks can take much longer than what is saved for them.
+    expect(isInUse({ ...all, home: home({ saved: { AAPL: { secondOpinion: null, news: null } } }) })).toBe(true);
+  });
+
+  it('is not assumed while something is loading', () => {
+    for (const part of ['home', 'stocks', 'predictions']) expect(isInUse({ ...nothing, [part]: loading })).toBe(false);
+  });
+
+  it('is assumed when something could not be read', () => {
+    for (const part of ['home', 'stocks', 'predictions']) expect(isInUse({ ...nothing, [part]: failed })).toBe(true);
+    expect(isInUse({ ...nothing, home: home({ missing: ['alerts'] }) })).toBe(true);
+  });
+});
+
+describe('what could not be loaded', () => {
+  const home = (missing = [], error = null) => ({ data: { alerts: [], saved: {}, missing }, error });
+  const none = { data: null, error: 'Offline.' };
+
+  it('is from before while there are figures, and not there only when there are none', () => {
+    expect(failedText('Your stocks', true)).toBe('Your stocks could not be refreshed, so what you see is from before.');
+    expect(failedText('Your stocks', false)).toBe('Your stocks could not be loaded.');
+  });
+
+  it('is named beside what to look at first', () => {
+    const text = (change) => uncheckedText({
+      home: home(), predictions: { data: { rows: [] }, error: null }, stocks: { data: { rows: [stock('AAPL')] }, error: null }, ...change,
+    });
+    const old = { data: { rows: [] }, error: 'Offline.' };
+    expect(text()).toBe('');
+    expect(text({ home: { data: null, error: null } })).toBe(''); // still loading
+    expect(text({ home: none, predictions: none, stocks: none })).toBe('Could not be checked: alerts, your calls, prices.');
+    expect(text({ home: home([], 'Offline.'), predictions: old, stocks: old }))
+      .toBe('Could not be refreshed, so what you see is from before: alerts, your calls, prices.');
+    expect(text({ home: home(['alerts']), stocks: old }))
+      .toBe('Could not be checked: alerts. Could not be refreshed, so what you see is from before: prices.');
+    expect(text({ home: home(['alerts'], 'Offline.') })).toBe('Could not be checked: alerts.'); // there are none from before
+    const someMissing = { rows: [stock('AAPL'), stock('MSFT', { status: 'unavailable' })] };
+    expect(text({ stocks: { data: someMissing, error: null } })).toBe('Could not be checked: some prices.');
+    expect(text({ stocks: { data: someMissing, error: 'Offline.' } })).toBe('Could not be refreshed, so what you see is from before: prices.');
+  });
+
+  it('is named below the stocks: TimesFM only where it is shown, and the news', () => {
+    expect(savedProblem(home(), true)).toBe('');
+    expect(savedProblem({ data: null, error: null }, true)).toBe(''); // still loading
+    expect(savedProblem(home(['secondOpinion']), true)).toBe('TimesFM could not be loaded.');
+    expect(savedProblem(home(['secondOpinion']), false)).toBe('');
+    expect(savedProblem(home(['watchlist']), true)).toBe('TimesFM and News could not be loaded.'); // it says whose they are
+    expect(savedProblem(none, false)).toBe('News could not be loaded.');
+    expect(savedProblem(home([], 'Offline.'), true)).toBe('TimesFM and News could not be refreshed, so what you see is from before.');
+    expect(savedProblem(home(['news'], 'Offline.'), true))
+      .toBe('News could not be loaded. TimesFM could not be refreshed, so what you see is from before.');
   });
 });

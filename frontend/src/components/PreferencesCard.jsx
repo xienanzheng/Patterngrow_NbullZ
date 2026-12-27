@@ -6,8 +6,8 @@ import { BUTTON, FOCUS } from '../utils/ui';
 
 const NOTE = 'mt-1 text-xs leading-relaxed text-zinc-400';
 
-/** `problem` says why the account does not keep these, or is null. */
-export default function PreferencesCard({ preferences, problem, onChange, onOpenSettings }) {
+/** `problem` says why the account does not keep these, or is null, and `kept` is true once it is known to keep them. */
+export default function PreferencesCard({ preferences, problem, kept, onChange, onOpenSettings }) {
   const { horizonDays, secondOpinion, strategy } = preferences;
   return (
     <Card title="Your preferences">
@@ -29,7 +29,7 @@ export default function PreferencesCard({ preferences, problem, onChange, onOpen
         </div>
       </div>
       <p role="status" className={`mt-3 text-xs leading-relaxed ${problem ? 'text-amber-200' : 'text-zinc-400'}`}>
-        {problem ?? 'These are kept in your account, for every browser you sign in with.'}
+        {problem ?? (kept ? 'These are kept in your account, for every browser you sign in with.' : '')}
       </p>
     </Card>
   );

@@ -4,8 +4,8 @@ import { FOCUS } from '../utils/ui';
 
 const CONFIRM_MS = 4000;
 
-/** Does `action` to `name` on the second press. The first one only asks, for a few seconds. */
-export default function RemoveButton({ name, action = 'Remove', onRemove }) {
+/** Does `action` to `name` on the second press. The first one only asks, for a few seconds. While `busy` it does nothing. */
+export default function RemoveButton({ name, action = 'Remove', busy = false, onRemove }) {
   const [askedAt, setAskedAt] = useState(null);
   const asking = askedAt != null;
   useEffect(() => {
@@ -25,6 +25,7 @@ export default function RemoveButton({ name, action = 'Remove', onRemove }) {
   }, []);
 
   const press = (event) => {
+    if (busy) return;
     const result = pressResult(askedAt, event.timeStamp);
     if (result === 'ignore') return;
     setAskedAt(result === 'ask' ? event.timeStamp : null);
@@ -40,10 +41,11 @@ export default function RemoveButton({ name, action = 'Remove', onRemove }) {
     <button
       type="button"
       data-remove
+      aria-disabled={busy}
       onClick={press}
       onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }} // a held key is one press
       aria-label={asking ? `Confirm: ${action.toLowerCase()} ${name}` : `${action} ${name}`}
-      className={`min-h-10 min-w-10 rounded-md px-2 text-xs font-medium transition sm:min-h-8 ${FOCUS} ${asking ? 'bg-red-500/15 text-red-200' : 'text-zinc-300 hover:bg-zinc-800 hover:text-white'}`}
+      className={`min-h-10 min-w-10 rounded-md px-2 text-xs font-medium transition aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:min-h-8 ${FOCUS} ${asking ? 'bg-red-500/15 text-red-200' : 'text-zinc-300 hover:bg-zinc-800 hover:text-white'}`}
     >
       {asking ? 'Confirm?' : label}
     </button>

@@ -33,7 +33,7 @@ function App() {
           <Routes>
             <Route path="/research" element={<MarketResearchPage />} />
             <Route path="/login" element={<AuthForm user={user} loading={loading} />} />
-            <Route path="/dashboard" element={user ? <Dashboard user={user} session={session} onSignOut={signOut} /> : <SignInFirst />} />
+            <Route path="/dashboard" element={user ? <Dashboard key={user.id} user={user} session={session} onSignOut={signOut} /> : <SignInFirst />} />
             <Route path="*" element={<Navigate to={user ? '/dashboard' : '/research'} replace />} />
           </Routes>
         </Suspense>
