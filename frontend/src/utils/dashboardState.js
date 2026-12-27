@@ -155,8 +155,8 @@ const known = (values) => Object.fromEntries(Object.entries(values).filter(([, v
 
 /**
  * The settings that follow the account. What it has saved beats what this browser remembers, and that beats the
- * defaults. `toGive` is what only this browser has: once the account has it, it is no longer in here. A default is
- * never in it, because no reader chose it.
+ * defaults. `toGive` is what the account lacked when it was read and this browser has. A default is never in it, because
+ * no reader chose it.
  */
 export function mergeAccountSettings({ preferences, browser }) {
   const saved = preferences ?? {};
@@ -184,6 +184,21 @@ export function stockToLoad(opened, { tab, symbol, range }) {
 // Saving before the stored values are known would replace them with defaults.
 export function shouldSavePreferences({ loaded, applied }) {
   return Boolean(loaded && applied);
+}
+
+/**
+ * What the next save sends, or null when nothing is new. `prefs` goes with every save, and `last` is what the last one
+ * had of it. `pending` holds the settings that follow the account and that no successful save has had yet. Once one had
+ * them they are not sent again: another browser can have changed them since.
+ */
+export function preferencesToSave({ prefs, pending, last }) {
+  const nothingNew = Object.keys(pending).length === 0 && JSON.stringify(prefs) === JSON.stringify(last);
+  return nothingNew ? null : { ...pending, ...prefs };
+}
+
+/** What is still pending after a save of `sent` succeeded: only what was changed again while it ran. */
+export function stillPending(pending, sent) {
+  return Object.fromEntries(Object.entries(pending).filter(([name, value]) => value !== sent[name]));
 }
 
 // A ticker that was not found must not become the one the page opens with.

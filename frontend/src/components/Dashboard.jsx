@@ -82,6 +82,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     loaded: prefsLoaded,
     problem: prefsProblem,
     save: savePreferences,
+    giveAccount,
   } = useUserPreferences(accessToken);
 
   // Tab, symbol and range live in the address bar. The other settings start from
@@ -101,9 +102,14 @@ export default function Dashboard({ user, session, onSignOut }) {
     }),
     [location.search, preferences, account, settingChanges],
   );
+  // Not before the load: until then the account seems to lack everything this browser has.
+  useEffect(() => {
+    if (prefsLoaded) giveAccount(account.toGive);
+  }, [prefsLoaded, account, giveAccount]);
   const changeSettings = (change) => {
     if (change.strategy) saveStrategy(change.strategy);
     if (change.secondOpinion != null) saveSecondOpinionShown(change.secondOpinion);
+    giveAccount(change);
     setSettingChanges((prev) => ({ ...prev, ...change }));
   };
   const chartInterval = intervalForRange(range);
@@ -247,10 +253,9 @@ export default function Dashboard({ user, session, onSignOut }) {
   const loadedSymbol = lastLoadedSymbol(insightsResult);
   useEffect(() => {
     if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
-    // Of the settings that follow the account only what it lacks or what was changed on this page: the others can have
-    // been changed in another browser since.
-    savePreferences({ ...account.toGive, ...settingChanges, lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
-  }, [prefsLoaded, ready, account, settingChanges, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
+    savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
+    // `settingChanges` is listed because a setting that went to giveAccount has to start a save too.
+  }, [prefsLoaded, ready, settingChanges, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
 
   const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
   const recents = useRecents(loadedSymbol, loadedName);

@@ -17,6 +17,7 @@ import {
   normalizeTicker,
   parseCapital,
   parseDashboardUrl,
+  preferencesToSave,
   rememberReturn,
   researchUrl,
   returnUrl,
@@ -24,6 +25,7 @@ import {
   selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
+  stillPending,
   stockToLoad,
   takeReturn,
 } from '../../frontend/src/utils/dashboardState.js';
@@ -247,6 +249,34 @@ describe('saving preferences', () => {
     expect(shouldSavePreferences({ loaded: false, applied: true })).toBe(false);
     expect(shouldSavePreferences({ loaded: true, applied: false })).toBe(false);
     expect(shouldSavePreferences({ loaded: false, applied: false })).toBe(false);
+  });
+
+  const page = { lastSymbol: 'AAPL', lastRange: '1y' };
+  const weights = { sma: 0, rsi: 50, macd: 50, bollinger: 0, stochastic: 0, adx: 0 };
+  const chosen = { horizonDays: 5, secondOpinion: true, strategy: 'rsi', scoreWeights: weights };
+  const first = { ...chosen, ...page };
+
+  it('sends a setting that follows the account until one save with it has succeeded, and never again', () => {
+    expect(preferencesToSave({ prefs: page, pending: chosen, last: null })).toEqual(first);
+    const pending = stillPending(chosen, first);
+    expect(pending).toEqual({});
+    // Another browser can have changed all four by now, and this page only opens another stock.
+    expect(preferencesToSave({ prefs: { ...page, lastSymbol: 'MSFT' }, pending, last: page })).toEqual({ lastSymbol: 'MSFT', lastRange: '1y' });
+  });
+
+  it('sends it again after a save that failed, with whatever is new by then', () => {
+    expect(preferencesToSave({ prefs: page, pending: chosen, last: null })).toEqual(first);
+    expect(preferencesToSave({ prefs: { ...page, lastSymbol: 'MSFT' }, pending: chosen, last: null })).toEqual({ ...first, lastSymbol: 'MSFT' });
+  });
+
+  it('still sends one that was changed again while a save with the older choice was running', () => {
+    const pending = stillPending({ ...chosen, strategy: 'macd', secondOpinion: false }, first);
+    expect(pending).toEqual({ strategy: 'macd', secondOpinion: false });
+    expect(preferencesToSave({ prefs: page, pending, last: page })).toEqual({ ...page, strategy: 'macd', secondOpinion: false });
+  });
+
+  it('sends nothing when the last save had the same and no setting waits', () => {
+    expect(preferencesToSave({ prefs: { ...page }, pending: {}, last: page })).toBeNull();
   });
 });
 

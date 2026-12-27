@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getPreferences, updatePreferences } from '../services/api';
+import { preferencesToSave, stillPending } from '../utils/dashboardState';
 
 const SAVE_DELAY_MS = 1500;
 // The dashboard waits for this answer before its first request, so it must not hang.
@@ -17,6 +18,7 @@ export function useUserPreferences(accessToken) {
   const [problem, setProblem] = useState(null);
   const timerRef = useRef(null);
   const savedRef = useRef(null); // the settings of the last request, so the same ones are not sent again
+  const pendingRef = useRef({}); // see preferencesToSave
   const tokenRef = useRef(accessToken);
   const signedIn = Boolean(accessToken);
 
@@ -51,15 +53,24 @@ export function useUserPreferences(accessToken) {
     };
   }, [signedIn]);
 
+  // These go with the next saves until one has succeeded.
+  const giveAccount = useCallback((settings) => {
+    pendingRef.current = { ...pendingRef.current, ...settings };
+  }, []);
+
   const save = useCallback((prefs) => {
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
-      const text = JSON.stringify(prefs);
-      if (!tokenRef.current || text === savedRef.current) return;
-      savedRef.current = text;
-      updatePreferences(prefs, tokenRef.current)
-        // Before backend/sql/my_page.sql has been run, the answer lacks the newer settings: they were not saved.
-        .then(({ preferences }) => setProblem('horizon_days' in preferences ? null : NOT_KEPT))
+      const body = preferencesToSave({ prefs, pending: pendingRef.current, last: savedRef.current });
+      if (!tokenRef.current || !body) return;
+      savedRef.current = prefs;
+      updatePreferences(body, tokenRef.current)
+        .then(({ preferences }) => {
+          // Before backend/sql/my_page.sql has been run, the answer lacks the newer settings: they were not saved.
+          const kept = 'horizon_days' in preferences;
+          if (kept) pendingRef.current = stillPending(pendingRef.current, body);
+          setProblem(kept ? null : NOT_KEPT);
+        })
         .catch(() => {
           savedRef.current = null;
           setProblem(NOT_SAVED);
@@ -67,5 +78,5 @@ export function useUserPreferences(accessToken) {
     }, SAVE_DELAY_MS);
   }, []);
 
-  return { ...state, problem, save };
+  return { ...state, problem, save, giveAccount };
 }
