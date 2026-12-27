@@ -18,6 +18,12 @@ describe('the forecast in words', () => {
     });
   });
 
+  it('gives the last date as an estimate for an exchange whose holidays are not known', () => {
+    const basis = (holidaysKnown) => forecastView(forecast, { inputs: { holidaysKnown }, pricesTo: '2026-12-24' }).basis;
+    expect(basis(true)).toMatch(/ is Mar 24, 2027\.$/);
+    expect(basis(false)).toMatch(/ is about Mar 24, 2027, because holidays of this exchange are not counted\.$/);
+  });
+
   it('writes pence as pence', () => {
     expect(forecastView(forecast, { currency: 'GBp' }).range).toBe('GBp 90.00 to GBp 112.00');
   });

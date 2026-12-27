@@ -7,9 +7,11 @@ import { formatDay } from './format.js';
 export function forecastView(forecast, { inputs, currency, pricesTo } = {}) {
   if (!forecast?.length) return { missing: notEnoughHistory('a forecast', inputs) };
   const last = forecast.at(-1);
+  const end = inputs?.holidaysKnown === false
+    ? `about ${formatDay(last.date)}, because holidays of this exchange are not counted` : formatDay(last.date);
   return {
     when: `In ${forecast.length} trading days:`,
     range: rangeText(last, currency),
-    basis: `Worked out from daily prices up to ${formatDay(pricesTo)}. The last of the ${forecast.length} days is ${formatDay(last.date)}.`,
+    basis: `Worked out from daily prices up to ${formatDay(pricesTo)}. The last of the ${forecast.length} days is ${end}.`,
   };
 }

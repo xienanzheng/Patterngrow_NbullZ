@@ -21,7 +21,7 @@ import { FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices } from './predic
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 import { limitHistory } from './researchService.js';
-import { finishedSessions } from './tradingDays.js';
+import { finishedSessions, holidaysKnown, tradingCalendar } from './tradingDays.js';
 import { within } from './within.js';
 
 // The score and the forecast always read this history, whatever the chart shows,
@@ -380,8 +380,13 @@ export async function computeSignals(symbol, options = {}) {
     },
     forecastModel: FORECAST_MODEL,
     forecast: prediction,
-    // Says why when the forecast is empty: finished days with a price, against how many it needs.
-    forecastInputs: { validCloseCount: finishedBars.length, requiredCloseCount: MIN_FORECAST_DAYS },
+    // Says why when the forecast is empty: finished days with a price, against how many it needs. Its dates are
+    // estimates for an exchange whose holidays are not known.
+    forecastInputs: {
+      validCloseCount: finishedBars.length,
+      requiredCloseCount: MIN_FORECAST_DAYS,
+      holidaysKnown: holidaysKnown(tradingCalendar(modelHistory)),
+    },
     conviction,
     technicalSummary,
     dataSource,

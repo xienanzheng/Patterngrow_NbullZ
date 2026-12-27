@@ -77,10 +77,12 @@ export function tradingCalendar(bars) {
   return saturdays > bars.length / 20 ? EVERY_DAY : bars.at(-1).exchangeTimezone ?? null;
 }
 
+/** Whether addTradingDays is exact for this calendar. Other exchanges' holidays are not known here. */
+export const holidaysKnown = (calendar) => calendar === EVERY_DAY || US_ZONES.includes(calendar);
+
 /**
  * The date `days` sessions after a date, by a calendar from tradingCalendar or else the US one, which leaves
- * out holidays. Other exchanges' holidays are not known here, so for them this counts weekdays and can be a
- * few sessions early.
+ * out holidays. For an exchange whose holidays are not known this counts weekdays and can be a few sessions early.
  */
 export function addTradingDays(dateInput, days, calendar = NEW_YORK) {
   const steps = Number(days);

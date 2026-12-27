@@ -190,7 +190,7 @@ describe('one basis for every model', () => {
     });
     expect(year.forecast).toHaveLength(60);
     expect(year.forecast.every((point) => point.value === daily.at(-1))).toBe(true);
-    expect(year.forecastInputs).toEqual({ validCloseCount: 250, requiredCloseCount: 126 });
+    expect(year.forecastInputs).toEqual({ validCloseCount: 250, requiredCloseCount: 126, holidaysKnown: true });
     expect(year.technicalSummary).toContain(`${rangeText(year.forecast, 'USD')}.`);
     expect(year.technicalSummary).toMatch(/ 80% range in 60 trading days: \$\d+\.\d\d to \$\d+\.\d\d\. /);
     // The last price is no target, and the chance of a rise was right no more often than a guess.

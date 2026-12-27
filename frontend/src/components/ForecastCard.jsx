@@ -8,13 +8,13 @@ import { SECOND_OPINION_NAME, SECOND_OPINION_TEST } from '../utils/secondOpinion
 const HEADING = 'mt-3 border-t border-zinc-800 pt-3 text-sm font-medium text-zinc-200';
 
 /** The forecast the daily job saved, from its own last price on. */
-function SecondOpinion({ opinion, currency }) {
+function SecondOpinion({ opinion, currency, holidaysKnown }) {
   const end = opinion.points.at(-1);
   return (
     <>
       <h3 className={HEADING}>{SECOND_OPINION_NAME}</h3>
       <p className="mt-1 text-sm text-zinc-200">
-        {opinionText(end, currency)} on {formatDay(end.date)}
+        {opinionText(end, currency)} on {holidaysKnown === false ? 'about ' : ''}{formatDay(end.date)}
       </p>
       <p className="mt-1 text-xs leading-relaxed text-zinc-400">{SECOND_OPINION_TEST} It used prices up to {formatDay(opinion.asOf)}.</p>
     </>
@@ -52,7 +52,7 @@ export default function ForecastCard({ forecast, model, pricesTo, inputs, curren
           </p>
         </>
       )}
-      {opinion ? <SecondOpinion opinion={opinion} currency={currency} /> : null}
+      {opinion ? <SecondOpinion opinion={opinion} currency={currency} holidaysKnown={inputs?.holidaysKnown} /> : null}
     </Card>
   );
 }

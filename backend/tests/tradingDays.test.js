@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { addTradingDays, finishedSessions, isFinishedSession, tradingCalendar, usMarketHolidays } from '../utils/tradingDays.js';
+import {
+  addTradingDays, finishedSessions, holidaysKnown, isFinishedSession, tradingCalendar, usMarketHolidays,
+} from '../utils/tradingDays.js';
 
 describe('US trading calendar', () => {
   it.each([
@@ -24,8 +26,14 @@ describe('US trading calendar', () => {
     expect(addTradingDays('2027-12-30', 1)).toBe('2027-12-31');
   });
 
+  it('counts the holidays for Cboe too, whose indices are dated in Chicago', () => {
+    expect(addTradingDays('2026-12-24', 2, 'America/Chicago')).toBe('2026-12-29');
+    expect(holidaysKnown('America/Chicago')).toBe(true);
+  });
+
   it.each(['Europe/London', 'UTC', null])('counts plain weekdays where the holidays are not known (%s)', (zone) => {
     expect(addTradingDays('2026-12-24', 2, zone)).toBe('2026-12-28');
+    expect(holidaysKnown(zone)).toBe(false);
   });
 });
 
@@ -39,6 +47,7 @@ describe('tradingCalendar', () => {
   it('counts every day for crypto, also when the source gives no time zone', () => {
     for (const zone of ['UTC', null]) {
       expect(next(tenWeeks([0, 1, 2, 3, 4, 5, 6], zone))).toEqual(['2026-12-25', '2026-12-26', '2026-12-27']);
+      expect(holidaysKnown(tradingCalendar(tenWeeks([0, 1, 2, 3, 4, 5, 6], zone)))).toBe(true);
     }
   });
 
