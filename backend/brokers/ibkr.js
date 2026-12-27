@@ -343,9 +343,12 @@ export default {
       const rows = shown.map((row) => {
         const [quantity, averageCost, gain] = [row.position, row.average_price, row.unrealized_pnl].map(number);
         const cost = quantity === null || averageCost === null ? null : Math.abs(quantity * averageCost);
+        // IBKR names no exchange, and T is AT&T in New York but Telus in Toronto. So only a US dollar row gets a symbol of this site.
+        // A fund that trades in US dollars in London still gets one: nothing in this answer tells it apart.
+        const isUsd = row.currency === 'USD';
         return {
-          symbol: fromBroker(row.contract_description),
-          name: null,
+          symbol: isUsd ? fromBroker(row.contract_description) : null,
+          name: isUsd ? null : cleanText(row.contract_description) || null,
           quantity,
           averageCost,
           price: number(row.market_price),

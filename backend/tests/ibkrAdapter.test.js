@@ -376,11 +376,26 @@ describe('listPositions', () => {
         { symbol: 'AAPL', name: null, quantity: 5, averageCost: 180, price: 200, value: 1000, gain: 100, gainPercent: (100 / 900) * 100, currency: 'USD' },
         { symbol: 'BRK-B', name: null, quantity: 0.5, averageCost: 400, price: 500, value: 250, gain: 50, gainPercent: 25, currency: 'USD' },
         { symbol: 'TSLA', name: null, quantity: -2, averageCost: 100, price: 150, value: -300, gain: -100, gainPercent: -50, currency: 'USD' },
-        { symbol: 'D05', name: null, quantity: 5, averageCost: null, price: null, value: null, gain: null, gainPercent: null, currency: 'SGD' },
+        { symbol: null, name: 'D05', quantity: 5, averageCost: null, price: null, value: null, gain: null, gainPercent: null, currency: 'SGD' },
       ],
       omitted: 2,
     });
     expect(asked()).toEqual(['get_account_positions']);
+  });
+
+  it('gives no symbol outside US dollars, where the same ticker can be another company', async () => {
+    server.answers.get_account_positions = () => ({
+      positions: [
+        position({ contract_description: 'T', contract_id: 1 }), position({ contract_description: 'T', contract_id: 2, currency: 'CAD', position: 40 }),
+        position({ contract_description: '700', contract_id: 3, currency: 'HKD' }), position({ contract_description: 'BRK B', contract_id: 4, currency: 'EUR' }),
+        position({ contract_description: undefined, contract_id: 5, currency: 'EUR' }),
+      ],
+    });
+    const { rows, omitted } = await list();
+    expect(rows.map(({ symbol, name, quantity, currency }) => [symbol, name, quantity, currency])).toEqual([
+      ['T', null, 5, 'USD'], [null, 'T', 40, 'CAD'], [null, '700', 5, 'HKD'], [null, 'BRK B', 5, 'EUR'], [null, null, 5, 'EUR'],
+    ]);
+    expect(omitted).toBe(0);
   });
 
   it('works while drafts are off', async () => {
@@ -405,9 +420,9 @@ describe('listPositions', () => {
     });
   });
 
-  it.each([[1], [['USD']], [{ a: 1 }], [''], [null]])('has no currency where IBKR gives something else than its name (%j)', async (currency) => {
+  it.each([[1], [['USD']], [{ a: 1 }], [''], [null]])('has no currency, and so no symbol, where IBKR gives something else than its name (%j)', async (currency) => {
     server.answers.get_account_positions = () => ({ positions: [position({ currency })] });
-    expect((await list()).rows).toEqual([expect.objectContaining({ symbol: 'AAPL', currency: null })]);
+    expect((await list()).rows).toEqual([expect.objectContaining({ symbol: null, name: 'AAPL', currency: null })]);
   });
 
   it.each([[{}], [{ positions: null }], [{ positions: ['AAPL'] }], [{ holdings: [] }]])('that has another shape is none (%j)', async (answer) => {
