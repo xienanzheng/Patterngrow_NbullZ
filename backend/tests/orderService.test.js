@@ -18,6 +18,7 @@ const UNKNOWN = "The broker did not confirm this order. It may have been placed,
 const REVIEW_AGAIN = 'Please review the order again.';
 const CLOSED = 'The US market is closed, so a market order would wait and fill at a price nobody knows yet. Use a limit order.';
 const TOO_LONG = `This took too long, so nothing was sent. ${REVIEW_AGAIN}`;
+const NO_CASH = 'With the cash in this account you can buy at most 1 share of AAPL.';
 const NOT_REACHED = `The broker could not be reached, so nothing was sent. ${REVIEW_AGAIN}`;
 
 const LIMIT = { broker: 'fake', accountId: 'acc-1', symbol: 'AAPL', side: 'buy', quantity: '2', type: 'limit', limitPrice: '99.5' };
@@ -59,6 +60,7 @@ beforeEach(async () => {
     listAccounts: vi.fn(async () => [account({ id: 'acc-0' }), account()]),
     preview: vi.fn(async () => preview()),
     latestPrice: vi.fn(async () => 100),
+    checkFunds: vi.fn(async () => {}),
     place: vi.fn(async () => ({ status: 'sent', brokerOrderId: 'b-1', url: null })),
     answer: vi.fn(async () => ({ status: 'sent', brokerOrderId: 'b-2', url: null })),
   };
@@ -330,6 +332,36 @@ describe('confirmOrder', () => {
     vi.stubEnv('LIVE_ORDERS', '');
     vi.stubEnv('ORDER_MAX_USD', '1');
     expect(await confirmOrder(USER, id)).toMatchObject({ status: 'sent' });
+    expect(fake.checkFunds).not.toHaveBeenCalled();
+  });
+
+  describe('when the cash or the shares may be gone since the preview', () => {
+    it('asks the broker again before a real order, and sends nothing after a no', async () => {
+      const [first, second] = [await previewOrder(USER, LIMIT), await previewOrder(USER, LIMIT)];
+      expect(fake.checkFunds).not.toHaveBeenCalled(); // the preview of a broker has the same check
+      expect(await confirmOrder(USER, first.id)).toMatchObject({ status: 'sent' });
+      expect(fake.checkFunds).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ credentials: { token: 'test-value' }, isPaper: false }),
+        'acc-1',
+        { symbol: 'AAPL', side: 'buy', quantity: 2, type: 'limit', limitPrice: 99.5 },
+        { instrument: first.instrument, price: 100, fees: 1, ref: { quoteId: 'test-ref' } },
+      );
+      fake.checkFunds.mockRejectedValue(new BrokerError('REFUSED', NO_CASH));
+      expect(await confirmOrder(USER, second.id)).toMatchObject({ status: 'refused', message: NO_CASH });
+      expect(fake.place).toHaveBeenCalledTimes(1);
+      expect(stored()[1]).toMatchObject({ status: 'refused', message: NO_CASH });
+    });
+
+    it('asks with the price of that moment for a market order', async () => {
+      const { id } = await previewOrder(USER, MARKET);
+      fake.latestPrice.mockResolvedValue(100.9);
+      expect(await confirmOrder(USER, id)).toMatchObject({ status: 'sent' });
+      expect(fake.checkFunds.mock.calls.map(([, , , { price }]) => price)).toEqual([100.9]);
+    });
+
+    it.each(adapters.map((adapter) => [adapter.id, adapter]))('can ask %s', (_id, adapter) => {
+      expect(adapter.checkFunds).toBeInstanceOf(Function);
+    });
   });
 
   it('does not send two orders at the same time that together pass the limit of a day', async () => {
@@ -438,10 +470,10 @@ describe('confirmOrder', () => {
     expect(fake.place).not.toHaveBeenCalled();
   });
 
-  it('does not send a market order when the market closes while the broker is asked', async () => {
+  it.each([['latestPrice', 100], ['checkFunds', undefined]])('does not send a market order when the market closes while the broker is asked for %s', async (method, answer) => {
     setTime('2026-12-28T20:59:50Z');
     const [market, limit] = [await previewOrder(USER, MARKET), await previewOrder(USER, LIMIT)];
-    fake.latestPrice.mockImplementation(async () => { setTime('2026-12-28T21:00:00Z'); return 100; });
+    fake[method].mockImplementation(async () => { setTime('2026-12-28T21:00:00Z'); return answer; });
     expect(await confirmOrder(USER, market.id)).toMatchObject({ status: 'refused', message: CLOSED });
     expect(fake.place).not.toHaveBeenCalled();
     expect(await confirmOrder(USER, limit.id)).toMatchObject({ status: 'sent' });
@@ -450,6 +482,7 @@ describe('confirmOrder', () => {
   // After two minutes the reader is told that the outcome is not known, so an order must not go out that late.
   describe('when the time between the claim and sending is long', () => {
     const slowBroker = (ms) => fake.listAccounts.mockImplementation(async () => { vi.setSystemTime(NOW + ms); return [account()]; });
+    const slowFunds = (ms) => fake.checkFunds.mockImplementation(async () => { vi.setSystemTime(NOW + ms); });
     const slowDatabase = (ms) => {
       db.fail = ({ table, filters }) => {
         if (table === 'broker_orders' && filters.some(([test]) => test === 'gte')) vi.setSystemTime(NOW + ms);
@@ -457,7 +490,7 @@ describe('confirmOrder', () => {
       };
     };
 
-    it.each([['the broker', slowBroker], ['the database', slowDatabase]])('sends nothing after 60 seconds, because %s is slow', async (_name, slow) => {
+    it.each([['the broker', slowBroker], ['the last question to the broker', slowFunds], ['the database', slowDatabase]])('sends nothing after 60 seconds, because %s is slow', async (_name, slow) => {
       const [first, second] = [await previewOrder(USER, LIMIT), await previewOrder(USER, LIMIT)];
       slow(MINUTE);
       expect(await confirmOrder(USER, first.id)).toMatchObject({ status: 'sent' });
@@ -479,6 +512,7 @@ describe('confirmOrder', () => {
 
   it.each([
     ['UNREACHABLE', 'listAccounts'], ['RATE_LIMITED', 'listAccounts'], ['UNREACHABLE', 'latestPrice'], ['RATE_LIMITED', 'latestPrice'],
+    ['UNREACHABLE', 'checkFunds'], ['RATE_LIMITED', 'checkFunds'],
   ])('says that nothing was sent after %s from %s, and logs what was behind it', async (code, method) => {
     const { id } = await previewOrder(USER, MARKET);
     fake[method].mockRejectedValue(new BrokerError(code, undefined, { cause: new TypeError('fetch failed: test-value') }));
@@ -715,6 +749,7 @@ describe('answerOrder', () => {
     ['the price has moved', () => fake.latestPrice.mockResolvedValue(101.1), `The price has moved by more than 1% since the preview, so nothing was sent. ${REVIEW_AGAIN}`],
     ['the market has closed', () => { setTime('2026-12-28T21:00:00Z'); changeOrders({ updated_at: '2026-12-28T20:59:00Z' }); }, CLOSED],
     ['the account cannot trade any more', () => fake.listAccounts.mockResolvedValue([account({ canTrade: false, reason: 'This account is closed.' })]), 'This account is closed.'],
+    ['the cash is gone', () => fake.checkFunds.mockRejectedValue(new BrokerError('REFUSED', NO_CASH)), NO_CASH],
     ['checking took too long', () => fake.listAccounts.mockImplementation(async () => { vi.setSystemTime(NOW + MINUTE + 1); return [account()]; }), TOO_LONG],
     ['the broker cannot be reached', () => fake.listAccounts.mockRejectedValue(new BrokerError('UNREACHABLE')), NOT_REACHED],
   ])('checks everything again: nothing is sent when %s', async (_name, change, message) => {

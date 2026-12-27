@@ -556,6 +556,41 @@ describe('preview', () => {
   });
 });
 
+describe('checkFunds', () => {
+  const check = (change, price = 150.31) => snaptrade.checkFunds(ctx, ACCOUNT_ID, { ...LIMIT, ...change }, { ...PREVIEW, price });
+
+  it('lets the broker check a purchase once more', async () => {
+    await check();
+    expect(requests()).toEqual([
+      [IMPACT, { account_id: ACCOUNT_ID, action: 'BUY', universal_symbol_id: STOCK_ID, order_type: 'Limit', time_in_force: 'Day', price: 150.25, units: 2 }],
+    ]);
+    answers[IMPACT] = json(impact({ remaining_cash: -0.5 }));
+    expect(await failure(check())).toEqual(withCode(
+      'REFUSED', 'This order costs more than the cash in this account, which would be at -$0.50 after it. This site sends no orders with borrowed money.',
+    ));
+  });
+
+  it('compares with the cash of this moment when the broker does not say how much would be left', async () => {
+    const have = (amount) => { answers[BALANCES] = json({ ...BALANCE, cash: [{ currency: 'USD', amount }] }); };
+    answers[IMPACT] = json({}, 503);
+    await snaptrade.listAccounts(ctx); // $1,500.25, which is kept for a minute
+    have('300.61');
+    await check();
+    await check(MARKET, 150.3);
+    expect(await failure(check(MARKET, 150.31))).toEqual(withCode('REFUSED',
+      'This order costs more than this account has in cash, which is $300.61. This site sends no orders with borrowed money.'));
+  });
+
+  it('compares a sale with what the account holds at this moment, and asks nothing else', async () => {
+    answers[POSITIONS] = json({ results: [position({ units: '2' })] });
+    await snaptrade.listPositions(ctx, ACCOUNT_ID); // kept for a minute
+    await check({ side: 'sell' });
+    answers[POSITIONS] = json({ results: [] });
+    expect(await failure(check({ side: 'sell' }))).toEqual(withCode('REFUSED', 'This order sells more AAPL than this account holds. This site sells no borrowed shares.'));
+    expect(requests()).toEqual([[POSITIONS], [POSITIONS], [POSITIONS]]);
+  });
+});
+
 describe('latestPrice', () => {
   it('asks for the price of the very instrument in the preview', async () => {
     expect(await snaptrade.latestPrice(ctx, ACCOUNT_ID, PREVIEW)).toBe(150.31);

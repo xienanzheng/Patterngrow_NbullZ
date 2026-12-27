@@ -46,13 +46,19 @@ function inAccount(accountId, what) {
 }
 
 const kept = createRequestCache();
-const orderCounts = new Map(); // for each account, so that nothing read before an order is used after it
+const readings = new Map(); // a number for each account, so that nothing read before an order is used after it
 const accountKey = ({ credentials }, accountId) => `${credentials.clientId}:${accountId}`;
 
 /** Balances or positions, kept for a minute: a personal key may ask about one account ten times a minute. */
 function read(ctx, accountId, what) {
   const key = accountKey(ctx, accountId);
-  return kept(`${key}:${orderCounts.get(key) ?? 0}:${what}`, () => request(ctx, 'GET', inAccount(accountId, what)), () => MINUTE);
+  return kept(`${key}:${readings.get(key) ?? 0}:${what}`, () => request(ctx, 'GET', inAccount(accountId, what)), () => MINUTE);
+}
+
+/** After this, balances and positions are read anew. */
+function forget(ctx, accountId) {
+  const key = accountKey(ctx, accountId);
+  readings.set(key, (readings.get(key) ?? 0) + 1);
 }
 
 const amountIn = (currency, amounts) => number(amounts?.find((one) => one.currency === currency)?.amount);
@@ -62,8 +68,7 @@ async function changeOrders(ctx, accountId, path, options) {
   try {
     return await request(ctx, 'POST', path, options);
   } finally {
-    const key = accountKey(ctx, accountId);
-    orderCounts.set(key, (orderCounts.get(key) ?? 0) + 1);
+    forget(ctx, accountId);
   }
 }
 
@@ -100,6 +105,18 @@ async function unitsHeld(ctx, accountId, symbol) {
     .filter(({ instrument }) => ['stock', 'etf', 'adr'].includes(instrument?.kind) && fromBroker(instrument.symbol) === symbol)
     .map((position) => number(position.units));
   return units.includes(null) ? null : units.reduce((sum, one) => sum + one, 0);
+}
+
+async function requireShares(ctx, accountId, order) {
+  const problem = checkHeld(order, await unitsHeld(ctx, accountId, order.symbol));
+  if (problem) throw new BrokerError('REFUSED', problem);
+}
+
+/** For when checkOrder does not know how much cash would be left. */
+async function requireCash(ctx, accountId, order, price) {
+  const { cash } = await read(ctx, accountId, 'balances/v2');
+  const problem = checkCash(order, price, amountIn('USD', cash));
+  if (problem) throw new BrokerError('REFUSED', problem);
 }
 
 async function lastPrice(ctx, accountId, stockId) {
@@ -261,19 +278,12 @@ export default {
 
   async preview(ctx, accountId, order) {
     const stock = await findStock(ctx, accountId, order.symbol);
-    if (order.side === 'sell') {
-      const problem = checkHeld(order, await unitsHeld(ctx, accountId, order.symbol));
-      if (problem) throw new BrokerError('REFUSED', problem);
-    }
+    if (order.side === 'sell') await requireShares(ctx, accountId, order);
     const [price, { fees, cashLeft, warnings }] = await Promise.all([
       lastPrice(ctx, accountId, stock.id),
       checkOrder(ctx, toBody(accountId, order, stock.id)),
     ]);
-    if (order.side === 'buy' && cashLeft === null) {
-      const { cash } = await read(ctx, accountId, 'balances/v2');
-      const problem = checkCash(order, price, amountIn('USD', cash));
-      if (problem) throw new BrokerError('REFUSED', problem);
-    }
+    if (order.side === 'buy' && cashLeft === null) await requireCash(ctx, accountId, order, price);
     return {
       instrument: {
         symbol: fromBroker(stock.symbol),
@@ -287,6 +297,14 @@ export default {
       expiresAt: null,
       ref: { universalSymbolId: stock.id },
     };
+  },
+
+  /** Asked just before a real order goes out. */
+  async checkFunds(ctx, accountId, order, { price, ref }) {
+    forget(ctx, accountId); // what the preview read may be a minute old
+    if (order.side === 'sell') return requireShares(ctx, accountId, order);
+    const { cashLeft } = await checkOrder(ctx, toBody(accountId, order, ref.universalSymbolId));
+    if (cashLeft === null) await requireCash(ctx, accountId, order, price);
   },
 
   async latestPrice(ctx, accountId, { ref }) {

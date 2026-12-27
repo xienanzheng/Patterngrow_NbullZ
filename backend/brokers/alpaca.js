@@ -193,6 +193,11 @@ export default {
     };
   },
 
+  /** Asked just before a real order goes out. */
+  async checkFunds(ctx, _accountId, order, { price }) {
+    await refuseBorrowing(ctx, order, price);
+  },
+
   /** Only asked for market orders. */
   async latestPrice(ctx, _accountId, { instrument }) {
     const { price, since } = await lastTrade(ctx, instrument.symbol);

@@ -261,6 +261,18 @@ describe('preview and latestPrice', () => {
       for (const typed of [order, SALE]) expect(await failure(preview(typed))).toEqual(withCode('UNREACHABLE'));
     });
 
+    it('is asked about once more before it goes out', async () => {
+      const check = (typed, price) => alpaca.checkFunds(LIVE, 'acc-1', typed, { ...PREVIEW, price });
+      answers = { ...cash('824.67'), [POSITIONS_URL]: json([{ symbol: 'BRK.B', qty: '2' }]) };
+      await check(order, 412.34); // 2 at $190.50
+      await check(MARKET, 412.33);
+      await check(SALE, 412.34);
+      expect(await failure(check(MARKET, 412.34))).toEqual(withCode('REFUSED', NOT_ENOUGH('$824.67')));
+      answers[POSITIONS_URL] = json([]);
+      expect(await failure(check(SALE, 412.34))).toEqual(withCode('REFUSED', TOO_MANY));
+      expect(requests().map(([, url]) => url)).toEqual([ACCOUNT_URL, ACCOUNT_URL, POSITIONS_URL, ACCOUNT_URL, POSITIONS_URL]);
+    });
+
     it('leaves a practice account as it was', async () => {
       answers[`${PAPER_API}/v2/assets/BRK.B`] = json(asset);
       for (const typed of [order, SALE]) expect(await preview(typed, PAPER)).toMatchObject({ price: 412.34 });

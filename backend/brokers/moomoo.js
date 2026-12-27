@@ -304,6 +304,11 @@ export default {
     };
   },
 
+  /** Asked just before a real order, or the yes to a question about it, goes out. */
+  async checkFunds(ctx, accountId, order, { ref }) {
+    await refuseBorrowing(ctx, accountId, order, ref.code);
+  },
+
   /** Only asked for market orders. */
   async latestPrice(ctx, _accountId, { instrument, ref }) {
     const { price, since } = await lastPrice(ctx, ref.code);

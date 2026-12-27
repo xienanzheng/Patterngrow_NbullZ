@@ -182,6 +182,7 @@ async function prepare(userId, row, method) {
     }
     // Stored before the limits are checked, so that an order confirmed at the same time counts it too.
     row.value = orderValue(order, now);
+    preview.price = now; // what checkFunds counts with
     const { error } = await orders()
       .update({ value: row.value, updated_at: isoTime(Date.now()) })
       .eq('id', row.id)
@@ -190,6 +191,7 @@ async function prepare(userId, row, method) {
   }
   if (!row.is_paper) {
     await requireWithinLimits(userId, row.id, row.value);
+    await broker.ask('checkFunds', row.account_id, order, preview); // another order may have used the cash or the shares since
     requireRealOrders(userId, order); // again, because the market may have closed since
   }
   // Nothing may wait between this check and sending.

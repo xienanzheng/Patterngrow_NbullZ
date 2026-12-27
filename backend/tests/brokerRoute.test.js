@@ -546,6 +546,8 @@ describe('orders', () => {
     expect(sent('/token')).toEqual([[undefined, 'grant_type=refresh_token&refresh_token=test-secret-1&client_id=client-1']]);
     expect(sent('/orders')).toEqual([['Bearer test-key-2', expect.objectContaining({ code: 'US.BRK.B', qty: '1', price: '400.00', client_request_id: id })]]);
     expect(sent('/order_confirm')).toEqual([['Bearer test-key-2', { confirm_id: 'test-ref-1' }]]);
+    // For the preview, and again before the order and before the yes.
+    expect(fetch.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/acctradinginfo'))).toHaveLength(3);
     for (const res of [previewed, confirmed, answered]) isClean(res.text);
   });
 

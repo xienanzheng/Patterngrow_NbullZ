@@ -337,6 +337,24 @@ describe('preview', () => {
   });
 });
 
+describe('checkFunds', () => {
+  const check = (change) => moomoo.checkFunds(ctx, ACCOUNT_ID, { ...LIMIT, ...change }, { price: 150.31, ref: { code: 'US.AAPL' } });
+
+  it('asks once more how much this very order could be for, with the code of the preview', async () => {
+    await check();
+    await check(MARKET);
+    expect(requests()).toEqual([
+      [MOST, { code: 'US.AAPL', order_type: 'LIMIT', price: '150.25', session: 'RTH' }], [MOST, { code: 'US.AAPL', order_type: 'MARKET', session: 'RTH' }],
+    ]);
+  });
+
+  it('refuses what the cash or the shares do not cover any more', async () => {
+    answers[MOST] = ok(most({ max_cash_buy: '1', max_position_sell: '0' }));
+    expect(await failure(check())).toEqual(withCode('REFUSED', 'With the cash in this account you can buy at most 1 share of AAPL. This site sends no orders with borrowed money.'));
+    expect(await failure(check({ side: 'sell' }))).toEqual(withCode('REFUSED', 'You can sell at most 0 shares of AAPL from this account. This site sells no borrowed shares.'));
+  });
+});
+
 describe('latestPrice', () => {
   const latest = (code = 'US.BRK.B') => moomoo.latestPrice(ctx, ACCOUNT_ID, { instrument: { symbol: 'BRK-B' }, ref: { code } });
 
