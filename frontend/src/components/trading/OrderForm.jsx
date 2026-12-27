@@ -4,27 +4,11 @@ import { useOneRequest } from '../../hooks/useOneRequest';
 import { previewOrder } from '../../services/api';
 import { loadProblem } from '../../utils/dashboardState';
 import { accountLabel, moneyWords, readOrder, whyBlocked } from '../../utils/trading';
-import { FIELD, FOCUS, PRIMARY } from '../../utils/ui';
+import { FIELD, PRIMARY } from '../../utils/ui';
+import Choices from './Choices';
 
 const LABEL = 'block text-xs text-zinc-400';
 const keyOf = ({ broker, id }) => `${broker} ${id}`;
-
-/** Two or more answers of which one is chosen. */
-function Choices({ legend, name, options, value, onChange }) {
-  return (
-    <fieldset>
-      <legend className="mb-1 text-xs text-zinc-400">{legend}</legend>
-      <div className="grid grid-cols-2 gap-3">
-        {options.map((option) => (
-          <label key={option.value} className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm sm:min-h-9 ${value === option.value ? 'border-amber-400 text-zinc-50' : 'border-zinc-700 text-zinc-200'}`}>
-            <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} className={`h-4 w-4 accent-amber-400 ${FOCUS}`} />
-            {option.label}
-          </label>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
 
 const SIDES = [{ value: 'buy', label: 'Buy' }, { value: 'sell', label: 'Sell' }];
 const TYPES = [

@@ -52,7 +52,7 @@ export default function BrokerLinks({ form }) {
   };
 
   return (
-    <Card title="Use your own app">
+    <Card id="own-app" title="Use your own app">
       <p className="text-sm text-zinc-300">Open the stock at the broker you use, and order there. Fill in the order above to copy it as text first.</p>
       {links.length ? (
         <ul className="mt-3 grid gap-x-8 md:grid-cols-2">

@@ -3,6 +3,7 @@ import { Card, Figure, RetryButton } from '../Card';
 import RemoveButton from '../RemoveButton';
 import ConnectBroker from './ConnectBroker';
 import { useOneRequest } from '../../hooks/useOneRequest';
+import { useOpenGuide } from '../../hooks/useOpenGuide';
 import { disconnectBroker, getBrokerPortal } from '../../services/api';
 import { loadProblem } from '../../utils/dashboardState';
 import { formatMoment, formatPrice } from '../../utils/format';
@@ -99,7 +100,8 @@ function RealOrders({ liveOrders, limits: { perOrder, perDay, spent } }) {
 }
 
 function Brokers({ setup, setupError, found, accountsError, signIn, accessToken, onRefresh }) {
-  const [connecting, setConnecting] = useState(null); // null, or { first: the ID of a broker to start with, or null }
+  const [guide, openGuide, closeGuide] = useOpenGuide();
+  const [connecting, setConnecting] = useState(() => (guide ? { again: null } : null)); // null, or { again: the ID of a broker to sign in to again, or null }
   const [message, setMessage] = useState(() => (signIn ? { text: signInText(signIn, setup) } : null)); // { text, url }
   const [refreshing, runRefresh] = useOneRequest(); // apart from the others: a slow broker must not hold up a disconnect
   const [, run] = useOneRequest();
@@ -127,12 +129,18 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
       await disconnectBroker(connection.broker, accessToken);
       const after = brokerOf(connection.broker)?.afterDisconnect;
       setMessage({ text: [`${nameOf(connection)} is disconnected.`, after?.text].filter(Boolean).join(' '), url: after?.url });
-      setConnecting(null);
+      if (connecting?.again === connection.broker) setConnecting(null);
     } catch (err) {
       setMessage({ text: `${nameOf(connection)} may still be connected. ${loadProblem(err)}` });
     }
     onRefresh();
   });
+
+  /** Leaves the guide for what `next` says, as in `connecting`. */
+  const leaveGuide = (next) => {
+    closeGuide();
+    setConnecting(next);
+  };
 
   const connected = (text) => {
     setConnecting(null);
@@ -158,7 +166,7 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
               connection={connection}
               name={nameOf(connection)}
               found={found ?? notLoaded}
-              onSignIn={brokerOf(connection.broker) ? () => setConnecting({ first: connection.broker }) : null}
+              onSignIn={brokerOf(connection.broker) ? () => leaveGuide({ again: connection.broker }) : null}
               onPortal={openPortal}
               onDisconnect={() => disconnect(connection)}
             />
@@ -166,20 +174,21 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
         </ul>
       ) : <p className="text-sm text-zinc-300">No broker is connected yet. A practice account is a good start: you order as with a real one, with practice money.</p>}
 
-      {ready && connecting ? (
+      {connecting || guide ? (
         <ConnectBroker
-          key={connecting.first}
-          brokers={brokers}
-          connections={connections}
-          first={connecting.first}
+          setup={setup}
+          again={connecting?.again ?? null}
+          guide={guide}
+          onOpenGuide={openGuide}
+          onChoices={() => leaveGuide({ again: null })}
           accessToken={accessToken}
           onConnected={connected}
-          onClose={() => setConnecting(null)}
+          onRefresh={onRefresh}
+          onClose={() => leaveGuide(null)}
         />
-      ) : null}
-      {ready && !connecting ? (
-        <button type="button" onClick={() => setConnecting({ first: null })} className={`mt-3 ${connections.length ? BUTTON : PRIMARY}`}>Connect a broker</button>
-      ) : null}
+      ) : (
+        <button type="button" onClick={() => setConnecting({ again: null })} className={`mt-3 ${connections.length ? BUTTON : PRIMARY}`}>Connect a broker</button>
+      )}
       {ready ? null : <p className="mt-3 text-sm text-amber-200">Connecting a broker is not set up on this site yet.</p>}
 
       {realAccounts ? <RealOrders {...setup} /> : <PracticeOnly userId={setup.userId} />}
