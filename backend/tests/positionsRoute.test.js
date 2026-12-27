@@ -260,26 +260,27 @@ describe('GET /api/positions splits (BT-E14)', () => {
 
 describe('POST /api/positions open date (BT-E5)', () => {
   const add = (openedAt) => auth(request(app).post('/api/positions')).send({ symbol: 'aapl', shares: 1, costBasis: 100, openedAt });
-  const daysFromNow = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+  // Still 26 December in New York and already the 27th in Tokyo.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-26T20:00:00Z') });
+  });
+  afterEach(() => vi.useRealTimers());
 
   it('rejects a date that has not started anywhere yet', async () => {
-    const res = await add(daysFromNow(2));
+    const res = await add('2026-12-28');
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/future/i);
     expect(insert).not.toHaveBeenCalled();
   });
 
   it('accepts today', async () => {
-    const res = await add(daysFromNow(0));
+    const res = await add('2026-12-26');
     expect(res.status).toBe(201);
-    expect(insert.mock.calls[0][0]).toMatchObject({ symbol: 'AAPL', opened_at: daysFromNow(0) });
+    expect(insert.mock.calls[0][0]).toMatchObject({ symbol: 'AAPL', opened_at: '2026-12-26' });
   });
 
-  describe('when it is still 26 December in New York and already the 27th in Tokyo', () => {
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-26T20:00:00Z') });
-    });
-    afterEach(() => vi.useRealTimers());
+  describe('when only some exchanges have reached the date', () => {
     const exchange = (zone) => fetchYahooHistory.mockResolvedValue([{ ...spy('2026-12-24', 660), exchangeTimezone: zone }]);
 
     it('goes by the date at the exchange', async () => {
