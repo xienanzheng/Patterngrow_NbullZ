@@ -2,7 +2,7 @@
 
 The site's forecast is the last price with a range around it. This page says how that method was chosen, what it scored
 and what the test does not show. The code is in `backend/utils/predictions.js`. The [up/down model](#the-updown-model) and the
-[signal score](#the-signal-score) were tested on the same stocks.
+[signal score](#the-signal-score) were tested on the same stocks, the [second opinion](#the-second-opinion) on others.
 
 ## Rules
 
@@ -116,6 +116,25 @@ more than chance:
 | Buy less Sell | +0.24% (−0.05 to +0.62) | +0.46% (−0.26 to +1.35) | +0.32% (−0.64 to +1.54) |
 
 All six are within chance. The score describes how the price has moved, and the page says so.
+
+## The second opinion
+
+The page says that TimesFM, an AI model from Google, missed by 12.8% after 60 days and the main forecast by 12.1%. Those
+figures come from an earlier and separate test. It covers 48 large US companies and the funds SPY and QQQ, none of them among
+the 224 stocks above, with one forecast each on every fifth trading day from 1 October 2025 to 30 September 2026. That is 51
+dates and 2,550 forecasts. TimesFM read the last 1,024 daily prices as logarithms, as the daily job does. That setting was
+chosen on forecasts from 2021 to 2025.
+
+| 2,550 forecasts | Miss after 5 / 20 / 60 days |
+|---|---|
+| TimesFM | 3.29% / 6.87% / 12.83% |
+| Last price kept, as in the main forecast | 3.24% / 6.66% / 12.09% |
+
+After 60 days TimesFM missed by 0.7 points more (0.1 to 1.4). One year holds only five separate stretches of that length, so
+the interval is rough.
+
+12.1% is less than the 14.90% above because prices of large companies move less, not because of the period: on the 112 stocks
+the last price missed by 16.0% for forecasts made in 2025 and by 14.9% for those made in 2026.
 
 ## Stocks
 

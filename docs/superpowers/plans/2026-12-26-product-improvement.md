@@ -29,9 +29,9 @@
 - `GET /api/analytics/search?q=` → `{ query, results: [{ symbol, name, exchange, type }] }`, at most 8, stocks/ETFs/indices/crypto only.
 - Unknown ticker on `/insights`, `/research`, `/history` → HTTP 404 `{ error: 'No stock found for "ZZZZQ". Check the ticker or search by company name.', code: 'SYMBOL_NOT_FOUND' }`. Provider trouble stays 503 with `code: 'PROVIDER_UNAVAILABLE'`.
 - `GET /api/analytics/news?symbol=` → always 200: `{ symbol, status: 'ok'|'empty'|'unavailable', fetchedAt, news: [{ title, url, publishedAt, source, summary }] }`, newest first, at most 20.
-- `GET /api/analytics/insights` → adds `modelBasis: { range: '1y', interval: '1d', bars, asOf }`. `forecast`, `priceTargets`, `conviction`, `directional` always come from that basis; `history`, `signals`, `simulation`, `indicatorSnapshots`, `momentum` still follow the chart range.
+- `GET /api/analytics/insights` → adds `modelBasis: { range: '1y', interval: '1d', bars, asOf }`. `forecast` and `conviction` always come from that basis; `history`, `signals`, `simulation`, `indicatorSnapshots`, `momentum` still follow the chart range.
 - `GET /api/watchlist/quotes` (signed in) → `{ fetchedAt, rows: [{ symbol, price, changePercent, currency, asOf, status: 'ok'|'not_found'|'unavailable' }] }`.
-- `GET /api/analytics/fundamentals` → existing fields plus `sources: { [field]: 'yahoo'|'sec'|'derived' }` and `filing: { form, periodEnd, filed, url } | null`.
+- `GET /api/analytics/fundamentals` → existing fields plus `sources: { [field]: 'yahoo'|'sec'|'derived' }` and `filing: { form, periodEnd, filed, url } | null`. `filingsUnavailable: true` is added while the SEC cannot be read.
 - `GET /api/analytics/second-opinion?symbol=` → `{ symbol, status: 'ok'|'stale'|'missing', model: 'timesfm-2.5', asOf, lastClose, points: [{ date, value, lower, upper }] }`.
 - `GET /api/analytics/news-sentiment?symbol=` → `{ symbol, status: 'ok'|'not_enough'|'stale'|'missing', sentiment, articleCount, asOf }`, `sentiment` in −1..+1.
 - URL state: `/dashboard?tab=overview&symbol=AAPL&range=1y`. URL beats saved preferences; preferences beat defaults.
@@ -39,7 +39,7 @@
 ## Review Focus
 
 - A ticker with a share class (`BRK.B`) or foreign suffix (`RY.TO`): the first maps to `BRK-B`, the second is left alone.
-- A stock listed a few weeks ago: price still draws; score, forecast and direction say there is not enough history.
+- A stock listed a few weeks ago: price still draws; score and forecast say there is not enough history.
 - Settings changed while a request is in flight: the old chart stays visible, dimmed, and the newest request wins.
 - A company that split its stock after its last filing: market cap, EPS and P/E are blank, not off by the split ratio.
 - A headline containing HTML, entities or a `javascript:` link: shown as plain text, and the unsafe link is dropped.
