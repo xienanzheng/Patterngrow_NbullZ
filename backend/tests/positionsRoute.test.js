@@ -75,6 +75,23 @@ describe('GET /api/positions currencies (BT-E13)', () => {
     expect(summary).toMatchObject({ totalCost: null, totalValue: null, totalPnl: null, totalPnlPct: null, excludedFromTotals: 1 });
   });
 
+  it.each([
+    ['VOD.L', 70, 'This cost may be in pence. The price here is in GBP. If so, press Edit and divide the cost by 100.'],
+    ['VOD.L', 0.7, null], // in pounds
+    ['VOD.L', 7, null], // in pounds, and down 89%
+    ['AAPL', 20000, null], // a price that nothing was done to
+  ])('points out a cost that may still be in hundredths: %s at %d', async (symbol, cost, notice) => {
+    expect((await list([position(symbol, 1000, cost)])).rows[0].costNotice).toBe(notice);
+  });
+
+  it('tells a ticker nobody knows from a price that is only missing now', async () => {
+    fetchQuote.mockImplementation(async (symbol) => {
+      throw Object.assign(new Error('No price.'), symbol === 'ZZZZQ' ? { code: 'SYMBOL_NOT_FOUND' } : {});
+    });
+    const { rows } = await list([position('ZZZZQ', 1, 1), position('AAPL', 1, 1)]);
+    expect(rows.map((row) => [row.price, row.notFound])).toEqual([[null, true], [null, false]]);
+  });
+
   it('keeps a US holding without a live price in the cost but not in the gain', async () => {
     // NVDA has no quote. Cost: 10 x 150 + 5 x 100 = 2000. Value and gain cover AAPL alone.
     const { rows, summary } = await list([position('AAPL', 10, 150), position('NVDA', 5, 100)]);
@@ -127,20 +144,29 @@ describe('GET /api/positions SPY figure (BT-E5, BT-E18)', () => {
   });
 
   it('is empty when no holding is in US dollars', async () => {
-    expect((await list([position('VOD.L', 1000, 0.7)])).summary.spyReturnPct).toBeNull();
+    const { summary } = await list([position('VOD.L', 1000, 0.7)]);
+    expect(summary).toMatchObject({ spyReturnPct: null, spyNote: 'Needs a US dollar holding with a price.' });
     expect(fetchYahooHistory).not.toHaveBeenCalledWith('SPY', expect.anything(), '1d');
   });
 
   it.each(['2026-12-26', '2027-01-05'])('is empty when no session has followed %s', async (openedAt) => {
-    expect((await list([position('AAPL', 1, 150, openedAt)])).summary.spyReturnPct).toBeNull();
+    const { summary } = await list([position('AAPL', 1, 150, openedAt)]);
+    expect(summary).toMatchObject({ spyReturnPct: null, spyNote: 'No trading day since the purchase date yet.' });
   });
 
   it('is empty when no position has an open date', async () => {
-    expect((await list([position('AAPL', 1, 150, null)])).summary.spyReturnPct).toBeNull();
+    const { summary } = await list([position('AAPL', 1, 150, null)]);
+    expect(summary).toMatchObject({ spyReturnPct: null, spyNote: 'Needs a purchase date on at least one holding.' });
+  });
+
+  it('says so when the SPY prices are what is missing', async () => {
+    fetchYahooHistory.mockRejectedValue(new Error('Yahoo is down'));
+    const { summary } = await list([position('AAPL', 1, 150)]);
+    expect(summary).toMatchObject({ totalValue: 200, spyReturnPct: null, spyNote: 'SPY prices could not be loaded.' });
   });
 
   it('is 0% on the first session', async () => {
-    expect((await list([position('AAPL', 1, 150, '2026-12-24')])).summary.spyReturnPct).toBe(0);
+    expect((await list([position('AAPL', 1, 150, '2026-12-24')])).summary).toMatchObject({ spyReturnPct: 0, spyNote: null });
   });
 
   it('uses the last session that has a price', async () => {

@@ -26,6 +26,14 @@ function priceInMajorUnit(symbol, quote) {
   return { currency: quote?.currency ?? fromName ?? null, price };
 }
 
+// Costs saved before prices were converted from pence are a hundred times too high. They are never changed here.
+const HUNDREDTHS = { GBP: 'pence', ZAR: 'cents', ILS: 'agorot' };
+function costNotice(costBasis, price, quote) {
+  const major = majorCurrency(quote?.currency);
+  if (!major || !(price > 0) || costBasis / price < 20) return null;
+  return `This cost may be in ${HUNDREDTHS[major]}. The price here is in ${major}. If so, press Edit and divide the cost by 100.`;
+}
+
 const splitCache = createRequestCache();
 
 /** Every known split of a symbol as `{ date, day, ratio }`; empty when they cannot be read. */
@@ -74,6 +82,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
     const positions = data ?? [];
     const symbols = [...new Set(positions.map((p) => p.symbol))].slice(0, QUOTE_CAP);
     const quotes = {};
+    const notFound = new Set();
     const splits = {};
     await Promise.all(symbols.flatMap((symbol) => [
       (async () => {
@@ -82,6 +91,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
         } catch (err) {
           console.warn('Quote unavailable for position', symbol, err.message);
           quotes[symbol] = null;
+          if (err.code === 'SYMBOL_NOT_FOUND') notFound.add(symbol);
         }
       })(),
       (async () => { splits[symbol] = await loadSplits(symbol); })(),
@@ -120,29 +130,36 @@ router.get('/', portfolioLimiter, async (req, res) => {
         openedAt: p.opened_at,
         currency,
         price,
+        notFound: notFound.has(p.symbol),
         cost,
         value,
         pnl: value != null ? value - cost : null,
         pnlPct: value != null && cost > 0 ? ((value - cost) / cost) * 100 : null,
         splitNotice: splitNotice(p, splits[p.symbol] ?? []),
+        costNotice: costNotice(costBasis, price, quotes[p.symbol]),
       };
     });
 
     // SPY shown beside the gain, so it starts from the oldest holding in that gain and not
     // from one left out for its currency or for having no live price.
     let spyReturnPct = null;
-    const earliest = rows
-      .filter((row) => row.currency === 'USD' && row.value != null && row.openedAt)
+    let spyNote = null; // why there is no return
+    const inGain = rows.filter((row) => row.currency === 'USD' && row.value != null);
+    const earliest = inGain.filter((row) => row.openedAt)
       .reduce((min, row) => (!min || row.openedAt < min ? row.openedAt : min), null);
-    if (earliest) {
+    if (!earliest) {
+      spyNote = inGain.length ? 'Needs a purchase date on at least one holding.' : 'Needs a US dollar holding with a price.';
+    } else {
       try {
         const history = await fetchYahooHistory('SPY', pickSpyRange(earliest), '1d');
         const valid = history.filter(hasClose);
         // No session since the open date yet means no return to show.
         const start = valid.find((r) => sessionDate(r) >= earliest);
         if (start) spyReturnPct = ((valid.at(-1).close - start.close) / start.close) * 100;
+        else spyNote = 'No trading day since the purchase date yet.';
       } catch (err) {
         console.warn('SPY benchmark unavailable:', err.message);
+        spyNote = 'SPY prices could not be loaded.';
       }
     }
 
@@ -158,6 +175,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
         unpricedCount,
         excludedFromTotals,
         spyReturnPct,
+        spyNote,
       },
     });
   } catch (error) {

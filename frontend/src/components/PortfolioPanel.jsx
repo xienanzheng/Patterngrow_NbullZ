@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Card, Figure, RetryButton } from './Card';
 import RemoveButton from './RemoveButton';
 import { useAccountData } from '../hooks/useAccountData';
-import { createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
+import { checkSymbol, createPosition, deletePosition, getPositions, updatePosition } from '../services/api';
 import { formatChange, formatDay, formatGain, formatNumber, formatPrice } from '../utils/format';
 import { readHolding, splitText, totalsNotes } from '../utils/portfolio';
 import { BUTTON, directionColor, FIELD, FOCUS, PRIMARY, WIDE } from '../utils/ui';
@@ -23,7 +23,7 @@ function Field({ label, ...props }) {
 const NUMBER = { type: 'number', inputMode: 'decimal', min: '0', step: 'any' };
 
 function Totals({ summary }) {
-  const { totalCost, totalValue, totalPnl, totalPnlPct, spyReturnPct } = summary;
+  const { totalCost, totalValue, totalPnl, totalPnlPct, spyReturnPct, spyNote } = summary;
   const money = (value) => formatPrice(value, 'USD');
   return (
     <Card title="Total of the US dollar holdings">
@@ -31,7 +31,7 @@ function Totals({ summary }) {
         <Figure label="Cost" value={money(totalCost)} />
         <Figure label="Value now" value={money(totalValue)} />
         <Figure label="Gain" value={formatGain(totalPnl, 'USD')} note={totalPnlPct == null ? null : formatChange(totalPnlPct)} className={directionColor(totalPnl)} />
-        <Figure label="SPY" value={formatChange(spyReturnPct)} note="S&P 500 ETF return since the oldest holding in this gain" className={directionColor(spyReturnPct)} />
+        <Figure label="SPY" value={formatChange(spyReturnPct)} note={spyNote ?? 'S&P 500 ETF return since the oldest holding in this gain'} className={directionColor(spyReturnPct)} />
       </dl>
       <p className="mt-3 text-xs leading-relaxed text-zinc-400">{totalsNotes(summary).join(' ')} Gains and returns exclude dividends.</p>
     </Card>
@@ -61,7 +61,7 @@ function EditRow({ row, onSave, onClose }) {
 }
 
 function Holding({ row, onEdit, onRemove }) {
-  const { id, symbol, shares, costBasis, currency, price, value, pnl, pnlPct, openedAt } = row;
+  const { id, symbol, shares, costBasis, currency, price, notFound, value, pnl, pnlPct, openedAt } = row;
   // Under the value on phones, where a column of its own would not fit.
   const gain = pnl == null ? null : (
     <span className={`font-medium ${directionColor(pnl)}`}>
@@ -80,7 +80,7 @@ function Holding({ row, onEdit, onRemove }) {
       <td className={`${CELL} ${FROM_SM}`}>{formatPrice(costBasis, currency)}</td>
       <td className={`${CELL} ${FROM_SM}`}>{formatPrice(price, currency)}</td>
       <td className={`${CELL} whitespace-nowrap`}>
-        {price == null ? <span className="text-xs text-zinc-400">Price not available</span> : formatPrice(value, currency)}
+        {price == null ? <span className="text-xs text-zinc-400">{notFound ? 'Ticker not found' : 'Price not available'}</span> : formatPrice(value, currency)}
         <span className="block sm:hidden">{gain}</span>
       </td>
       <td className={`${CELL} ${FROM_SM} whitespace-nowrap`}>{gain}</td>
@@ -98,6 +98,7 @@ export default function PortfolioPanel({ accessToken }) {
   const { data, error, reload } = useAccountData(getPositions, accessToken);
   const [form, setForm] = useState(EMPTY);
   const [message, setMessage] = useState('');
+  const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const field = (key) => ({ value: form[key], onChange: (event) => setForm((prev) => ({ ...prev, [key]: event.target.value })) });
 
@@ -116,17 +117,21 @@ export default function PortfolioPanel({ accessToken }) {
     return saved;
   };
 
-  const add = (event) => {
+  const add = async (event) => {
     event.preventDefault();
+    if (adding) return;
     const { holding, problem } = readHolding(form);
     if (problem) {
       setMessage(problem);
       return;
     }
-    change(async () => {
+    setAdding(true);
+    await change(async () => {
+      await checkSymbol(holding.symbol);
       await createPosition(holding, accessToken);
       setForm(EMPTY);
     }, `Added ${holding.symbol}.`);
+    setAdding(false);
   };
 
   const stopEditing = (id) => {
@@ -176,7 +181,9 @@ export default function PortfolioPanel({ accessToken }) {
                   onEdit={() => { setMessage(''); setEditingId(row.id); }}
                   onRemove={() => change(() => deletePosition(row.id, accessToken), `Removed ${row.symbol}.`)}
                 />
-                {row.splitNotice ? <tr><td colSpan={7} className="pb-2 text-xs leading-relaxed text-amber-200">{splitText(row.splitNotice)}</td></tr> : null}
+                {[row.costNotice, row.splitNotice ? splitText(row.splitNotice) : null].filter(Boolean).map((notice) => (
+                  <tr key={notice}><td colSpan={7} className="pb-2 text-xs leading-relaxed text-amber-200">{notice}</td></tr>
+                ))}
                 {editingId === row.id ? <EditRow row={row} onSave={(values) => saveEdit(row, values)} onClose={() => stopEditing(row.id)} /> : null}
               </tbody>
             ))}
@@ -191,7 +198,7 @@ export default function PortfolioPanel({ accessToken }) {
           <Field label="Shares" {...NUMBER} {...field('shares')} />
           <Field label="Cost per share" {...NUMBER} {...field('costBasis')} />
           <Field label="Bought on (optional)" type="date" {...field('openedAt')} />
-          <button type="submit" className={`col-span-2 md:col-span-1 ${PRIMARY}`}>Add</button>
+          <button type="submit" aria-disabled={adding} className={`col-span-2 md:col-span-1 ${PRIMARY}`}>{adding ? 'Adding…' : 'Add'}</button>
         </form>
         <p className="mt-2 text-xs leading-relaxed text-zinc-400">Give the cost in the currency the stock trades in; for London that is pounds, not pence. Nothing here is connected to a broker.</p>
       </Card>
