@@ -1,6 +1,6 @@
 import express from 'express';
 import {
-  fetchSnapshots, gradeSnapshots, isForecastRecordingConfigured, logForecastSnapshot, RECORDED_HORIZON,
+  DAILY_JOB_MODEL, fetchSnapshots, gradeSnapshots, isForecastRecordingConfigured, logForecastSnapshot, RECORDED_HORIZON, RECORDED_MODELS,
 } from '../utils/accountability.js';
 import { buildAssistantContext } from '../utils/assistantContext.js';
 import { requireAdmin, requireAuth } from '../utils/authMiddleware.js';
@@ -14,7 +14,9 @@ import {
   fetchFundamentals, fetchPolygonDetails, fetchQuote, fetchYahooHistory, normalizeSymbol,
 } from '../utils/marketData.js';
 import { getTickerMetadata, listFacetOptions, listMetadata, upsertMetadataRows } from '../utils/metadata.js';
-import { getNewsSentiment, getSecondOpinion } from '../utils/modelOutputs.js';
+import {
+  getNewsSentiment, getSecondOpinion, isFollowedBy, noNewsSentiment, noSecondOpinion,
+} from '../utils/modelOutputs.js';
 import { getNews } from '../utils/news.js';
 import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
 import { sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
@@ -212,15 +214,17 @@ router.get('/news', async (req, res) => {
 });
 
 // What the daily job saved for a symbol. Always 200 for a possible ticker; `status` says what there is.
-const savedOutput = (read) => async (req, res) => {
+const savedOutput = (read, nothing) => async (req, res) => {
   try {
-    res.json(await read(validateResearchQuery({ symbol: req.query.symbol }).symbol));
+    const { symbol } = validateResearchQuery({ symbol: req.query.symbol });
+    const [followed, saved] = await Promise.all([isFollowedBy(req.user.id, symbol), read(symbol)]);
+    res.json(followed ? saved : nothing(symbol));
   } catch (error) {
     sendMarketDataError(res, error, 'This is unavailable. Please try again shortly.');
   }
 };
-router.get('/second-opinion', savedOutput(getSecondOpinion));
-router.get('/news-sentiment', savedOutput(getNewsSentiment));
+router.get('/second-opinion', requireAuth, savedOutput(getSecondOpinion, noSecondOpinion));
+router.get('/news-sentiment', requireAuth, savedOutput(getNewsSentiment, noNewsSentiment));
 
 router.get('/insights', async (req, res) => {
   try {
@@ -294,7 +298,7 @@ router.get('/insights', async (req, res) => {
   }
 });
 
-router.get('/accountability', async (req, res) => {
+router.get('/accountability', requireAuth, async (req, res) => {
   try {
     const { symbol } = req.query;
     if (!symbol) {
@@ -304,7 +308,10 @@ router.get('/accountability', async (req, res) => {
     const nothingGraded = { symbol: normalized, rows: [], models: {} };
     let snapshots;
     try {
-      snapshots = await fetchSnapshots(normalized);
+      const followed = await isFollowedBy(req.user.id, normalized);
+      snapshots = await fetchSnapshots(normalized, {
+        models: followed ? RECORDED_MODELS : RECORDED_MODELS.filter((model) => model !== DAILY_JOB_MODEL),
+      });
     } catch {
       console.warn('forecast_log read unavailable.');
       return res.json({ ...nothingGraded, note: 'The saved forecasts could not be read.' });

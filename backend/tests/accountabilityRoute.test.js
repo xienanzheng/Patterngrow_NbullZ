@@ -11,6 +11,7 @@ for (let time = Date.parse('2026-12-24T14:30:00Z'); times.length < 300; time -= 
 let asked;
 let answer;
 let saved;
+let followed;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-26T12:00:00Z') });
@@ -36,7 +37,12 @@ beforeEach(() => {
   saved = [{
     snapshot_date: '2026-08-03', forecast_model: 'drift', horizon: 60, last_close: 300, base: 330, lower: 280, upper: 390,
   }];
-  vi.spyOn(supabaseAdmin, 'from').mockImplementation(() => {
+  followed = ['AAPL'];
+  vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
+  vi.spyOn(supabaseAdmin, 'from').mockImplementation((table) => {
+    if (table === 'watchlists') {
+      return { select: () => ({ eq: () => ({ abortSignal: async () => ({ data: followed.map((symbol) => ({ symbol })), error: null }) }) }) };
+    }
     let model;
     const query = { eq: (column, value) => { if (column === 'forecast_model') model = value; return query; } };
     for (const step of ['select', 'lte', 'order', 'limit']) query[step] = () => query;
@@ -52,7 +58,7 @@ afterEach(() => {
 });
 
 const read = async () => {
-  const response = await request(app).get('/api/analytics/accountability?symbol=aapl');
+  const response = await request(app).get('/api/analytics/accountability?symbol=aapl').set('Authorization', 'Bearer made-up');
   expect(response.status).toBe(200);
   return response.body;
 };
@@ -71,6 +77,14 @@ describe('GET /api/analytics/accountability', () => {
     });
     // Two years hold every split since the oldest forecast that is graded.
     expect(asked).toEqual(['2y 1d']);
+  });
+
+  it('needs a sign-in, and shows the forecasts of the daily job only to somebody who follows the stock', async () => {
+    saved.push({ ...saved[0], forecast_model: 'timesfm-2.5' });
+    expect((await request(app).get('/api/analytics/accountability?symbol=aapl')).status).toBe(401);
+    expect(Object.keys((await read()).models)).toEqual(['timesfm-2.5', 'drift']);
+    followed = ['MSFT'];
+    expect(Object.keys((await read()).models)).toEqual(['drift']);
   });
 
   it('asks for no prices when nothing was saved', async () => {

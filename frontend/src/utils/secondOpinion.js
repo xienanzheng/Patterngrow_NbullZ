@@ -48,7 +48,7 @@ export function secondOpinionView(symbol, saved, basis) {
   if (status === 'stale') return { missing: `The last second opinion is from ${formatDay(asOf)}, too old to show.` };
   // 'missing' also covers a table the server could not read, so this does not say that none was saved.
   if (status !== 'ok' || !asOf || !(lastClose > 0) || !points?.length) {
-    return { missing: `There is no second opinion for ${symbol} right now. TimesFM runs on weekday evenings, for stocks on a watchlist.` };
+    return { missing: `There is no second opinion for ${symbol} right now. TimesFM runs on weekday evenings, for stocks on your watchlist.` };
   }
   if (!fitsPrices(saved, basis)) {
     return { missing: `The second opinion of ${formatDay(asOf)} is not shown. It was made at a price of ${formatPrice(lastClose)}, which does not fit the prices here. That happens when a stock splits.` };

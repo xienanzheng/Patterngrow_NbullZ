@@ -198,7 +198,7 @@ describe('fetchSnapshots', () => {
   });
 
   it('takes the newest forecasts that can be due, and as many of every model', async () => {
-    const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
+    const rows = await fetchSnapshots('AAPL', { now: new Date('2026-12-24T22:00:00Z') });
     const byModel = Map.groupBy(rows, (row) => row.forecast_model);
     expect([...byModel].map(([model, list]) => [model, list.length])).toEqual([
       ['steady', 144], ['timesfm-2.5', 144], ['drift', 144], ['ar', 144], ['montecarlo', 144],
@@ -214,7 +214,7 @@ describe('fetchSnapshots', () => {
 
   it('leaves out other stocks and forecasts of another length', async () => {
     table.push(saved('2026-09-01', { symbol: 'MSFT', horizon: 60 }), saved('2026-09-01', { symbol: 'AAPL', horizon: 5 }));
-    const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
+    const rows = await fetchSnapshots('AAPL', { now: new Date('2026-12-24T22:00:00Z') });
     expect(rows.every((row) => row.symbol === 'AAPL' && row.horizon === 60)).toBe(true);
     expect(await fetchSnapshots('NONE')).toEqual([]);
   });
@@ -222,7 +222,7 @@ describe('fetchSnapshots', () => {
   it('takes forecasts saved under a retired name too', async () => {
     const retired = ['holt', 'simple', 'arima', 'prophet'];
     table = retired.map((forecast_model) => saved('2026-09-01', { symbol: 'AAPL', forecast_model, horizon: 60 }));
-    const rows = await fetchSnapshots('AAPL', new Date('2026-12-24T22:00:00Z'));
+    const rows = await fetchSnapshots('AAPL', { now: new Date('2026-12-24T22:00:00Z') });
     expect(rows.map((row) => row.forecast_model)).toEqual(retired);
   });
 

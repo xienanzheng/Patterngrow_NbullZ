@@ -40,15 +40,15 @@ function Parts({ title, parts }) {
 }
 
 /** The score with the news of the last week added, on a line of its own. It stays while it is loaded again. */
-function NewsLine({ symbol, score, refresh }) {
+function NewsLine({ symbol, score, refresh, accessToken }) {
   const [answer, setAnswer] = useState(null); // { symbol, saved } or { symbol, failed }
   useEffect(() => {
     const controller = new AbortController();
-    getNewsSentiment(symbol, { signal: controller.signal })
+    getNewsSentiment(symbol, { signal: controller.signal, token: accessToken })
       .then((saved) => setAnswer({ symbol, saved }))
       .catch(() => { if (!controller.signal.aborted) setAnswer({ symbol, failed: true }); });
     return () => controller.abort();
-  }, [symbol, refresh]);
+  }, [symbol, refresh, accessToken]);
   const { saved, failed } = answer?.symbol === symbol ? answer : {};
   const view = newsScoreView(score, saved);
   if (!view && !failed) return null;
@@ -64,7 +64,7 @@ function NewsLine({ symbol, score, refresh }) {
 }
 
 /** `refresh` is a number: when it changes, the news score is asked for again. */
-export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, refresh = 0, loading, ...props }) {
+export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, refresh = 0, accessToken, loading, ...props }) {
   const view = scoreView(conviction);
   return (
     <Card title="Signal score" aside={<span className="text-xs text-zinc-400">−1 to +1</span>} {...props}>
@@ -77,7 +77,7 @@ export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, 
             <span className="text-base font-medium text-zinc-100">{conviction.label}</span>
           </p>
           <ScoreAxis score={conviction.score} />
-          <NewsLine symbol={symbol} score={conviction.score} refresh={refresh} />
+          <NewsLine symbol={symbol} score={conviction.score} refresh={refresh} accessToken={accessToken} />
           <div className="mt-3 space-y-3">
             <Parts title="Pushed it up" parts={view.up} />
             <Parts title="Pushed it down" parts={view.down} />

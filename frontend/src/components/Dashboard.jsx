@@ -255,7 +255,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   useEffect(() => {
     if (!ready) return undefined;
     let cancelled = false;
-    getAccountability(symbol)
+    getAccountability(symbol, accessTokenRef.current)
       .then((answer) => answer, () => null)
       .then((answer) => { if (!cancelled) setRecord({ request: recordRequest, answer }); });
     return () => {
@@ -287,7 +287,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     [payload],
   );
 
-  const second = useSecondOpinion(symbol, { ready, refresh: refreshCount });
+  const second = useSecondOpinion(symbol, { ready, refresh: refreshCount, token: accessToken });
   const modelBasis = payload?.modelBasis;
   const { opinion = null, missing: opinionMissing } = useMemo(
     () => (second.loaded ? secondOpinionView(symbol, second.saved, modelBasis) : {}),
@@ -475,7 +475,7 @@ export default function Dashboard({ user, session, onSignOut }) {
           {failed ? null : (
             <>
               <div aria-busy={insightsLoading} className={dimClass}>
-                <ScoreCard symbol={symbol} conviction={payload?.conviction} calculatedAt={payload?.generatedAt} pricesTo={modelDay(payload ?? undefined)} refresh={refreshCount} loading={waiting} />
+                <ScoreCard symbol={symbol} conviction={payload?.conviction} calculatedAt={payload?.generatedAt} pricesTo={modelDay(payload ?? undefined)} refresh={refreshCount} accessToken={accessToken} loading={waiting} />
               </div>
               <div aria-busy={insightsLoading} className={dimClass}>
                 <ForecastCard

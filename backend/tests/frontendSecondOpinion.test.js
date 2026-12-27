@@ -63,7 +63,7 @@ describe('what the page says about the second opinion', () => {
   // The server also answers 'missing' when it cannot read its table, so the page must not say that nothing is saved.
   it('does not say why there is none, because it cannot know', () => {
     expect(secondOpinionView('TSLA', saved({ status: 'missing', asOf: null, lastClose: null, points: [] }), prices()))
-      .toEqual({ missing: 'There is no second opinion for TSLA right now. TimesFM runs on weekday evenings, for stocks on a watchlist.' });
+      .toEqual({ missing: 'There is no second opinion for TSLA right now. TimesFM runs on weekday evenings, for stocks on your watchlist.' });
   });
 
   it('never calls a failed request an empty one', () => {
@@ -138,12 +138,12 @@ describe('its points on the chart', () => {
 });
 
 describe('the request', () => {
-  it('names the symbol and can be cancelled', async () => {
+  it('names the symbol, is signed in and can be cancelled', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(saved()), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const { signal } = new AbortController();
-    expect(await getSecondOpinion('^GSPC', { signal })).toEqual(saved());
+    expect(await getSecondOpinion('^GSPC', { signal, token: 'made-up' })).toEqual(saved());
     expect(fetchMock.mock.calls[0][0]).toBe('/api/analytics/second-opinion?symbol=%5EGSPC');
-    expect(fetchMock.mock.calls[0][1].signal).toBe(signal);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ signal, headers: { Authorization: 'Bearer made-up' } });
   });
 });

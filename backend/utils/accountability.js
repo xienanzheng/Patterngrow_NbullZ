@@ -8,7 +8,7 @@ import { addTradingDays, isFinishedSession, tradingCalendar } from './tradingDay
 
 // One length only, so that a model's hit rates are about one thing. jobs/daily/run.py saves the same.
 export const RECORDED_HORIZON = 60;
-const DAILY_JOB_MODEL = 'timesfm-2.5';
+export const DAILY_JOB_MODEL = 'timesfm-2.5';
 // Every name a forecast was ever saved under.
 export const RECORDED_MODELS = [FORECAST_MODEL, DAILY_JOB_MODEL, ...RETIRED_MODELS];
 // 120 price dates old enough to grade, after up to 24 that are not (see fetchSnapshots).
@@ -120,11 +120,11 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
   return { rows, models };
 }
 
-/** Saved forecasts that can have reached their date, newest first and as many of every model. */
-export async function fetchSnapshots(symbol, now = new Date()) {
+/** Saved forecasts of these models that can have reached their date, newest first and as many of every model. */
+export async function fetchSnapshots(symbol, { models = RECORDED_MODELS, now = new Date() } = {}) {
   // Sixty sessions are 60 days for crypto and at least 84 for a stock, whose newest 24 days grading leaves out.
   const newest = new Date(now.getTime() - RECORDED_HORIZON * 86_400_000).toISOString().slice(0, 10);
-  const byModel = await Promise.all(RECORDED_MODELS.map(async (model) => {
+  const byModel = await Promise.all(models.map(async (model) => {
     const { data, error } = await supabaseAdmin
       .from('forecast_log')
       .select('*')

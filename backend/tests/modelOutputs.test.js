@@ -16,16 +16,18 @@ let tables;
 let selected;
 let failure;
 beforeEach(() => {
-  tables = { model_forecasts: [], news_sentiment: [] };
+  tables = { model_forecasts: [], news_sentiment: [], watchlists: [{ user_id: 'owner', symbol: 'BRK.B' }, { user_id: 'owner', symbol: 'AAPL' }] };
   selected = {};
   failure = null;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async (token) => ({ data: { user: { id: token } }, error: null }));
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No network in tests'));
   // Answers like the database: filters, sorts and only then limits.
   vi.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
     let rows = [...tables[name]];
     const query = {
       select: (columns) => { selected[name] = columns; return query; },
+      eq: (column, value) => { rows = rows.filter((row) => row[column] === value); return query; },
       match: (values) => { rows = rows.filter((row) => Object.entries(values).every(([column, value]) => row[column] === value)); return query; },
       order: (column, { ascending }) => { rows.sort((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column])); return query; },
       limit: (count) => { rows = rows.slice(0, count); return query; },
@@ -120,13 +122,37 @@ describe('news sentiment', () => {
 });
 
 describe('the two routes', () => {
+  const ask = (path, user = 'owner') => {
+    const asked = request(app).get(`/api/analytics/${path}`);
+    return user ? asked.set('Authorization', `Bearer ${user}`) : asked;
+  };
+
+  // The job works for every watchlist, so an answer would tell which tickers somebody follows.
+  it('answer only the person who follows the stock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: FIFTH_SESSION });
+    try {
+      tables.model_forecasts = [forecast(AS_OF)];
+      tables.news_sentiment = [news(AS_OF)];
+      for (const path of ['second-opinion?symbol=brk.b', 'news-sentiment?symbol=brk.b']) {
+        expect((await ask(path, null)).status).toBe(401);
+        expect((await ask(path)).body).toMatchObject({ symbol: 'BRK-B', status: 'ok', asOf: AS_OF });
+        const other = await ask(path, 'somebody');
+        expect(other.body).toMatchObject({ symbol: 'BRK-B', status: 'missing', asOf: null });
+        // The same as for a stock the job has not done.
+        expect(other.body).toEqual({ ...(await ask(path.replace('brk.b', 'MSFT'))).body, symbol: 'BRK-B' });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['the table does not exist', () => ({ data: null, error: { code: '42P01', message: 'relation missing at secret-host' } })],
     ['the database does not answer', () => { throw new Error('timeout at secret-host'); }],
   ])('answer "missing" when %s', async (_label, answer) => {
     failure = answer;
     for (const path of ['second-opinion', 'news-sentiment']) {
-      const response = await request(app).get(`/api/analytics/${path}?symbol=brk.b`);
+      const response = await ask(`${path}?symbol=brk.b`);
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ symbol: 'BRK-B', status: 'missing' });
       expect(response.text + JSON.stringify(console.warn.mock.calls)).not.toContain('secret-host');
@@ -144,7 +170,7 @@ describe('the two routes', () => {
 
   it.each(['', '?symbol=', '?symbol=not%20a%20ticker'])('refuse a missing or impossible symbol (%s)', async (query) => {
     for (const path of ['second-opinion', 'news-sentiment']) {
-      expect((await request(app).get(`/api/analytics/${path}${query}`)).status).toBe(400);
+      expect((await ask(`${path}${query}`)).status).toBe(400);
     }
     expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });

@@ -83,12 +83,12 @@ export function getNews(symbol) {
   return request(`/api/analytics/news?symbol=${encodeURIComponent(symbol)}`);
 }
 
-export function getSecondOpinion(symbol, { signal } = {}) {
-  return request(`/api/analytics/second-opinion?symbol=${encodeURIComponent(symbol)}`, { signal });
+export function getSecondOpinion(symbol, { signal, token } = {}) {
+  return request(`/api/analytics/second-opinion?symbol=${encodeURIComponent(symbol)}`, { signal, token });
 }
 
-export function getNewsSentiment(symbol, { signal } = {}) {
-  return request(`/api/analytics/news-sentiment?symbol=${encodeURIComponent(symbol)}`, { signal });
+export function getNewsSentiment(symbol, { signal, token } = {}) {
+  return request(`/api/analytics/news-sentiment?symbol=${encodeURIComponent(symbol)}`, { signal, token });
 }
 
 export function getInsights(symbol, { signal, token, ...options } = {}) {
@@ -160,8 +160,8 @@ export function uploadMetadataCsv(csv, token) {
   });
 }
 
-export function getAccountability(symbol) {
-  return request(`/api/analytics/accountability?symbol=${encodeURIComponent(symbol)}`);
+export function getAccountability(symbol, token) {
+  return request(`/api/analytics/accountability?symbol=${encodeURIComponent(symbol)}`, { token });
 }
 
 export function getEvaluation(symbol, options = {}) {
