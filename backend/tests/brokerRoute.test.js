@@ -25,6 +25,10 @@ const MOOMOO = {
   id: 'moomoo', name: 'moomoo', kind: 'oauth', terms: null, beforeSignIn: expect.stringContaining('start unticked'),
   afterDisconnect: { text: expect.stringContaining('developer console'), url: 'https://open.moomoo.com/dashboard' },
 };
+const INTERACTIVE_BROKERS = {
+  id: 'ibkr', name: 'Interactive Brokers', kind: 'oauth', terms: null, beforeSignIn: expect.stringContaining('Choose Review & Approve on their page.'),
+  signInProblems: { mode: expect.stringContaining('Connect again and choose Review & Approve.') },
+};
 const SNAPTRADE_KEYS = { clientId: 'test-key-client', consumerKey: 'test-secret-consumer' };
 const ACCOUNT = { id: 'acc-1', account_number: 'PA3TEST1234', status: 'ACTIVE', currency: 'USD', equity: '10250.50', cash: '250.5', buying_power: '500' };
 const PAPER_ACCOUNT = {
@@ -149,7 +153,7 @@ describe('GET /connections', () => {
         { broker: 'alpaca', isPaper: true, label: null, connectedAt: expect.any(String), needsSignIn: false, signInEnds: null },
         { broker: 'fake', isPaper: false, label: null, connectedAt: expect.any(String), needsSignIn: false, signInEnds: null },
       ],
-      brokers: [{ ...ALPACA, paperOnly: false }, { ...SNAPTRADE, paperOnly: false }, { ...MOOMOO, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
+      brokers: [{ ...ALPACA, paperOnly: false }, { ...SNAPTRADE, paperOnly: false }, { ...MOOMOO, paperOnly: false }, { ...INTERACTIVE_BROKERS, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
     });
     isClean(res.text);
   });

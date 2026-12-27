@@ -58,8 +58,8 @@ router.get('/connections', route(async (req, res) => {
     connections,
     brokers: adapters
       .filter(({ id }) => realAccounts || id === PRACTICE_BROKER)
-      .map(({ id, name, kind, fields, terms, beforeSignIn, afterDisconnect }) => (
-        { id, name, kind, fields, terms, beforeSignIn, afterDisconnect, paperOnly: !realAccounts })),
+      .map(({ id, name, kind, fields, terms, beforeSignIn, signInProblems, afterDisconnect }) => (
+        { id, name, kind, fields, terms, beforeSignIn, signInProblems, afterDisconnect, paperOnly: !realAccounts })),
   });
 }));
 

@@ -1,12 +1,11 @@
 import { createRequestCache } from '../utils/requestCache.js';
 import { BrokerError, cleanText, logCause } from './errors.js';
 import { money, number } from './numbers.js';
-import { checkCash, checkHeld } from './orderRules.js';
+import { checkCash, checkHeld, DELAYED_PRICE } from './orderRules.js';
 import { snaptradeClient } from './snaptradeClient.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const MINUTE = 60_000;
-const DELAYED = 'This price may be delayed.'; // SnapTrade gives no time with a price
 const NOT_CHECKED = "SnapTrade could not check this order with your broker. The value is this site's own estimate.";
 const MISMATCH = "Your broker's answer does not match what you confirmed. Check this order in your broker's app now.";
 
@@ -293,7 +292,7 @@ export default {
       },
       price,
       fees,
-      warnings: [DELAYED, ...warnings],
+      warnings: [DELAYED_PRICE, ...warnings], // SnapTrade gives no time with a price
       expiresAt: null,
       ref: { universalSymbolId: stock.id },
     };

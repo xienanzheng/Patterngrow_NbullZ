@@ -116,6 +116,11 @@ describe('signing in', () => {
   ])('keeps the grant "%s": %j', (scope, isKept) => {
     expect(moomoo.oauth.granted(scope)).toEqual({ ok: isKept, problem: isKept ? null : `moomoo did not let this site see an account. ${TICK}`, revoke: false });
   });
+
+  it.each([undefined, null])('takes a grant that names nothing (%j) for what was asked for', (stated) => {
+    expect(moomoo.oauth.granted(stated, 'trade:read').ok).toBe(true);
+    expect(moomoo.oauth.granted(stated, 'quote:read').ok).toBe(false);
+  });
 });
 
 describe('listAccounts', () => {

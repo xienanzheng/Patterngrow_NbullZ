@@ -211,7 +211,8 @@ export default {
     issuer: null,
     daysUntilSignIn: 14,
     /** Without orders the holdings are still of use, so only an account is needed. */
-    granted(scope) {
+    granted(stated, asked) {
+      const scope = stated ?? asked; // no scope in the answer means the one asked for
       const ok = has(scope, 'trade:read');
       return { ok, problem: ok ? null : `moomoo did not let this site see an account. ${TICK}`, revoke: false };
     },

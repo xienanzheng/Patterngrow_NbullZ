@@ -207,7 +207,7 @@ describe('coming back from the broker', () => {
       resource: 'https://broker.test/api',
     }]);
     expect(fetch.mock.lastCall[1]).toMatchObject({ method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-    expect(fake.oauth.granted).toHaveBeenCalledExactlyOnceWith('read trade');
+    expect(fake.oauth.granted).toHaveBeenCalledExactlyOnceWith('read trade', 'read trade');
     expect(stored()).toEqual([expect.objectContaining({
       user_id: userId, broker: 'fake', is_paper: false, needs_sign_in: false, token_version: 0, sign_in_ends_at: at(14 * DAY), key_id: null,
     })]);
@@ -227,12 +227,35 @@ describe('coming back from the broker', () => {
     expect(sha256(sentTo(TOKEN)[0].code_verifier)).toBe(query.get('code_challenge'));
   });
 
-  it.each([undefined, null])('takes the scope that was asked for when the broker names %s, and no day when a sign-in does not end', async (scope) => {
+  it.each([undefined, null])('stores the scope that was asked for when the broker names %s, and no day when a sign-in does not end', async (scope) => {
     answers[TOKEN] = json(tokens(1, { scope }));
     fake.oauth.daysUntilSignIn = null;
     expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(OK);
-    expect(fake.oauth.granted).toHaveBeenCalledExactlyOnceWith('read trade');
+    expect(fake.oauth.granted).toHaveBeenCalledExactlyOnceWith(scope, 'read trade'); // whether that is enough is for the adapter to say
+    expect((await openConnection(userId, 'fake')).credentials.scope).toBe('read trade');
     expect(stored()).toEqual([expect.objectContaining({ sign_in_ends_at: null })]);
+  });
+
+  describe('where the adapter checks a new connection', () => {
+    const REVOKED = [{ token: 'test-refresh-1', token_type_hint: 'refresh_token', client_id: 'client-1' }];
+
+    it('stores what it gives with the tokens, also after they are renewed', async () => {
+      fake.oauth.check = vi.fn(async () => ({ seen: 'this' }));
+      expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(OK);
+      expect(fake.oauth.check).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accessToken: 'test-access-1', scope: 'read trade' }));
+      answers[TOKEN] = json(tokens(2));
+      expect(await freshToken(userId, fake, 'test-access-1')).toBe('test-access-2');
+      expect((await openConnection(userId, 'fake')).credentials).toMatchObject({ accessToken: 'test-access-2', seen: 'this' });
+    });
+
+    it.each([
+      ['mode', new BrokerError('SIGN_IN_AGAIN', 'Another mode.', { cause: { code: 'OTHER_MODE' } })], ['failed', new BrokerError('UNREACHABLE')], ['failed', new TypeError('test-access-1')],
+    ])('stores nothing, takes the access back and says "%s" when it throws', async (result, error) => {
+      fake.oauth.check = async () => { expect(stored()).toEqual([]); throw error; };
+      expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(`/dashboard?tab=trading&broker=fake&signin=${result}`);
+      expect(sentTo(REVOKE)).toEqual(REVOKED);
+      expect(stored()).toEqual([]);
+    });
   });
 
   it('takes the place of a connection that needs a new sign-in', async () => {
@@ -305,7 +328,7 @@ describe('coming back from the broker', () => {
     expect(JSON.stringify(console.warn.mock.calls)).not.toContain(verifier);
   });
 
-  it.each([[true, [{ token: 'test-refresh-1', client_id: 'client-1' }]], [false, []]])('saves nothing of a grant the adapter does not want, and takes it back when it says so (%j)', async (revoke, revoked) => {
+  it.each([[true, [{ token: 'test-refresh-1', token_type_hint: 'refresh_token', client_id: 'client-1' }]], [false, []]])('saves nothing of a grant the adapter does not want, and takes it back when it says so (%j)', async (revoke, revoked) => {
     fake.oauth.granted.mockReturnValue({ ok: false, problem: 'It may send orders by itself.', revoke });
     expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(FAILED);
     expect(stored()).toEqual([]);
@@ -404,6 +427,20 @@ describe('freshToken', () => {
     expect(stored()).toEqual([expect.objectContaining({ needs_sign_in: true, token_version: 0 })]);
     await expect(fresh()).rejects.toThrow(withCode('SIGN_IN_AGAIN'));
     expect(sentTo(TOKEN)).toHaveLength(1);
+  });
+
+  it('looks at what was granted after each renewal too, against what was granted before', async () => {
+    await connect(0, { scope: 'read' });
+    await fresh();
+    expect(fake.oauth.granted).toHaveBeenCalledExactlyOnceWith('read trade', 'read');
+  });
+
+  it.each([[true, [{ token: 'test-refresh-2', token_type_hint: 'refresh_token', client_id: 'client-1' }]], [false, []]])('ends the connection when a renewal grants what the adapter does not want (%j)', async (revoke, revoked) => {
+    await connect();
+    fake.oauth.granted.mockReturnValue({ ok: false, problem: 'It may send orders by itself.', revoke });
+    await expect(fresh()).rejects.toThrow(withCode('SIGN_IN_AGAIN'));
+    expect(sentTo(REVOKE)).toEqual(revoked);
+    expect(stored()).toEqual([expect.objectContaining({ needs_sign_in: true, token_version: 0 })]);
   });
 
   it('takes over a lease that was never released, after its 30 seconds', async () => {
@@ -509,6 +546,16 @@ describe('a broker with tokens, once it is open', () => {
     expect(stored()[0].needs_sign_in).toBe(true);
   });
 
+  it.each(['listAccounts', 'place'])('gives the access back at once when %s finds another mode', async (method) => {
+    const opened = await open();
+    fake[method] = vi.fn(async () => { throw new BrokerError('SIGN_IN_AGAIN', 'Another mode.', { cause: { code: 'OTHER_MODE' } }); });
+    await expect(opened.ask(method)).rejects.toThrow(withCode('SIGN_IN_AGAIN', 'Another mode.'));
+    expect(fake[method]).toHaveBeenCalledTimes(1);
+    expect(sentTo(TOKEN)).toEqual([]);
+    expect(sentTo(REVOKE)).toEqual([{ token: 'test-refresh-1', token_type_hint: 'refresh_token', client_id: 'client-1' }]);
+    expect(stored()[0].needs_sign_in).toBe(true);
+  });
+
   it('is not opened for a user who is not listed any more, and nothing is renewed', async () => {
     await open();
     vi.stubEnv('BROKER_OWNER_IDS', '');
@@ -531,7 +578,7 @@ describe('disconnecting', () => {
 
   it('takes the access back at a broker that has an address for that', async () => {
     expect((await disconnect()).status).toBe(204);
-    expect(sentTo(REVOKE)).toEqual([{ token: 'test-refresh-1', client_id: 'client-1' }]);
+    expect(sentTo(REVOKE)).toEqual([{ token: 'test-refresh-1', token_type_hint: 'refresh_token', client_id: 'client-1' }]);
     expect(stored()).toEqual([]);
     expect(console.warn).not.toHaveBeenCalled();
   });

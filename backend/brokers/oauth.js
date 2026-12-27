@@ -126,34 +126,44 @@ function toCredentials(answer, before) {
   if (!isText(accessToken) || !isText(refreshToken) || !(number(seconds) > 0)) {
     throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'NO_TOKENS' } });
   }
-  return { clientId: before.clientId, accessToken, refreshToken, expiresAt: Date.now() + seconds * SECOND, scope: scope ?? before.scope };
+  return { ...before, accessToken, refreshToken, expiresAt: Date.now() + seconds * SECOND, scope: scope ?? before.scope };
 }
 
 /** Never fails: this site forgets the tokens in any case. */
-async function revoke({ revokeUrl }, { refreshToken, clientId }) {
+export async function revoke({ revokeUrl }, { refreshToken, clientId }) {
   try {
-    await ask(revokeUrl, new URLSearchParams({ token: refreshToken, client_id: clientId }));
+    await ask(revokeUrl, new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId }));
   } catch (error) {
     logCause(error);
   }
 }
 
+/** Stops when the grant lacks what the adapter needs, or has what it refuses. `asked` is what it was asked for, or had before. */
+async function requireGrant({ name, oauth }, { scope: stated }, asked, credentials) {
+  const granted = oauth.granted(stated, asked);
+  if (granted.ok) return;
+  console.warn(`The sign-in at ${name} was not kept:`, granted.problem);
+  if (granted.revoke) await revoke(oauth, credentials);
+  throw new BrokerError('SIGN_IN_AGAIN');
+}
+
 /** Exchanges the code for tokens and keeps them, when the reader granted what the adapter needs and nothing it refuses. */
 async function connect(adapter, { userId, redirectUri, clientId, verifier }, code) {
-  const { oauth, name } = adapter;
+  const { oauth } = adapter;
   const answer = await ask(oauth.tokenUrl, new URLSearchParams({
     grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier, ...oauth.extra,
   }));
   const credentials = toCredentials(answer, { clientId, scope: oauth.scope }); // no scope in the answer means the one asked for
-  const granted = oauth.granted(credentials.scope);
-  if (!granted.ok) {
-    console.warn(`The sign-in at ${name} was not kept:`, granted.problem);
-    if (granted.revoke) await revoke(oauth, credentials);
-    return false;
+  await requireGrant(adapter, answer, oauth.scope, credentials);
+  let checked;
+  try {
+    checked = await oauth.check?.(credentials);
+  } catch (error) {
+    await revoke(oauth, credentials);
+    throw error;
   }
   const signInEnds = oauth.daysUntilSignIn && new Date(Date.now() + oauth.daysUntilSignIn * DAY).toISOString();
-  await saveConnection(userId, adapter.id, { credentials, isPaper: false, signInEnds });
-  return true;
+  await saveConnection(userId, adapter.id, { credentials: { ...credentials, ...checked }, isPaper: false, signInEnds });
 }
 
 /** Handles the reader's way back from the broker. Never throws, because a browser is waiting. `broker` is null for a state nobody knows. */
@@ -170,20 +180,24 @@ export async function finishSignIn({ query, cookie, origin }) {
     if (query.error === 'access_denied') return { broker, result: 'cancelled' };
     if (query.error || !isText(query.code)) throw stopped('NO_CODE');
     if (!mayUseRealAccounts(start.userId)) throw stopped('NOT_LISTED');
-    return { broker, result: await connect(adapter, start, query.code) ? 'ok' : 'failed' };
+    await connect(adapter, start, query.code);
+    return { broker, result: 'ok' };
   } catch (error) {
     logCause(error);
     // Without the message, which may repeat what was stored.
     if (!(error instanceof BrokerError)) console.error('Signing in at a broker failed:', error?.code ?? error?.name);
-    return { broker, result: 'failed' };
+    return { broker, result: error.cause?.code === 'OTHER_MODE' ? 'mode' : 'failed' };
   }
 }
 
-async function renew({ oauth }, { credentials, signInNeeded, releaseLease }) {
+async function renew(adapter, { credentials, signInNeeded, releaseLease }) {
   try {
+    const { oauth } = adapter;
     const { refreshToken, clientId } = credentials;
     const answer = await ask(oauth.tokenUrl, new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId, ...oauth.extra }));
-    return toCredentials(answer, credentials);
+    const renewed = toCredentials(answer, credentials);
+    await requireGrant(adapter, answer, credentials.scope, renewed);
+    return renewed;
   } catch (error) {
     await (error.code === 'SIGN_IN_AGAIN' ? signInNeeded() : releaseLease());
     throw error;

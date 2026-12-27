@@ -2,11 +2,12 @@ import { mayUseRealAccounts } from './access.js';
 import alpaca from './alpaca.js';
 import { openConnection } from './connections.js';
 import { BrokerError } from './errors.js';
+import ibkr from './ibkr.js';
 import moomoo from './moomoo.js';
-import { freshToken } from './oauth.js';
+import { freshToken, revoke } from './oauth.js';
 import snaptrade from './snaptrade.js';
 
-export const adapters = [alpaca, snaptrade, moomoo];
+export const adapters = [alpaca, snaptrade, moomoo, ibkr];
 
 /** What changes something at a broker. It is never asked twice. */
 const CHANGES = ['place', 'answer', 'cancel'];
@@ -50,7 +51,9 @@ export async function openBroker(userId, id) {
           return await adapter[method]({ credentials, isPaper, save }, ...args);
         } catch (error) {
           if (!(error instanceof BrokerError) || error.code !== 'SIGN_IN_AGAIN') throw error;
-          if (!adapter.oauth || isRenewed || CHANGES.includes(method)) {
+          const isOtherMode = error.cause?.code === 'OTHER_MODE'; // which no new token changes
+          if (isOtherMode) await revoke(adapter.oauth, credentials);
+          if (isOtherMode || !adapter.oauth || isRenewed || CHANGES.includes(method)) {
             await signInNeeded();
             throw error;
           }

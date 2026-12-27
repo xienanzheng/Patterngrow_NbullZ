@@ -99,6 +99,9 @@ export function checkLimits({ value, spent, limits: { perOrder, perDay } }) {
 /** When a price is from, in words, if that is more than five minutes ago. Else null. */
 export const oldSince = (time) => (Date.now() - time > PRICE_LIFE ? newYorkTime.format(time) : null);
 
+/** For a price that may be older than the broker says, or that has no time at all. */
+export const DELAYED_PRICE = 'This price may be delayed.';
+
 export const oldPriceWarning = (since) => `This price is from ${since} in New York. The stock may cost more or less now.`;
 
 /** Why no market order with real money goes out at a price from `since`: it may cost anything. */
