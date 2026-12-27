@@ -79,6 +79,122 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
     });
   });
 
+  describe('my_page.sql', () => {
+    const user = '0a1b2c3d-0000-4000-8000-000000000001';
+    const other = '0a1b2c3d-0000-4000-8000-000000000002';
+    const call = {
+      user_id: user, symbol: 'BRK-B', direction: 'up', horizon: 20, price_date: '2026-12-24', start_price: 500, target_date: '2027-01-26',
+    };
+    const insert = (table, row) => {
+      const columns = Object.keys(row);
+      return db.query(`insert into ${table} (${columns}) values (${columns.map((_, i) => `$${i + 1}`)}) returning *`, Object.values(row));
+    };
+    const save = async (changes) => (await insert('user_predictions', { ...call, ...changes })).rows[0];
+
+    // Supabase has given new tables to the public keys by itself, so the script has to take that back.
+    beforeEach(async () => {
+      await db.exec(`create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${user}'), ('${other}');
+        create role anon; create role authenticated; create role service_role bypassrls;
+        alter default privileges in schema public grant all on tables to anon, authenticated`);
+      await db.exec(sql('user_preferences.sql'));
+    });
+
+    it('runs again without a change, and keeps the settings that are there', async () => {
+      await insert('user_preferences', { user_id: user, last_symbol: 'BRK-B', last_range: '1y', initial_capital: 25000 });
+      const [before] = await rows('select * from user_preferences');
+      const added = { horizon_days: null, second_opinion: null, strategy: null, score_weights: null, last_seen_at: null, previous_seen_at: null };
+      const rules = () => rows(`select conrelid::regclass::text as name, conname, pg_get_constraintdef(oid) as rule from pg_constraint
+        where connamespace = 'public'::regnamespace order by 1, 2`);
+
+      await db.exec(sql('my_page.sql'));
+      expect(await rows('select * from user_preferences')).toEqual([{ ...before, ...added }]);
+      const saved = await save();
+      const firstRules = await rules();
+
+      await db.exec(sql('my_page.sql'));
+      expect(await rows('select * from user_preferences')).toEqual([{ ...before, ...added }]);
+      expect(await rows('select * from user_predictions')).toEqual([saved]);
+      expect(await rules()).toEqual(firstRules);
+    });
+
+    it('takes the new settings, with a horizon of 5, 20 or 60 days', async () => {
+      await db.exec(sql('my_page.sql'));
+      const settings = {
+        horizon_days: 60, second_opinion: false, strategy: 'steady', score_weights: { rsi: 2 },
+        last_seen_at: new Date('2026-12-26T12:00:00Z'), previous_seen_at: new Date('2026-12-25T12:00:00Z'),
+      };
+      await insert('user_preferences', { user_id: user, ...settings });
+      expect(await rows(`select ${Object.keys(settings)} from user_preferences`)).toEqual([settings]);
+      for (const days of [5, 20]) await db.query('update user_preferences set horizon_days = $1', [days]);
+      await expect(db.query('update user_preferences set horizon_days = 7')).rejects.toThrow('violates check constraint');
+    });
+
+    it('fills in the id and the time of a call, and leaves its result empty', async () => {
+      await db.exec(sql('my_page.sql'));
+      const { id, created_at: createdAt, ...rest } = await save();
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(createdAt).toBeInstanceOf(Date);
+      expect(rest).toEqual({
+        ...call, price_date: new Date('2026-12-24'), start_price: '500', target_date: new Date('2027-01-26'), note: null, second_opinion: null,
+        withdrawn_at: null, outcome: null, actual_price: null, actual_date: null, change_percent: null, graded_at: null,
+      });
+    });
+
+    it.each(['withdrawn_at', 'graded_at'])('holds one open call per stock and horizon, until %s is set', async (closed) => {
+      await db.exec(sql('my_page.sql'));
+      const first = await save();
+      await expect(save({ direction: 'down' })).rejects.toThrow('duplicate key value violates unique constraint');
+      await save({ horizon: 5 });
+      await save({ symbol: 'KO' });
+      await save({ user_id: other });
+      await db.query(`update user_predictions set ${closed} = now() where id = $1`, [first.id]);
+      await save({ direction: 'down' });
+      expect(await rows(`select direction, ${closed} is null as still_open from user_predictions
+        where user_id = '${user}' and symbol = 'BRK-B' and horizon = 20 order by 1`))
+        .toEqual([{ direction: 'down', still_open: true }, { direction: 'up', still_open: false }]);
+    });
+
+    it.each([
+      ['direction', 'sideways'], ['horizon', 7], ['start_price', 0], ['note', 'x'.repeat(281)], ['second_opinion', 'flat'], ['outcome', 'maybe'],
+    ])('refuses a call with a wrong %s', async (column, value) => {
+      await db.exec(sql('my_page.sql'));
+      await expect(save({ [column]: value })).rejects.toThrow('violates check constraint');
+    });
+
+    it('takes every horizon and result, and a note of 280 characters', async () => {
+      await db.exec(sql('my_page.sql'));
+      const calls = [
+        { horizon: 5, direction: 'up', second_opinion: 'up', outcome: 'right', note: 'x'.repeat(280) },
+        { horizon: 20, direction: 'down', second_opinion: 'down', outcome: 'wrong', note: null },
+        { horizon: 60, direction: 'up', second_opinion: null, outcome: 'unchanged', note: null },
+      ];
+      for (const changes of calls) expect(await save(changes)).toMatchObject(changes);
+    });
+
+    it('removes the calls of a deleted account, and no others', async () => {
+      await db.exec(sql('my_page.sql'));
+      await save();
+      await save({ user_id: other });
+      await db.query('delete from auth.users where id = $1', [user]);
+      expect(await rows('select user_id from user_predictions')).toEqual([{ user_id: other }]);
+    });
+
+    it('is closed to the public keys and open to the backend', async () => {
+      await db.exec(sql('my_page.sql'));
+      expect(await rows(`select grantee::text, privilege_type::text as privilege from information_schema.role_table_grants
+        where table_name = 'user_predictions' and grantee in ('anon', 'authenticated', 'service_role') order by 1, 2`))
+        .toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE'].map((privilege) => ({ grantee: 'service_role', privilege })));
+      expect(await rows(`select relrowsecurity as secured from pg_class where oid = 'user_predictions'::regclass`)).toEqual([{ secured: true }]);
+
+      await db.exec('set role service_role');
+      const { id } = await save();
+      await db.query('update user_predictions set withdrawn_at = now()');
+      expect(await rows('select id from user_predictions where withdrawn_at is not null')).toEqual([{ id }]);
+      await db.query('delete from user_predictions where id = $1', [id]);
+      expect(await rows('select id from user_predictions')).toEqual([]);
+    });
+  });
+
   describe('ticker_metadata_fund_symbols.sql', () => {
     const list = () => rows('select * from ticker_metadata order by symbol');
     const fill = (symbols) => db.exec(`create table ticker_metadata (symbol text primary key, name text);
