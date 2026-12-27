@@ -26,11 +26,15 @@ function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm })
 
   return (
     <>
-      <h2 id={titleId} className="text-base font-semibold">
-        <span className={`mb-1 block text-lg ${isPaper === true ? 'text-zinc-300' : 'text-amber-300'}`}>{moneyWords(isPaper)}</span>
-        Is this the order you want?
-      </h2>
-      <dl className="mt-3 grid grid-cols-2 gap-3">
+      {/* The browser scrolls to the focus, so Cancel is up here: a dialog longer than the screen has to open at its first line. */}
+      <div className="sticky -top-5 -mx-5 -mt-5 flex items-start justify-between gap-3 bg-zinc-900 px-5 pb-2 pt-5">
+        <h2 id={titleId} className="text-base font-semibold">
+          <span className={`mb-1 block text-lg ${isPaper === true ? 'text-zinc-300' : 'text-amber-300'}`}>{moneyWords(isPaper)}</span>
+          Is this the order you want?
+        </h2>
+        <button ref={cancelRef} type="button" onClick={onCancel} className={BUTTON}>Cancel</button>
+      </div>
+      <dl className="mt-1 grid grid-cols-2 gap-3">
         <Figure label="Buy or sell" value={sideWords(side)} />
         <Figure label="Shares" value={formatNumber(quantity, 9)} />
         <div className="col-span-2">
@@ -56,8 +60,7 @@ function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm })
           I have checked this order
         </label>
       )}
-      <div className="mt-4 flex flex-wrap justify-end gap-3">
-        <button ref={cancelRef} type="button" onClick={onCancel} className={BUTTON}>Cancel</button>
+      <div className="mt-4 flex justify-end">
         <button type="button" aria-disabled={!canSend} onClick={() => { if (canSend) onConfirm(); }} className={PRIMARY}>{orderWords(order)}</button>
       </div>
     </>
