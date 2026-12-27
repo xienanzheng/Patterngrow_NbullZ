@@ -3,7 +3,8 @@ import { normalizeResearchSymbol, workspaceQuery } from './researchWorkspace.js'
 export const DASHBOARD_PATH = '/dashboard';
 
 export const DASHBOARD_TABS = [
-  { id: 'overview', label: 'Market Overview' },
+  { id: 'home', label: 'My page' },
+  { id: 'overview', label: 'Stock' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'metadata', label: 'Metadata Explorer' },
   { id: 'advanced', label: 'Advanced Lab' },
@@ -55,7 +56,7 @@ export const STRATEGIES = [
 export const DEFAULT_WEIGHTS = { sma: 20, rsi: 20, macd: 20, bollinger: 15, stochastic: 15, adx: 10 };
 
 export const DASHBOARD_DEFAULTS = {
-  tab: 'overview',
+  tab: 'home',
   symbol: 'AAPL',
   range: '1y',
   selectedIndicators: ['sma', 'bollinger'],
@@ -137,7 +138,8 @@ export function mergeInitialState({ url, preferences, defaults }) {
     .filter((id) => INDICATORS.some((item) => item.value === id)).slice(0, MAX_INDICATORS);
   const wantsNone = savedIndicators?.length === 0; // every line switched off
   return {
-    tab: url.tab ?? defaults.tab,
+    // An old link has a stock and no tab.
+    tab: url.tab ?? (url.symbol || url.range ? 'overview' : defaults.tab),
     symbol: url.symbol ?? normalizeTicker(saved.last_symbol) ?? defaults.symbol,
     range: url.range ?? savedRange ?? defaults.range,
     selectedIndicators: knownIndicators.length || wantsNone ? knownIndicators : defaults.selectedIndicators,

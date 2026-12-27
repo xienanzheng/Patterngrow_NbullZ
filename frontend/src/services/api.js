@@ -263,6 +263,22 @@ export function updatePreferences(prefs, token) {
   });
 }
 
+export function getHome(token) {
+  return request('/api/home', { token });
+}
+
+export function getHomeStocks(token) {
+  return request('/api/home/stocks', { token });
+}
+
+export function markHomeSeen(token) {
+  return request('/api/home/seen', { method: 'POST', token });
+}
+
+export function getPredictions(token) {
+  return request('/api/predictions', { token });
+}
+
 export function connectBroker({ keyId, secretKey, isPaper }, token) {
   return request('/api/broker/connect', { method: 'PUT', body: { keyId, secretKey, isPaper }, token });
 }

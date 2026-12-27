@@ -5,6 +5,7 @@ import ForecastCard from './ForecastCard';
 import FundamentalsCard from './FundamentalsCard';
 import LoadFailure from './LoadFailure';
 import MarketResearchPanel from './MarketResearchPanel';
+import MyPage from './MyPage';
 import NewsPanel from './NewsPanel';
 import NotFound from './NotFound';
 import OnDemand from './OnDemand';
@@ -90,6 +91,10 @@ export default function Dashboard({ user, session, onSignOut }) {
   const chartInterval = intervalForRange(range);
   // Until the saved settings have arrived (or failed to), loading a stock would load the wrong one.
   const ready = !prefsLoading;
+  // My page does not show the stock, so its requests wait until another tab has been opened.
+  const [stockWanted, setStockWanted] = useState(false);
+  if (activeTab !== 'home' && !stockWanted) setStockWanted(true);
+  const stockReady = ready && stockWanted;
 
   // Reads the address at call time: adding to the watchlist, for example, can
   // finish after the user has changed the range or left the page.
@@ -182,7 +187,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   ]);
 
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!stockReady) return undefined;
     const requests = insightsRequests.current;
     const currentRequest = requests.start();
     setInsightsFailure(null);
@@ -210,7 +215,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     };
     load();
     return () => requests.cancel();
-  }, [ready, requestKey, symbol, range, chartInterval, strategy, initialCapital, weights]);
+  }, [stockReady, requestKey, symbol, range, chartInterval, strategy, initialCapital, weights]);
 
   const { payload, loading: insightsLoading, dimmed, error: insightsError } = selectInsightsView({
     result: insightsResult,
@@ -253,7 +258,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [record, setRecord] = useState(null); // answer of /accountability, filed under its request
   const recordRequest = `${symbol} ${refreshCount}`;
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!stockReady) return undefined;
     let cancelled = false;
     getAccountability(symbol, accessTokenRef.current)
       .then((answer) => answer, () => null)
@@ -261,14 +266,14 @@ export default function Dashboard({ user, session, onSignOut }) {
     return () => {
       cancelled = true;
     };
-  }, [ready, symbol, recordRequest]);
+  }, [stockReady, symbol, recordRequest]);
   const shownRecord = { status: record?.request === recordRequest ? 'done' : 'loading', answer: record?.request === recordRequest ? record.answer : null };
 
   const [newsAnswer, setNewsAnswer] = useState(null); // see newsView
   const [newsTries, setNewsTries] = useState(0);
   const newsRequest = `${symbol} ${newsTries} ${refreshCount}`;
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!stockReady) return undefined;
     let cancelled = false;
     getNews(symbol)
       .then((answer) => ({ ...answer }), () => ({ failed: true }))
@@ -276,7 +281,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     return () => {
       cancelled = true;
     };
-  }, [ready, symbol, newsRequest]);
+  }, [stockReady, symbol, newsRequest]);
   const news = useMemo(() => newsView(newsAnswer, newsRequest), [newsAnswer, newsRequest]);
 
   // The forecast is daily. Answers without `modelBasis` made it from the bars on the
@@ -287,7 +292,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     [payload],
   );
 
-  const second = useSecondOpinion(symbol, { ready, refresh: refreshCount, token: accessToken });
+  const second = useSecondOpinion(symbol, { ready: stockReady, refresh: refreshCount, token: accessToken });
   const modelBasis = payload?.modelBasis;
   const { opinion = null, missing: opinionMissing } = useMemo(
     () => (second.loaded ? secondOpinionView(symbol, second.saved, modelBasis) : {}),
@@ -520,6 +525,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   );
 
   const sections = {
+    home: () => <MyPage accessToken={accessToken} watchlist={watchlist} preferences={preferences} onSelect={showSymbol} onOpenTab={openTab} />,
     overview: () => overview,
     watchlist: () => <WatchlistTable watchlist={watchlist} activeSymbol={symbol} onSelect={showSymbol} />,
     metadata: () => <MetadataExplorer symbol={symbol} symbolMetadata={payload?.metadata ?? null} accessToken={accessToken} onSelectSymbol={showSymbol} />,

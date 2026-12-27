@@ -4,7 +4,7 @@ import { formatMoment, formatSigned } from './format.js';
 const LIMIT = 60; // tickers the server prices and scores in one go
 
 /** "−10.3% to +11.5%". A stock can have a score and no range, which needs more days. */
-function rangeInPercent({ forecastRange: range }) {
+export function rangeInPercent({ forecastRange: range }) {
   return range ? `${formatSigned(range.lowerPercent, 1)}%\u00a0to ${formatSigned(range.upperPercent, 1)}%` : 'Not enough history';
 }
 

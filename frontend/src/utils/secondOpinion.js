@@ -32,7 +32,8 @@ const SAME_PRICE = 1.02;
 // larger splits, but not every 3 for 2 and no 5 for 4.
 const NEAR_PRICE = 1.4;
 
-function fitsPrices({ asOf, lastClose: madeAt }, { recentCloses, lastClose } = {}) {
+/** Whether a saved forecast was made at a price that fits today's prices. It does when there is none to compare with. */
+export function fitsPrices({ asOf, lastClose: madeAt }, { recentCloses, lastClose } = {}) {
   const sameDay = recentCloses?.find((day) => day.date === asOf)?.close;
   const price = sameDay ?? lastClose;
   return !(price > 0) || Math.max(price / madeAt, madeAt / price) <= (sameDay ? SAME_PRICE : NEAR_PRICE);

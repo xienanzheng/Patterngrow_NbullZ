@@ -3,6 +3,7 @@ import {
   buildDashboardUrl,
   changeDashboardUrl,
   DASHBOARD_DEFAULTS,
+  DASHBOARD_TABS,
   forecastForInterval,
   intervalForRange,
   lastLoadedSymbol,
@@ -54,7 +55,7 @@ describe('dashboard URL', () => {
     ['empty values', '?tab=&symbol=&range='],
   ])('falls back when the link has %s', (_label, search) => {
     expect(parseDashboardUrl(search)).toEqual({ tab: null, symbol: null, range: null });
-    expect(open(search)).toMatchObject({ tab: 'overview', symbol: 'AAPL', range: '1y' });
+    expect(open(search)).toMatchObject({ tab: 'home', symbol: 'AAPL', range: '1y' });
   });
 
   it('keeps the valid parts of a link when another part is bad', () => {
@@ -73,6 +74,28 @@ describe('dashboard URL', () => {
   });
 });
 
+describe('the tab an address opens', () => {
+  const saved = { last_symbol: 'TSLA', last_range: '6mo' };
+
+  it('is My page, the first tab, when the address names nothing', () => {
+    expect(DASHBOARD_TABS.slice(0, 2)).toEqual([{ id: 'home', label: 'My page' }, { id: 'overview', label: 'Stock' }]);
+    expect(open('')).toMatchObject({ tab: 'home', symbol: 'AAPL' });
+    expect(open('', saved)).toMatchObject({ tab: 'home', symbol: 'TSLA', range: '6mo' }); // a saved stock is not a wanted one
+  });
+
+  it('is the stock in an old link with a symbol or a period and no tab', () => {
+    expect(open('?symbol=MSFT')).toMatchObject({ tab: 'overview', symbol: 'MSFT' });
+    expect(open('?range=5y', saved)).toMatchObject({ tab: 'overview', symbol: 'TSLA', range: '5y' });
+    expect(open('?tab=orders&symbol=MSFT')).toMatchObject({ tab: 'overview', symbol: 'MSFT' });
+  });
+
+  it('is the one it names, and My page keeps the stock for the Stock tab', () => {
+    expect(open('?tab=home&symbol=MSFT')).toMatchObject({ tab: 'home', symbol: 'MSFT' });
+    expect(changeDashboardUrl('?tab=home&symbol=MSFT', { tab: 'overview' })).toBe('/dashboard?tab=overview&symbol=MSFT');
+    expect(open('?tab=overview')).toMatchObject({ tab: 'overview', symbol: 'AAPL', range: '1y' });
+  });
+});
+
 describe('initial state', () => {
   const saved = {
     last_symbol: 'TSLA',
@@ -88,7 +111,7 @@ describe('initial state', () => {
 
   it('lets saved preferences beat defaults', () => {
     expect(open('', saved)).toEqual({
-      tab: 'overview', symbol: 'TSLA', range: '6mo', selectedIndicators: ['rsi', 'macd'], initialCapital: 2500,
+      tab: 'home', symbol: 'TSLA', range: '6mo', selectedIndicators: ['rsi', 'macd'], initialCapital: 2500,
     });
   });
 
@@ -225,7 +248,11 @@ describe('returning from sign-in', () => {
 
   it('takes nothing else along', () => {
     expect(returnUrl('?symbol=NVDA&code=abc&next=https://example.com')).toBe('/dashboard?symbol=NVDA');
+  });
+
+  it('opens My page when no stock was asked for', () => {
     for (const search of ['', null, '?symbol=not a ticker', '?next=//example.com']) expect(returnUrl(search)).toBe('/dashboard');
+    expect(open('').tab).toBe('home');
   });
 
   it('keeps the stock for somebody who goes on without signing in', () => {
