@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Card, Figure, RetryButton } from './Card';
 import { getCompanyDetails, getFundamentals } from '../services/api';
-import { companyView } from '../utils/companyFigures';
+import { afterFailure, companyView } from '../utils/companyFigures';
 import { formatDay, formatLargeMoney, formatNumber, formatPrice } from '../utils/format';
 import { BUTTON, FOCUS } from '../utils/ui';
 
@@ -57,7 +57,7 @@ function About({ company }) {
 
 /** `refresh` is a number: when it changes, the figures are asked for again. */
 export default function FundamentalsCard({ symbol, refresh = 0 }) {
-  const [answer, setAnswer] = useState(null); // { symbol, request } with data or error
+  const [answer, setAnswer] = useState(null); // { symbol, request, data, error }
   const [company, setCompany] = useState(null); // { symbol, details }
   const [tries, setTries] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -77,22 +77,24 @@ export default function FundamentalsCard({ symbol, refresh = 0 }) {
     let cancelled = false;
     getFundamentals(symbol)
       .then((res) => { if (!cancelled) setAnswer({ symbol, request, data: res?.fundamentals ?? null }); })
-      .catch(() => { if (!cancelled) setAnswer({ symbol, request, error: true }); });
+      .catch(() => { if (!cancelled) setAnswer((previous) => afterFailure(previous, { symbol, request })); });
     return () => { cancelled = true; };
   }, [symbol, request]);
 
   if (!symbol) return null;
-  // Figures of this stock stay, dimmed, while they are loaded again. An error does not.
+  // Figures of this stock stay, dimmed, while they are loaded again and after that failed.
   const busy = answer?.request !== request;
   if (busy && !(answer?.symbol === symbol && answer.data)) return <Card title="Company figures"><p className="min-h-20 text-sm text-zinc-400">Loading…</p></Card>;
-  if (answer.error) {
-    return (
-      <Card title="Company figures">
-        <p role="alert" className="text-sm text-zinc-300">Company figures could not be loaded.</p>
-        <RetryButton onRetry={() => setTries((count) => count + 1)} />
-      </Card>
-    );
-  }
+  const failed = !busy && answer.error;
+  const failure = failed ? (
+    <>
+      <p role="alert" className="text-sm text-zinc-300">
+        {answer.data ? 'Company figures could not be refreshed. These are from the last time it worked.' : 'Company figures could not be loaded.'}
+      </p>
+      <RetryButton onRetry={() => setTries((count) => count + 1)} />
+    </>
+  ) : null;
+  if (failed && !answer.data) return <Card title="Company figures">{failure}</Card>;
 
   const { data } = answer;
   const view = companyView(data);
@@ -101,40 +103,43 @@ export default function FundamentalsCard({ symbol, refresh = 0 }) {
   const hasMore = view.more.length > 0 || Boolean(about) || quarters.length > 0;
 
   return (
-    <Card title="Company figures" aria-busy={busy} className={`transition-opacity ${busy ? 'opacity-50' : ''}`}>
-      {view.empty ? <p className="text-sm text-zinc-300">No company figures were found for {symbol}.</p> : null}
-      {view.reason ? <p className="mb-3 text-sm text-zinc-300">Market cap, P/E, earnings and revenue are not available. {view.reason}</p> : null}
-      {view.figures.length ? (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-          {view.figures.map(({ key, ...item }) => <Figure key={key} {...item} />)}
-        </dl>
-      ) : null}
+    <Card title="Company figures" aria-busy={busy}>
+      {failure ? <div className="mb-4">{failure}</div> : null}
+      <div className={`transition-opacity ${busy || failed ? 'opacity-50' : ''}`}>
+        {view.empty ? <p className="text-sm text-zinc-300">No company figures were found for {symbol}.</p> : null}
+        {view.reason ? <p className="mb-3 text-sm text-zinc-300">Market cap, P/E, earnings and revenue are not available. {view.reason}</p> : null}
+        {view.figures.length ? (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+            {view.figures.map(({ key, ...item }) => <Figure key={key} {...item} />)}
+          </dl>
+        ) : null}
 
-      {expanded ? (
-        <div className="mt-4 space-y-4 border-t border-zinc-800 pt-4">
-          {view.more.length ? (
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-              {view.more.map(({ key, ...item }) => <Figure key={key} {...item} />)}
-            </dl>
-          ) : null}
-          {view.missing.length && !view.empty ? <p className="text-xs leading-relaxed text-zinc-400">Not available for {symbol}: {view.missing.join(', ')}.</p> : null}
-          {quarters.length ? <Statements quarters={quarters} currency={data.financialCurrency} /> : null}
-          {about ? <About company={about} /> : null}
-        </div>
-      ) : null}
+        {expanded ? (
+          <div className="mt-4 space-y-4 border-t border-zinc-800 pt-4">
+            {view.more.length ? (
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+                {view.more.map(({ key, ...item }) => <Figure key={key} {...item} />)}
+              </dl>
+            ) : null}
+            {view.missing.length && !view.empty ? <p className="text-xs leading-relaxed text-zinc-400">Not available for {symbol}: {view.missing.join(', ')}.</p> : null}
+            {quarters.length ? <Statements quarters={quarters} currency={data.financialCurrency} /> : null}
+            {about ? <About company={about} /> : null}
+          </div>
+        ) : null}
 
-      {view.origin.length ? (
-        <p className="mt-3 text-xs leading-relaxed text-zinc-400">
-          {view.origin.map(({ text, url }) => (
-            <span key={text}>{text}{url ? <> <a href={url} target="_blank" rel="noopener noreferrer" className={LINK}>Open the report</a>.</> : null} </span>
-          ))}
-        </p>
-      ) : null}
-      {hasMore ? (
-        <button type="button" aria-expanded={expanded} onClick={() => setExpanded((shown) => !shown)} className={`mt-3 ${BUTTON}`}>
-          {expanded ? 'Show less' : 'Show more'}
-        </button>
-      ) : null}
+        {view.origin.length ? (
+          <p className="mt-3 text-xs leading-relaxed text-zinc-400">
+            {view.origin.map(({ text, url }) => (
+              <span key={text}>{text}{url ? <> <a href={url} target="_blank" rel="noopener noreferrer" className={LINK}>Open the report</a>.</> : null} </span>
+            ))}
+          </p>
+        ) : null}
+        {hasMore ? (
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded((shown) => !shown)} className={`mt-3 ${BUTTON}`}>
+            {expanded ? 'Show less' : 'Show more'}
+          </button>
+        ) : null}
+      </div>
     </Card>
   );
 }

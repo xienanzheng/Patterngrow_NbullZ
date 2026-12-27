@@ -94,3 +94,9 @@ export function companyView(data) {
     reason,
   };
 }
+
+/** The answer after a failed load. Figures the same stock already had stay; `error` says they were not refreshed. */
+export function afterFailure(previous, { symbol, request }) {
+  const kept = previous?.symbol === symbol && !companyView(previous.data).empty;
+  return { symbol, request, data: kept ? previous.data : null, error: true };
+}

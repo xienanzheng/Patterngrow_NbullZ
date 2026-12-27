@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { companyView } from '../../frontend/src/utils/companyFigures.js';
+import { afterFailure, companyView } from '../../frontend/src/utils/companyFigures.js';
 
 // The usual answer: prices from Yahoo, accounts from the company's report.
 const filed = (change = {}) => ({
@@ -89,5 +89,22 @@ describe('company figures', () => {
     expect(companyView(null).empty).toBe(true);
     expect(companyView({ currency: 'USD', reasons: {}, sources: {} }).empty).toBe(true);
     expect(companyView({ currency: 'USD', volume: 5, reasons: {}, sources: {} }).empty).toBe(false);
+  });
+});
+
+describe('company figures that could not be loaded again', () => {
+  const failed = { symbol: 'AAPL', request: 'AAPL 1 0' };
+
+  it('stay as they were, marked as not refreshed', () => {
+    const before = { symbol: 'AAPL', request: 'AAPL 0 0', data: filed() };
+    expect(afterFailure(before, failed)).toEqual({ ...failed, data: before.data, error: true });
+    // And once more, when trying again fails too.
+    expect(afterFailure(afterFailure(before, failed), { ...failed, request: 'AAPL 1 1' })).toMatchObject({ request: 'AAPL 1 1', data: before.data });
+  });
+
+  it('are not taken from another stock, or from an answer without figures', () => {
+    for (const before of [null, { symbol: 'MSFT', data: filed() }, { symbol: 'AAPL', data: null }, { symbol: 'AAPL', data: { currency: 'USD', reasons: {} } }]) {
+      expect(afterFailure(before, failed)).toEqual({ ...failed, data: null, error: true });
+    }
   });
 });
