@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { saveConnection } from '../brokers/connections.js';
+import { openConnection, saveConnection } from '../brokers/connections.js';
 import { BrokerError } from '../brokers/errors.js';
 import { adapters } from '../brokers/index.js';
 import app from '../index.js';
@@ -14,7 +14,14 @@ const SERVER_ERROR = { error: 'Something went wrong on the server. Please try ag
 const ALPACA = {
   id: 'alpaca', name: 'Alpaca', kind: 'keys',
   fields: [{ name: 'keyId', label: 'Key ID', secret: false }, { name: 'secretKey', label: 'Secret key', secret: true }],
+  terms: null,
 };
+const SNAPTRADE = {
+  id: 'snaptrade', name: 'SnapTrade', kind: 'keys',
+  fields: [{ name: 'clientId', label: 'Client ID', secret: false }, { name: 'consumerKey', label: 'Consumer key', secret: true }],
+  terms: { text: expect.stringContaining('End User Terms'), url: 'https://snaptrade.com/terms-and-conditions' },
+};
+const SNAPTRADE_KEYS = { clientId: 'test-key-client', consumerKey: 'test-secret-consumer' };
 const ACCOUNT = { id: 'acc-1', account_number: 'PA3TEST1234', status: 'ACTIVE', currency: 'USD', equity: '10250.50', cash: '250.5', buying_power: '500' };
 const PAPER_ACCOUNT = {
   broker: 'alpaca', id: 'acc-1', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', currency: 'USD',
@@ -34,6 +41,7 @@ let answers; // what Alpaca gives at each path
 const json = (body, status = 200) => () => new Response(JSON.stringify(body), { status });
 const send = (method, path, body) => request(app)[method](`/api/broker${path}`).set('Authorization', 'Bearer test-token').send(body);
 const connect = (broker, isPaper) => saveConnection(userId, broker, { credentials: KEYS, isPaper, label: null });
+const connectSnaptrade = () => saveConnection(userId, 'snaptrade', { credentials: SNAPTRADE_KEYS, isPaper: false, label: 'SnapTrade' });
 const connectAlpaca = () => connect('alpaca', true);
 const connectBoth = async () => {
   vi.stubEnv('BROKER_OWNER_IDS', userId);
@@ -41,7 +49,7 @@ const connectBoth = async () => {
   await connect('fake', false);
 };
 /** No answer may hold a credential or what only the server needs. */
-const isClean = (text) => expect(text).not.toMatch(/test-key|test-secret|test-ref|sealed|"ref"|"credentials"|v1\./);
+const isClean = (text) => expect(text).not.toMatch(/test-key|test-secret|test-ref|test-link|sealed|"ref"|"credentials"|v1\./);
 
 beforeEach(() => {
   users += 1;
@@ -68,7 +76,7 @@ beforeEach(() => {
     id: 'fake', name: 'Fake', kind: 'keys', fields: [{ name: 'token', label: 'Token', secret: true }],
     verify: vi.fn(async () => ({ isPaper: false, label: 'Mine' })),
     listAccounts: vi.fn(async () => [FAKE_ACCOUNT]),
-    listPositions: vi.fn(async () => [{ ...POSITION, symbol: 'BRK-B' }]),
+    listPositions: vi.fn(async () => ({ rows: [{ ...POSITION, symbol: 'BRK-B' }], omitted: 3 })),
     listOrders: vi.fn(async () => []),
     cancel: vi.fn(async () => {}),
   };
@@ -86,7 +94,7 @@ describe('every route', () => {
   it.each([
     ['get', '/connections'], ['put', '/connections/alpaca'], ['delete', '/connections/alpaca'], ['get', '/accounts'], ['get', '/accounts/alpaca/acc-1'],
     ['get', '/holdings'], ['post', '/orders/preview'], ['post', '/orders/o-1/confirm'], ['get', '/orders/o-1'], ['get', '/orders'],
-    ['post', '/accounts/alpaca/acc-1/orders/o-1/cancel'],
+    ['post', '/accounts/alpaca/acc-1/orders/o-1/cancel'], ['post', '/connections/snaptrade/portal'],
   ])('%s %s needs a sign-in', async (method, path) => {
     const res = await request(app)[method](`/api/broker${path}`).send(method === 'get' ? undefined : {});
     expect(res.status).toBe(401);
@@ -96,7 +104,7 @@ describe('every route', () => {
 
   it.each([
     ['put', '/connections/other', { credentials: {} }], ['delete', '/connections/other'], ['get', '/accounts/other/acc-1'],
-    ['post', '/orders/preview', { ...ORDER, broker: 'other' }], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
+    ['post', '/orders/preview', { ...ORDER, broker: 'other' }], ['post', '/accounts/other/acc-1/orders/o-1/cancel'], ['post', '/connections/other/portal'],
   ])('%s %s answers 404 to a broker this site does not know', async (method, path, body) => {
     const res = await send(method, path, body);
     expect(res.status).toBe(404);
@@ -134,7 +142,7 @@ describe('GET /connections', () => {
         { broker: 'alpaca', isPaper: true, label: null, connectedAt: expect.any(String), needsSignIn: false },
         { broker: 'fake', isPaper: false, label: null, connectedAt: expect.any(String), needsSignIn: false },
       ],
-      brokers: [{ ...ALPACA, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
+      brokers: [{ ...ALPACA, paperOnly: false }, { ...SNAPTRADE, paperOnly: false }, { id: 'fake', name: 'Fake', kind: 'keys', fields: fake.fields, paperOnly: false }],
     });
     isClean(res.text);
   });
@@ -200,6 +208,39 @@ describe('PUT /connections/:broker', () => {
     expect(fake.verify).toHaveBeenCalledExactlyOnceWith({ token: 'x' });
   });
 
+  describe('for a broker with terms', () => {
+    const agree = (body) => send('put', '/connections/snaptrade', { credentials: SNAPTRADE_KEYS, ...body });
+    beforeEach(() => {
+      vi.stubEnv('BROKER_OWNER_IDS', userId);
+      answers['/snapTrade/partners'] = json({ can_access_trades: true, allowed_brokerages: [] });
+    });
+
+    it.each([[{}], [{ agreed: false }], [{ agreed: 'true' }], [{ agreed: 1 }]])('answers 400 without a yes to them (%j)', async (body) => {
+      const res = await agree(body);
+      expect([res.status, res.body]).toEqual([400, { error: 'To connect SnapTrade, agree to its terms first.', code: 'BAD_REQUEST' }]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(db.rows.broker_connections).toEqual([]);
+    });
+
+    it('keeps with the credentials when the reader agreed, and to what', async () => {
+      const before = Date.now();
+      const res = await agree({ agreed: true });
+      expect(res.status).toBe(200);
+      expect(res.body.connection).toMatchObject({ broker: 'snaptrade', isPaper: false, label: 'SnapTrade', needsSignIn: false });
+      isClean(res.text);
+      const { credentials } = await openConnection(userId, 'snaptrade');
+      expect(credentials).toEqual({ ...SNAPTRADE_KEYS, agreement: { url: 'https://snaptrade.com/terms-and-conditions', at: expect.any(String) } });
+      expect(Date.parse(credentials.agreement.at)).toBeGreaterThanOrEqual(before);
+      expect(JSON.stringify(db.rows)).not.toMatch(/test-key|test-secret|terms-and-conditions/);
+    });
+
+    it('is only for a user who may use real accounts', async () => {
+      vi.stubEnv('BROKER_OWNER_IDS', '');
+      expect((await agree({ agreed: true })).status).toBe(422);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   it('says that it is not set up without an encryption key, and sends the keys nowhere', async () => {
     vi.stubEnv('BROKER_ENCRYPTION_KEY', '');
     const res = await put(KEYS);
@@ -216,6 +257,71 @@ describe('DELETE /connections/:broker', () => {
     const res = await send('delete', '/connections/fake');
     expect([res.status, res.text]).toEqual([204, '']);
     expect(db.rows.broker_connections.map((row) => row.broker)).toEqual(['alpaca']);
+  });
+});
+
+describe('POST /connections/:broker/portal', () => {
+  const LINK = 'https://app.snaptrade.com/snapTrade/redeemToken?token=test-link';
+  const open = (body, broker = 'snaptrade') => send('post', `/connections/${broker}/portal`, body);
+  const sentBodies = () => fetch.mock.calls.map(([url, { body }]) => [new URL(url).pathname, JSON.parse(body)]);
+  beforeEach(async () => {
+    answers['/snapTrade/login'] = json({ redirectURI: LINK, sessionId: 's-1' });
+    await connectSnaptrade();
+  });
+
+  it('gives the page where a brokerage is added or repaired, which leads back to the Trading page', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    const res = await open({}).set('Origin', 'http://localhost:5173');
+    expect([res.status, res.body]).toEqual([200, { url: LINK }]);
+    await open({ reconnect: 'connection-1' }).set('Origin', 'http://localhost:5173');
+    const body = { connectionType: 'trade-if-available', customRedirect: 'http://localhost:5173/dashboard?tab=trading' };
+    expect(sentBodies()).toEqual([['/snapTrade/login', body], ['/snapTrade/login', { ...body, reconnect: 'connection-1' }]]);
+  });
+
+  it('leads back to its own address when the browser names no other', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    await open().set('Host', 'site.test').set('X-Forwarded-Proto', 'https');
+    expect(sentBodies()[0][1].customRedirect).toBe('https://site.test/dashboard?tab=trading');
+  });
+
+  it('stores and logs nothing of the link', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    const before = JSON.stringify(db.rows);
+    await open({});
+    expect(JSON.stringify(db.rows)).toBe(before);
+    for (const method of ['log', 'info']) vi.spyOn(console, method).mockImplementation(() => {});
+    answers['/snapTrade/login'] = json({ redirectURI: LINK.replace('https', 'http') });
+    const res = await open({});
+    expect([res.status, res.body]).toEqual([502, { error: 'SnapTrade did not give a page to open. Please try again.', code: 'UNREACHABLE' }]);
+    expect(JSON.stringify([console.log.mock.calls, console.info.mock.calls])).toBe('[[],[]]'); // the end of every test looks at the others
+  });
+
+  it('is only for a user who may use real accounts', async () => {
+    const refused = [422, { error: 'Your sign-in can only use practice accounts on this site.', code: 'REFUSED' }];
+    const connected = await open({});
+    expect([connected.status, connected.body]).toEqual(refused);
+    await send('delete', '/connections/snaptrade');
+    const res = await open({});
+    expect([res.status, res.body]).toEqual(refused);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 where there is no such page, and without a connection', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    await connectAlpaca();
+    const none = await open({}, 'alpaca');
+    expect([none.status, none.body]).toEqual([404, { error: 'Alpaca has no page for adding a brokerage.', code: 'NOT_FOUND' }]);
+    await send('delete', '/connections/snaptrade');
+    const res = await open({});
+    expect([res.status, res.body]).toEqual([404, { error: 'SnapTrade is not connected.', code: 'NOT_FOUND' }]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([[5], [{ id: 'x' }], ['']])('answers 400 to a brokerage of %j', async (reconnect) => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    const res = await open({ reconnect });
+    expect([res.status, res.body]).toEqual([400, { error: 'The request could not be read.', code: 'BAD_REQUEST' }]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -283,16 +389,21 @@ describe('GET /accounts/:broker/:accountId', () => {
     await connectAlpaca();
     const res = await send('get', '/accounts/alpaca/acc-1');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ positions: [POSITION], orders: [], problems: [] });
+    expect(res.body).toEqual({ positions: [POSITION], omitted: 0, orders: [], problems: [] });
+  });
+
+  it('says how many holdings are not in the list', async () => {
+    await connectBoth();
+    expect((await send('get', '/accounts/fake/fake-1')).body).toMatchObject({ positions: [{ symbol: 'BRK-B' }], omitted: 3 });
   });
 
   it('has null for a list the broker did not deliver, which is not an empty one', async () => {
     await connectAlpaca();
     answers['/v2/orders'] = json({}, 500);
     const problem = { broker: 'alpaca', code: 'UNREACHABLE', message: 'The broker could not be reached. Please try again.' };
-    expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: [POSITION], orders: null, problems: [problem] });
+    expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: [POSITION], omitted: 0, orders: null, problems: [problem] });
     answers['/v2/positions'] = json({}, 500);
-    expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: null, orders: null, problems: [problem] });
+    expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: null, omitted: null, orders: null, problems: [problem] });
   });
 
   it('answers 404 without a connection', async () => {
@@ -309,7 +420,7 @@ describe('GET /holdings', () => {
     expect(res.body).toEqual({
       accounts: [PAPER_ACCOUNT, { broker: 'fake', ...FAKE_ACCOUNT }],
       positions: [{ broker: 'alpaca', accountId: 'acc-1', ...POSITION }, { broker: 'fake', accountId: 'fake-1', ...POSITION, symbol: 'BRK-B' }],
-      problems: [], asOf: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+      omitted: 3, problems: [], asOf: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
     });
   });
 
@@ -320,6 +431,7 @@ describe('GET /holdings', () => {
     expect(res.status).toBe(200);
     expect(res.body.accounts).toHaveLength(2);
     expect(res.body.positions.map((position) => position.broker)).toEqual(['alpaca']);
+    expect(res.body.omitted).toBe(0);
     expect(res.body.problems).toEqual([{ broker: 'fake', code: 'RATE_LIMITED', message: 'The broker is getting too many requests. Please try again shortly.' }]);
   });
 });
@@ -345,6 +457,36 @@ describe('orders', () => {
     expect(one.body.order).toMatchObject({ id: order.id, status: 'sent' });
     expect(all.body.orders).toEqual([one.body.order]);
     for (const res of [previewed, confirmed, one, all]) isClean(res.text);
+  });
+
+  it('go to a brokerage behind SnapTrade, and say when its answer names another order', async () => {
+    vi.stubEnv('BROKER_OWNER_IDS', userId);
+    vi.stubEnv('LIVE_ORDERS', 'on');
+    await connectSnaptrade();
+    const stock = { id: 'stock-1', symbol: 'BRK.B', description: 'Berkshire Hathaway Inc. Class B', currency: { id: 'usd', code: 'USD' }, exchange: { name: 'NYSE' }, type: { code: 'cs' } };
+    Object.assign(answers, {
+      '/snapTrade/partners': json({ can_access_trades: true, allowed_brokerages: [{ slug: 'WEBULL' }] }),
+      '/authorizations': json([{ id: 'c-1', type: 'trade', disabled: false, brokerage: { slug: 'WEBULL', display_name: 'Webull', allows_trading: true } }]),
+      '/accounts/all': json({ results: [{ kind: 'investment', id: 'a-1', connection_id: 'c-1', status: 'open', display_name: 'Individual' }] }),
+      '/accounts/a-1/balances/v2': json({ net_value: { amount: '900', currency: 'USD' } }),
+      '/accounts/a-1/symbols': json([stock]),
+      '/accounts/a-1/quotes': json([{ symbol: stock, last_trade_price: 410 }]),
+      '/trade/impact': json({}, 503),
+      '/trade/place': json({ brokerage_order_id: 'b-1', status: 'PENDING', universal_symbol: stock, action: 'BUY', total_quantity: '10', limit_price: '400' }),
+    });
+    const typed = { broker: 'snaptrade', accountId: 'a-1', symbol: 'brk-b', side: 'buy', quantity: '1', type: 'limit', limitPrice: '400' };
+    const previewed = await send('post', '/orders/preview', typed);
+    expect(previewed.body.order).toMatchObject({
+      accountName: 'Individual', isPaper: false, symbol: 'BRK-B', price: 410, value: 400, fees: null,
+      warnings: ['This price may be delayed.', "SnapTrade could not check this order with your broker. The value is this site's own estimate."],
+    });
+    const confirmed = await send('post', `/orders/${previewed.body.order.id}/confirm`);
+    const outcome = { status: 'sent', brokerOrderId: 'b-1', message: "Your broker's answer does not match what you confirmed. Check this order in your broker's app now." };
+    expect(confirmed.body.order).toMatchObject(outcome);
+    expect((await send('get', '/orders')).body.orders).toEqual([expect.objectContaining(outcome)]);
+    const sent = fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/trade/place').map(([, { body }]) => JSON.parse(body));
+    expect(sent).toEqual([expect.objectContaining({ universal_symbol_id: 'stock-1', units: 1, price: 400, client_order_id: previewed.body.order.id })]);
+    for (const res of [previewed, confirmed]) isClean(res.text);
   });
 
   it.each([[{ symbol: 'RY.TO' }], [{ quantity: 0 }], [{ side: 'short' }], [{ limitPrice: null }]])('answer 400 to %j, and Alpaca is not asked', async (change) => {
@@ -393,12 +535,13 @@ describe('limits for one user in one minute', () => {
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });
 
-  it('are 30 requests that read from a broker, check keys there or cancel an order', async () => {
+  it('are 30 requests that read from a broker, check keys there, cancel an order or open a page', async () => {
     const requests = [
       ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
+      ['post', '/connections/other/portal'],
     ];
     const statuses = [];
-    for (let i = 0; i < 30; i += 1) statuses.push((await send(...requests[i % 5])).status);
+    for (let i = 0; i < 30; i += 1) statuses.push((await send(...requests[i % 6])).status);
     expect(statuses).not.toContain(429);
     for (const [method, path] of requests) expect((await send(method, path)).status).toBe(429);
     expect((await send('get', '/connections')).status).toBe(200); // asks no broker

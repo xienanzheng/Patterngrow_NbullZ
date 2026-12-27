@@ -1,3 +1,4 @@
+import { money } from './numbers.js';
 import { usStock } from './symbols.js';
 
 // What an order has to be, before and after the broker is asked. Nothing here asks anybody.
@@ -5,9 +6,6 @@ import { usStock } from './symbols.js';
 const MAX = 1_000_000_000; // shares, and dollars a share
 const LIMIT_MARGIN = 0.1;
 const PRICE_MARGIN = 0.01;
-
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
-const money = (value) => dollars.format(value);
 
 /** The tiny allowance is for binary fractions: 0.1 + 0.2 is a hair more than 0.3. What is not a number is over every limit. */
 const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));

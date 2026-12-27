@@ -264,6 +264,13 @@ describe('confirmOrder', () => {
     expect(await getOrder(USER, shown.id)).toMatchObject({ status: 'waiting', brokerOrderId: 'b-1' });
   });
 
+  it('keeps a word of warning that comes with an order that went out', async () => {
+    const { id } = await previewOrder(USER, LIMIT);
+    fake.place.mockResolvedValue({ status: 'sent', brokerOrderId: 'b-1', url: null, message: 'Check this order.' });
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'sent', brokerOrderId: 'b-1', message: 'Check this order.' });
+    expect(await getOrder(USER, id)).toMatchObject({ status: 'sent', message: 'Check this order.' });
+  });
+
   it('sends one order for two confirms at the same time, and one more later', async () => {
     const { id } = await previewOrder(USER, LIMIT);
     const answers = await Promise.all([confirmOrder(USER, id), confirmOrder(USER, id)]);

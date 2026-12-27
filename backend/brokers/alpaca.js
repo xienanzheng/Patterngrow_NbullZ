@@ -1,4 +1,5 @@
 import { BrokerError, cleanText } from './errors.js';
+import { number } from './numbers.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const WAIT_MS = 10_000;
@@ -20,8 +21,6 @@ const STATUSES = {
   expired: 'expired',
 };
 
-/** Amounts come as text. */
-const number = (value) => (value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 /** Written out, because Alpaca does not read 1e-7. */
 const decimal = (value) => value.toFixed(9).replace(/\.?0+$/, '');
 const newYorkTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
@@ -91,6 +90,7 @@ export default {
     { name: 'keyId', label: 'Key ID', secret: false },
     { name: 'secretKey', label: 'Secret key', secret: true },
   ],
+  terms: null,
 
   /** Paper and live keys look alike, and each only works at its own address. */
   async verify(credentials) {
@@ -125,7 +125,7 @@ export default {
 
   async listPositions(ctx) {
     const positions = await askList(ctx, '/v2/positions');
-    return positions.map((position) => {
+    const rows = positions.map((position) => {
       const gainShare = number(position.unrealized_plpc); // 0.025 is 2.5%
       return {
         symbol: fromBroker(position.symbol),
@@ -139,6 +139,7 @@ export default {
         currency: 'USD',
       };
     });
+    return { rows, omitted: 0 };
   },
 
   async listOrders(ctx) {

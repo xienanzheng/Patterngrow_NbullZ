@@ -41,7 +41,7 @@ router.get('/connections', route(async (req, res) => {
     connections,
     brokers: adapters
       .filter(({ id }) => realAccounts || id === PRACTICE_BROKER)
-      .map(({ id, name, kind, fields }) => ({ id, name, kind, fields, paperOnly: !realAccounts })),
+      .map(({ id, name, kind, fields, terms }) => ({ id, name, kind, fields, terms, paperOnly: !realAccounts })),
   });
 }));
 
@@ -58,17 +58,33 @@ router.put('/connections/:broker', brokerReadLimiter, route(async (req, res) => 
   const userId = req.user.id;
   const adapter = adapterFor(req.params.broker);
   if (adapter.id !== PRACTICE_BROKER) requireRealAccounts(userId);
+  if (adapter.terms && req.body?.agreed !== true) throw new BrokerError('BAD_REQUEST', `To connect ${adapter.name}, agree to its terms first.`);
   const credentials = readCredentials(adapter, req.body?.credentials);
   if (!isSecretBoxReady()) throw new BrokerError('NOT_SET_UP'); // before the credentials go anywhere
   const { isPaper, label } = await adapter.verify(credentials);
   if (!isPaper) requireRealAccounts(userId);
-  await saveConnection(userId, adapter.id, { credentials, isPaper, label });
+  const agreement = adapter.terms && { url: adapter.terms.url, at: new Date().toISOString() }; // the proof that the reader said yes
+  await saveConnection(userId, adapter.id, { credentials: { ...credentials, ...(agreement && { agreement }) }, isPaper, label });
   res.json({ connection: (await listConnections(userId)).find((one) => one.broker === adapter.id) });
 }));
 
 router.delete('/connections/:broker', route(async (req, res) => {
   await deleteConnection(req.user.id, adapterFor(req.params.broker).id);
   res.status(204).send();
+}));
+
+// The address in the answer signs the reader in at the broker's service, so it is neither stored nor logged.
+router.post('/connections/:broker/portal', brokerReadLimiter, route(async (req, res) => {
+  const userId = req.user.id;
+  const adapter = adapterFor(req.params.broker);
+  requireRealAccounts(userId);
+  if (!adapter.portalLink) throw new BrokerError('NOT_FOUND', `${adapter.name} has no page for adding a brokerage.`);
+  const reconnect = req.body?.reconnect ?? null;
+  if (reconnect !== null && (typeof reconnect !== 'string' || !reconnect)) throw new BrokerError('BAD_REQUEST');
+  const opened = await openBroker(userId, adapter.id);
+  // The page that asks is on this site, or index.js would have stopped it. Its address differs from this server's while developing.
+  const site = req.get('origin') ?? `${req.protocol}://${req.get('host')}`;
+  res.json({ url: await opened.ask('portalLink', { returnUrl: `${site}/dashboard?tab=trading`, reconnect }) });
 }));
 
 /** What `task` gives, or null with the reason in `problems`, so one broker's trouble never hides the rest. */
@@ -107,18 +123,20 @@ router.get('/accounts/:broker/:accountId', brokerReadLimiter, route(async (req, 
   const problems = [];
   const [positions, orders] = await Promise.all(['listPositions', 'listOrders']
     .map((method) => attempt(problems, broker, () => opened.ask(method, accountId))));
-  res.json({ positions, orders, problems });
+  res.json({ positions: positions?.rows ?? null, omitted: positions?.omitted ?? null, orders, problems });
 }));
 
 router.get('/holdings', brokerReadLimiter, route(async (req, res) => {
   const problems = [];
   const found = await loadAccounts(req.user.id, problems);
-  const positions = await Promise.all(found.map(({ opened, account: { broker, id } }) => attempt(problems, broker, async () => (
-    (await opened.ask('listPositions', id)).map((position) => ({ broker, accountId: id, ...position }))
-  ))));
+  const lists = (await Promise.all(found.map(({ opened, account: { broker, id } }) => attempt(problems, broker, async () => {
+    const { rows, omitted } = await opened.ask('listPositions', id);
+    return { rows: rows.map((position) => ({ broker, accountId: id, ...position })), omitted };
+  })))).filter(Boolean);
   res.json({
     accounts: found.map(({ account }) => account),
-    positions: positions.flatMap((list) => list ?? []),
+    positions: lists.flatMap(({ rows }) => rows),
+    omitted: lists.reduce((sum, { omitted }) => sum + omitted, 0),
     problems,
     asOf: new Date().toISOString(),
   });

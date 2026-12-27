@@ -2,8 +2,9 @@ import { mayUseRealAccounts } from './access.js';
 import alpaca from './alpaca.js';
 import { openConnection } from './connections.js';
 import { BrokerError } from './errors.js';
+import snaptrade from './snaptrade.js';
 
-export const adapters = [alpaca];
+export const adapters = [alpaca, snaptrade];
 
 export function adapterFor(id) {
   const adapter = adapters.find((one) => one.id === id);

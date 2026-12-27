@@ -52,6 +52,7 @@ it('says what a reader has to enter', () => {
   expect(alpaca).toMatchObject({
     id: 'alpaca', name: 'Alpaca', kind: 'keys',
     fields: [{ name: 'keyId', label: 'Key ID', secret: false }, { name: 'secretKey', label: 'Secret key', secret: true }],
+    terms: null,
   });
 });
 
@@ -115,10 +116,10 @@ describe('listPositions and listOrders', () => {
         { symbol: 'AAPL', qty: '-3', avg_entry_price: '190', current_price: null, market_value: null, unrealized_pl: null, unrealized_plpc: null },
       ]),
     };
-    expect(await alpaca.listPositions(LIVE, 'acc-1')).toEqual([
+    expect(await alpaca.listPositions(LIVE, 'acc-1')).toEqual({ omitted: 0, rows: [
       { symbol: 'BRK-B', name: null, quantity: 1.5, averageCost: 400, price: 410.2, value: 615.3, gain: 15.3, gainPercent: 2.5, currency: 'USD' },
       { symbol: 'AAPL', name: null, quantity: -3, averageCost: 190, price: null, value: null, gain: null, gainPercent: null, currency: 'USD' },
-    ]);
+    ] });
     expect(requests()).toEqual([['GET', positions]]);
   });
 

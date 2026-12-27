@@ -205,8 +205,8 @@ async function send(userId, row) {
     return { status: 'refused', message: `Something went wrong on the server, so nothing was sent. ${REVIEW_AGAIN}` };
   }
   try {
-    const { status, brokerOrderId, url } = await place();
-    return { status, broker_order_id: brokerOrderId, url };
+    const { status, brokerOrderId, url, message = null } = await place();
+    return { status, broker_order_id: brokerOrderId, url, message };
   } catch (error) {
     logCause(error);
     if (error instanceof BrokerError && REFUSALS.includes(error.code)) return { status: 'refused', message: error.message };
