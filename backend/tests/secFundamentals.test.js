@@ -178,10 +178,19 @@ describe('getSecFundamentals', () => {
   });
 
   describe('the contact address', () => {
-    it.each(['', '   '])('makes no request when it is %j', async (contact) => {
+    it.each(['', '   '])('makes no request when it is %j, and says that reports are not switched on', async (contact) => {
       vi.stubEnv('SEC_CONTACT', contact);
-      await expect(get()).resolves.toBeNull();
+      const { reasons, ...result } = await get();
+      expect(result).toEqual({ marketCap: null, trailingEps: null, trailingPE: null, totalRevenue: null, netIncome: null, filing: null });
+      expect(new Set(Object.values(reasons))).toEqual(new Set(['Company reports from the SEC are not switched on for this site (SEC_CONTACT is not set).']));
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('is not named as the cause for a ticker that has no such report anyway', async () => {
+      vi.stubEnv('SEC_CONTACT', '');
+      for (const [symbol, currency] of [['^GSPC', 'USD'], ['BTC-USD', 'USD'], ['GC=F', 'USD'], ['RY.TO', 'CAD'], ['VOD.L', 'GBp']]) {
+        await expect(sec.getSecFundamentals(symbol, { price: 100, currency, splits: [] })).resolves.toBeNull();
+      }
     });
 
     it('is only in the User-Agent, which cannot follow a redirect to another site', async () => {
@@ -566,10 +575,11 @@ describe('GET /api/analytics/fundamentals', () => {
     expect((await fundamentals('EXMP')).fundamentals).toMatchObject({ marketCap: null, volume: 3000, filing: null, filingsUnavailable: true });
   });
 
-  it('leaves the figures as they were, and does not contact the SEC, without SEC_CONTACT', async () => {
+  it('gives the reason, and does not contact the SEC, without SEC_CONTACT', async () => {
     vi.stubEnv('SEC_CONTACT', '');
     const { fundamentals: result } = await fundamentals('EXMP');
-    expect(result).toMatchObject({ marketCap: null, trailingEps: null, totalRevenue: null, volume: 3000, filing: null, reasons: {} });
+    expect(result).toMatchObject({ marketCap: null, trailingEps: null, totalRevenue: null, volume: 3000, filing: null });
+    expect(result.reasons.marketCap).toMatch(/not switched on/);
     expect(result.sources).not.toHaveProperty('trailingEps');
     expect(fetchMock.mock.calls.every(([url]) => !new URL(url).hostname.endsWith('sec.gov'))).toBe(true);
   });

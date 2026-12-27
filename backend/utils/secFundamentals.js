@@ -41,6 +41,7 @@ const DEPOSITARY_SHARE_CIKS = new Set([
 const MAX_FLOAT_MULTIPLE = 5;
 
 const REASONS = {
+  off: 'Company reports from the SEC are not switched on for this site (SEC_CONTACT is not set).',
   notDollars: 'Company reports are matched only with prices in US dollars.',
   noReport: 'This ticker has no US company report (10-K or 10-Q). Funds and most foreign companies do not file them.',
   unavailable: 'SEC filings are unavailable right now.',
@@ -209,12 +210,15 @@ const notCovered = (reason) => ({ ...everyFigure(null), filing: null, reasons: e
 
 /**
  * Figures from a company's own 10-K and 10-Q reports, in US dollars. Expects a normalised symbol, the currency of
- * its price and the splits of the past year. Never rejects. `null` when SEC_CONTACT is unset; otherwise a blank
- * figure has its cause in `reasons`. `filingsUnavailable` is there, and true, only when the SEC could not be read:
- * asking again later can then give the figures.
+ * its price and the splits of the past year. Never rejects. A blank figure has its cause in `reasons`. `null` when
+ * SEC_CONTACT is unset and the symbol is not one of a US company or fund, so that setting it would change nothing.
+ * `filingsUnavailable` is there, and true, only when the SEC could not be read: asking again later can then give
+ * the figures.
  */
 export async function getSecFundamentals(symbol, { price, currency, splits }) {
-  if (!process.env.SEC_CONTACT?.trim()) return null;
+  if (!process.env.SEC_CONTACT?.trim()) {
+    return currency === 'USD' && /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(symbol) ? notCovered(REASONS.off) : null;
+  }
   if (currency !== 'USD') return notCovered(REASONS.notDollars);
   const companies = await load(companyCache, 'tickers', loadCompanies, 24 * HOUR_MS);
   const company = companies?.get(symbol);
