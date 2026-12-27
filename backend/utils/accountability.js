@@ -20,7 +20,7 @@ export function isForecastRecordingConfigured() {
 
 /** Saves the last point of a forecast under the exchange day of the last price it was made from. */
 export async function logForecastSnapshot({
-  symbol, priceDate, lastClose, forecastModel, base, lower, upper, convictionScore, convictionLabel, probUp,
+  symbol, priceDate, lastClose, forecastModel, base, lower, upper, convictionScore, convictionLabel,
 }) {
   if (!supabaseAdmin) return false;
   try {
@@ -36,7 +36,6 @@ export async function logForecastSnapshot({
       upper,
       conviction_score: convictionScore,
       conviction_label: convictionLabel,
-      prob_up: probUp,
     }, { onConflict: 'symbol,snapshot_date,forecast_model' }).abortSignal(AbortSignal.timeout(5_000));
     if (error) throw error;
     return true;
@@ -112,7 +111,6 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
       inBand: lower != null && upper != null ? actual >= lower && actual <= upper : null,
       directionHit: called && moved ? called === moved : null,
       convictionLabel: snap.conviction_label ?? null,
-      probUp: snap.prob_up != null ? Number(snap.prob_up) : null,
     });
   });
 

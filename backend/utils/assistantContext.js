@@ -14,16 +14,9 @@ const sanitizeHeadline = (text) => String(text ?? '')
   .replace(/[⟦⟧"'`]/g, '')
   .slice(0, 140);
 
-const percent = (share) => `${(share * 100).toFixed(0)}%`;
-
-function directionLine(directional) {
-  if (directional?.probUp == null) return 'Direction model: not calculated, not enough price history.';
-  const { probUp, horizon, accuracy, testSamples, baselineUpShare } = directional;
-  const [guess, guessShare] = baselineUpShare >= 0.5 ? ['up', baselineUpShare] : ['down', 1 - baselineUpShare];
-  return `Direction model: ${percent(probUp)} chance of a higher price in ${horizon} trading days; `
-    + `right on ${percent(accuracy)} of ${testSamples} past days it had not seen; `
-    + `always guessing "${guess}" was right on ${percent(guessShare)}${accuracy > guessShare ? '' : ', so it has shown no skill'}.`;
-}
+// Rule and result: docs/forecast-test.md.
+const SCORE_TEST = 'It describes how the price has moved. In a test of 112 stocks since 2022, '
+  + 'stocks rated Buy did not reliably do better afterwards than stocks rated Sell.';
 
 export async function buildAssistantContext(symbol) {
   try {
@@ -50,8 +43,7 @@ export async function buildAssistantContext(symbol) {
       `Indicators: RSI ${fmt(snap.rsi)}, MACD histogram ${fmt(snap.macd?.divergence)}, ADX ${fmt(snap.adx?.adx)} (+DI ${fmt(snap.adx?.plusDI)} / -DI ${fmt(snap.adx?.minusDI)}), Bollinger mid ${fmt(snap.bollinger?.middle)} [${fmt(snap.bollinger?.lower)}-${fmt(snap.bollinger?.upper)}], Stochastic K ${fmt(snap.stochastic?.percentK, 1)} / D ${fmt(snap.stochastic?.percentD, 1)}.`,
       !conviction || conviction.insufficientData
         ? 'Signal score: not calculated, not enough price history.'
-        : `Signal score (-1 to +1): ${conviction.score}, ${conviction.label} (votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}).`,
-      directionLine(insights.directional),
+        : `Signal score (-1 to +1): ${conviction.score}, ${conviction.label} (votes ${Object.entries(conviction.votes).map(([k, v]) => `${k}:${v}`).join(' ')}). ${SCORE_TEST}`,
       `${range}.${insights.forecast.length ? ' It follows from how much the price has been moving and names no direction.' : ''}`,
       metadata
         ? `Profile: sector ${metadata.sector ?? 'n/a'}, region ${metadata.region ?? 'n/a'}, risk ${metadata.risk_bucket ?? 'n/a'}.`

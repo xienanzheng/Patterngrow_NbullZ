@@ -180,7 +180,7 @@ describe('one basis for every model', () => {
     vi.unstubAllEnvs();
   });
 
-  it('gives the same score, forecast and direction on every chart range', async () => {
+  it('gives the same score and forecast on every chart range', async () => {
     const year = await computeSignals('AAPL', { range: '1y', interval: '1d' });
     expect(MODEL_BASIS).toEqual({ range: '1y', interval: '1d' });
     expect(year.modelBasis).toEqual({
@@ -190,15 +190,16 @@ describe('one basis for every model', () => {
     });
     expect(year.forecast).toHaveLength(60);
     expect(year.forecast.every((point) => point.value === daily.at(-1))).toBe(true);
-    expect(year.priceTargets).toEqual({ base: daily.at(-1), conservative: year.forecast[59].lower, optimistic: year.forecast[59].upper });
     expect(year.forecastInputs).toEqual({ validCloseCount: 250, requiredCloseCount: 126 });
     expect(year.technicalSummary).toContain(`${rangeText(year.forecast, 'USD')}.`);
     expect(year.technicalSummary).toMatch(/ 80% range in 60 trading days: \$\d+\.\d\d to \$\d+\.\d\d\. /);
-    expect(year.directional.probUp).toBeTypeOf('number');
+    // The last price is no target, and the chance of a rise was right no more often than a guess.
+    expect(year).not.toHaveProperty('priceTargets');
+    expect(year).not.toHaveProperty('directional');
 
     for (const [range, interval, bars] of [['1d', '5m', 78], ['3mo', '1d', 63], ['5y', '1wk', 260]]) {
       const other = await computeSignals('AAPL', { range, interval });
-      for (const key of ['forecast', 'forecastInputs', 'priceTargets', 'conviction', 'directional', 'modelBasis']) {
+      for (const key of ['forecast', 'forecastInputs', 'conviction', 'modelBasis']) {
         expect(other[key], `${key} on ${range}`).toEqual(year[key]);
       }
       // The chart itself still follows the request.
@@ -222,7 +223,7 @@ describe('one basis for every model', () => {
     expect(payload.modelBasis.bars).toBe(20);
     expect(payload).toMatchObject({
       forecast: [], forecastInputs: { validCloseCount: 20, requiredCloseCount: 126 },
-      priceTargets: null, directional: null, conviction: { insufficientData: true },
+      conviction: { insufficientData: true },
     });
     expect(payload.technicalSummary).toContain('Forecast: not enough history. Signal score: not enough history.');
     expect(payload.technicalSummary).not.toContain('Neutral');
@@ -244,11 +245,12 @@ describe('one basis for every model', () => {
     }
   });
 
-  it('keeps the direction estimate when the newest bar has no price yet', async () => {
+  it('keeps the score and the forecast when the newest bar has no price yet', async () => {
     daily = [...wave(249, 100), null];
     const payload = await computeSignals('AAPL');
     expect(payload.modelBasis).toMatchObject({ bars: 249, priceDate: '2026-01-29', lastClose: daily.at(-2), quality: 'partial' });
-    expect(payload.directional.probUp).toBeTypeOf('number');
+    expect(payload.conviction).not.toHaveProperty('insufficientData');
+    expect(payload.forecast).toHaveLength(60);
   });
 
   it('fails rather than showing a chart with silently missing models', async () => {

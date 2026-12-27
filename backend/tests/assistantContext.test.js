@@ -47,9 +47,10 @@ describe('assistant figures', () => {
     return (await buildAssistantContext('AAPL')).split('\n');
   };
 
-  it('gives the signal score with its votes', async () => {
+  it('gives the signal score with its votes and what a test of it found', async () => {
     expect(await lines({ conviction: { label: 'Buy', score: 0.2, votes: { sma: 1, rsi: 0 } } }))
-      .toContain('Signal score (-1 to +1): 0.2, Buy (votes sma:1 rsi:0).');
+      .toContain('Signal score (-1 to +1): 0.2, Buy (votes sma:1 rsi:0). It describes how the price has moved. '
+        + 'In a test of 112 stocks since 2022, stocks rated Buy did not reliably do better afterwards than stocks rated Sell.');
   });
 
   it('says a score was not calculated instead of neutral', async () => {
@@ -58,20 +59,9 @@ describe('assistant figures', () => {
     expect(context.join()).not.toMatch(/neutral|score 0/i);
   });
 
-  it.each([
-    // Rises on 60% of the tested days: always saying "up" is right on 60%.
-    ['a direction model that is no better than a simple guess', { accuracy: 0.55, baselineUpShare: 0.6 },
-      'right on 55% of 58 past days it had not seen; always guessing "up" was right on 60%, so it has shown no skill.'],
-    // Rises on 38%: always saying "down" is right on 62%.
-    ['one that did better', { accuracy: 0.7, baselineUpShare: 0.38 },
-      'right on 70% of 58 past days it had not seen; always guessing "down" was right on 62%.'],
-  ])('compares %s with always guessing the more common direction', async (_label, record, text) => {
-    expect(await lines({ directional: { horizon: 5, probUp: 0.62, testSamples: 58, ...record } }))
-      .toContain(`Direction model: 62% chance of a higher price in 5 trading days; ${text}`);
-  });
-
-  it('says a direction was not calculated', async () => {
-    expect(await lines({ directional: null })).toContain('Direction model: not calculated, not enough price history.');
+  it('gives no chance of a rise', async () => {
+    const context = await lines({ directional: { horizon: 5, probUp: 0.62, accuracy: 0.55, testSamples: 58, baselineUpShare: 0.6 } });
+    expect(context.join()).not.toMatch(/chance|direction model|62/i);
   });
 
   it('gives the forecast as a range that names no direction', async () => {

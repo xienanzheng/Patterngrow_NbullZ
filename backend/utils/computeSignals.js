@@ -16,7 +16,6 @@ import {
   ENSEMBLE_SCORE_PRECISION,
 } from './backtesting.js';
 import { calculateStochasticOscillator, calculateVWAP } from './indicators.js';
-import { directionalForecast } from './classifier.js';
 import { FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
@@ -24,7 +23,7 @@ import { limitHistory } from './researchService.js';
 import { finishedSessions } from './tradingDays.js';
 import { within } from './within.js';
 
-// The score, forecasts and direction model always read this history, whatever the chart shows,
+// The score and the forecast always read this history, whatever the chart shows,
 // so a stock has one score on every page, in alerts and in the daily summary.
 export const MODEL_BASIS = { range: '1y', interval: '1d' };
 
@@ -331,15 +330,7 @@ export async function computeSignals(symbol, options = {}) {
   const indicatorSnapshots = buildIndicatorSnapshots(pricedBars, measurements, interval);
   const momentum = calculateMomentumSnapshot(history);
   const latestClose = history.at(-1)?.close ?? null;
-  const priceTargets = prediction.length
-    ? {
-        optimistic: prediction.at(-1).upper,
-        base: prediction.at(-1).value,
-        conservative: prediction.at(-1).lower,
-      }
-    : null;
   const conviction = computeConvictionScore(modelHistory, weights);
-  const directional = directionalForecast(modelHistory, { horizon: 5 });
   const technicalSummary = buildTechnicalSummary({
     measurements,
     interval,
@@ -390,9 +381,7 @@ export async function computeSignals(symbol, options = {}) {
     forecast: prediction,
     // Says why when the forecast is empty: finished days with a price, against how many it needs.
     forecastInputs: { validCloseCount: finishedBars.length, requiredCloseCount: MIN_FORECAST_DAYS },
-    priceTargets,
     conviction,
-    directional,
     technicalSummary,
     dataSource,
     research,

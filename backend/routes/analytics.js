@@ -292,7 +292,6 @@ router.get('/insights', async (req, res) => {
         lower,
         upper,
         ...score,
-        probUp: payload.directional?.probUp ?? null,
       });
       recording.forecast.status = !isForecastRecordingConfigured() ? 'not_configured' : saved ? 'saved' : 'failed';
     }
