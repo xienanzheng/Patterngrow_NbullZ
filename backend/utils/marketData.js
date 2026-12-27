@@ -1,5 +1,7 @@
 import { sessionDate } from './backtesting.js';
+import { dayChange } from './dayChange.js';
 import { getSecFundamentals } from './secFundamentals.js';
+import { isUsHoliday } from './tradingDays.js';
 
 export const yahooBase = (process.env.YAHOO_FINANCE_API_BASE ?? 'https://query1.finance.yahoo.com').replace(/\/$/, '');
 
@@ -184,6 +186,8 @@ async function fetchYahooChartHistory(symbol, range, interval) {
       datePrecision: 'timestamp',
     }))
     .filter((row) => row.date != null)
+    // Yahoo has an empty day for some indices on a holiday. It is no gap: nothing was traded.
+    .filter((row) => row.close != null || interval !== '1d' || !isUsHoliday(row))
     .sort((a, b) => a.date.localeCompare(b.date)), interval);
   // Yahoo leaves `events` out when the range has none. Twelve Data histories have no `splits`: not known.
   // Not enumerable, so the history still compares and serialises as a plain list of bars.
@@ -221,20 +225,16 @@ export async function fetchQuote(rawSymbol) {
     }
   }
   const history = await fetchYahooHistory(symbol, '1mo', '1d');
-  const valid = history.filter((row) => row.close != null);
-  if (!valid.length) throw new Error('Quote not available.');
-  const latest = valid.at(-1);
-  const latestIndex = history.indexOf(latest);
-  const previous = history[latestIndex - 1];
+  const { latest, previous, changePercent } = dayChange(history);
+  if (!latest) throw new Error('Quote not available.');
   return {
     symbol,
     regularMarketPrice: latest.close,
     regularMarketPreviousClose: previous?.close ?? null,
-    regularMarketChangePercent:
-      previous?.close != null && previous.close !== 0 ? ((latest.close - previous.close) / previous.close) * 100 : null,
+    regularMarketChangePercent: changePercent,
     regularMarketVolume: latest.volume,
     marketCap: null,
-    averageDailyVolume10Day: priorAverageVolume(history.slice(0, latestIndex + 1), 10),
+    averageDailyVolume10Day: priorAverageVolume(history.slice(0, history.indexOf(latest) + 1), 10),
     source: latest.source,
     asOf: latest.date,
     asOfPrecision: latest.datePrecision,

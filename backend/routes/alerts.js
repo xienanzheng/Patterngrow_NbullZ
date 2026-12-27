@@ -70,7 +70,7 @@ const runAlerts = async (req, res) => {
     for (const symbol of symbols) {
       let context;
       try {
-        context = buildAlertContext(await loadModelHistory(symbol));
+        context = buildAlertContext((await loadModelHistory(symbol)).history);
       } catch (err) {
         console.warn('Alert run: no data for', symbol, err.message);
         continue;
@@ -269,15 +269,10 @@ const runDailySummary = async (req, res) => {
     const rows = await Promise.all(
       symbols.map(async (symbol) => {
         try {
-          const history = await loadModelHistory(symbol);
+          const { history, changePercent } = await loadModelHistory(symbol);
           const context = buildAlertContext(history);
           const { signals } = backtestStrategy(history, 'sma');
           const latest = history.at(-1);
-          const previous = history.at(-2);
-          const changePercent =
-            latest?.close && previous?.close
-              ? ((latest.close - previous.close) / previous.close) * 100
-              : null;
           // State-machine: load committed state, then advance it with new bars only.
           const lastCommitted = await getLastCommittedSignal(symbol);
           await persistNewSignals(symbol, history, signals, lastCommitted);

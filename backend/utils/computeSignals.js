@@ -15,6 +15,7 @@ import {
   CONVICTION_THRESHOLDS,
   ENSEMBLE_SCORE_PRECISION,
 } from './backtesting.js';
+import { dayChange } from './dayChange.js';
 import { calculateStochasticOscillator, calculateVWAP } from './indicators.js';
 import { FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices } from './predictions.js';
 import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
@@ -234,9 +235,13 @@ const RECENT_CLOSES = 15;
 
 const modelBars = (research) => research.series.filter((bar) => bar.close != null);
 
-/** The daily bars behind every score, alert and forecast: one year, only days that have a price. */
+/**
+ * The daily bars behind every score, alert and forecast: one year, only days that have a price. The change of the
+ * day comes with them, because it needs the days without one too.
+ */
 export async function loadModelHistory(symbol) {
-  return modelBars(await loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval));
+  const basis = await loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval);
+  return { history: modelBars(basis), changePercent: dayChange(basis.series).changePercent };
 }
 
 // Bars from before the chart, so that the averages have settled by the first one shown.
@@ -287,11 +292,8 @@ export async function computeSignals(symbol, options = {}) {
   }
 
   if (!quote) {
-    // Daily bars, so the change is against yesterday's close even on an intraday chart, and
-    // unknown when yesterday has none.
-    const latestIndex = basis.series.findLastIndex(hasClose);
-    const latest = basis.series[latestIndex];
-    const previous = basis.series[latestIndex - 1];
+    // Daily bars, so the change is against yesterday's close even on an intraday chart.
+    const { latest, previous, changePercent } = dayChange(basis.series);
     quote = {
       symbol,
       source: latest?.source ?? 'unknown',
@@ -301,8 +303,7 @@ export async function computeSignals(symbol, options = {}) {
       partial: true,
       regularMarketPrice: latest?.close ?? null,
       regularMarketPreviousClose: previous?.close ?? null,
-      regularMarketChangePercent:
-        latest?.close && previous?.close ? ((latest.close - previous.close) / previous.close) * 100 : null,
+      regularMarketChangePercent: changePercent,
       marketCap: null,
       averageDailyVolume10Day: priorAverageVolume(modelHistory, 10),
     };

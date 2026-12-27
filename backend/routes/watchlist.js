@@ -60,16 +60,12 @@ router.get('/scan', scanLimiter, async (req, res) => {
     const notFound = [];
     const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, async (symbol) => {
       try {
-        const history = await loadModelHistory(symbol);
+        const { history, changePercent } = await loadModelHistory(symbol);
         const conviction = computeConvictionScore(history);
-        const latest = history.at(-1);
-        const previous = history.at(-2);
         return {
           symbol,
-          close: latest?.close ?? null,
-          changePercent: latest?.close && previous?.close
-            ? ((latest.close - previous.close) / previous.close) * 100
-            : null,
+          close: history.at(-1)?.close ?? null,
+          changePercent,
           conviction: {
             score: conviction.score, label: conviction.label, insufficientData: Boolean(conviction.insufficientData),
           },

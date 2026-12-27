@@ -379,8 +379,13 @@ describe('legend', () => {
     expect(barSummary(bars, null).changePercent).toBeCloseTo(-10);
   });
 
-  it('measures the change from the last bar that had a price', () => {
-    expect(barSummary(bars, bars[2].time).changePercent).toBeCloseTo(10);
+  it('measures the change from the bar directly before, and leaves it blank when that has no price', () => {
+    expect(barSummary(bars, bars[2].time)).toMatchObject({ close: 110, changePercent: null });
+  });
+
+  it('measures it from the last price within a day, where a minute without a trade is no gap', () => {
+    const minutes = [{ time: 1_000, close: 100 }, { time: 1_300 }, { time: 1_600, close: 110 }];
+    expect(barSummary(minutes, null).changePercent).toBeCloseTo(10);
   });
 
   it('leaves the change blank on the first bar and everything blank on a gap or a future date', () => {

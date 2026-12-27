@@ -1,3 +1,4 @@
+import { dayChange } from './dayChange.js';
 import { fetchYahooHistory, normalizeSymbol } from './marketData.js';
 import { createRequestCache } from './requestCache.js';
 import { LOADABLE_SYMBOL } from './symbolSearch.js';
@@ -10,13 +11,11 @@ const cached = createRequestCache({ maxEntries: 500 });
 async function loadQuote(symbol) {
   if (!LOADABLE_SYMBOL.test(symbol)) return { ...BLANK, status: 'not_found' };
   try {
-    const priced = (await fetchYahooHistory(symbol, '5d', '1d')).filter((row) => row.close > 0);
-    const latest = priced.at(-1);
+    const { latest, changePercent } = dayChange(await fetchYahooHistory(symbol, '5d', '1d'));
     if (!latest) throw new Error('No recent price.');
-    const previous = priced.at(-2);
     return {
       price: latest.close,
-      changePercent: previous ? ((latest.close - previous.close) / previous.close) * 100 : null,
+      changePercent,
       currency: latest.currency,
       asOf: latest.date,
       status: 'ok',

@@ -297,13 +297,19 @@ export function formatIntradayTick(time, timeZone, showsClock) {
     ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : { month: 'short', day: 'numeric' }).format(time * 1000);
 }
 
-/** What the legend says about one bar; the latest priced bar when `time` is null. */
+/**
+ * What the legend says about one bar; the latest priced bar when `time` is null. The change is from the bar
+ * directly before, as in the heading and the watchlist, and is not known when that one has no price. Within a day
+ * a minute without a trade is no gap, so there it is from the last price.
+ */
 export function barSummary(bars, time) {
   const at = time == null ? bars.findLastIndex(hasPrice) : bars.findIndex((bar) => bar.time === time);
   const bar = bars[at] ?? (time == null ? null : { time });
   if (!bar) return null;
-  const previous = hasPrice(bar) ? bars.slice(0, at).findLast(hasPrice) : null;
-  return { ...bar, changePercent: previous ? (bar.close / previous.close - 1) * 100 : null };
+  const earlier = bars.slice(0, Math.max(at, 0));
+  const previous = typeof bar.time === 'string' ? earlier.at(-1) : earlier.findLast(hasPrice);
+  const known = hasPrice(bar) && previous && hasPrice(previous);
+  return { ...bar, changePercent: known ? (bar.close / previous.close - 1) * 100 : null };
 }
 
 /** The forecast at one point. Its middle is only the last price, so that is not given. */

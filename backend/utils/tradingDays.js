@@ -13,6 +13,8 @@ function formatUtcDate(date) {
 }
 
 const NEW_YORK = 'America/New_York';
+// Chicago is the time zone of Cboe, whose indices (^VIX) keep the same holidays.
+const US_ZONES = [NEW_YORK, 'America/Chicago'];
 
 // US market holidays: a port of us_market_holidays in jobs/daily/run.py, whose tests compare the two.
 
@@ -57,6 +59,12 @@ export function usMarketHolidays(year) {
   return holidays.get(year);
 }
 
+/** Whether a daily bar is dated on a day the US exchanges are closed. Never for another exchange. */
+export function isUsHoliday(bar) {
+  const day = sessionDate(bar);
+  return US_ZONES.includes(bar.exchangeTimezone) && usMarketHolidays(Number(day.slice(0, 4))).has(day);
+}
+
 const EVERY_DAY = 'every day';
 
 /**
@@ -85,7 +93,7 @@ export function addTradingDays(dateInput, days, calendar = NEW_YORK) {
   while (remaining > 0) {
     date.setUTCDate(date.getUTCDate() + 1);
     const closed = calendar !== EVERY_DAY && ([0, 6].includes(date.getUTCDay())
-      || (calendar === NEW_YORK && usMarketHolidays(date.getUTCFullYear()).has(formatUtcDate(date))));
+      || (US_ZONES.includes(calendar) && usMarketHolidays(date.getUTCFullYear()).has(formatUtcDate(date))));
     if (!closed) remaining -= 1;
   }
   return formatUtcDate(date);
