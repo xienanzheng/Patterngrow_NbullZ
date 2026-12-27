@@ -19,7 +19,8 @@ function dayMoves(days) {
   return days.slice(1).map(({ high, low, close }, i) => {
     const prices = [days[i].close, close].map(Number);
     const change = Math.log(prices[1] / prices[0]);
-    if (!isPrice(high) || !isPrice(low)) return 1.75 * Math.abs(change) - 0.5 * change;
+    // Mutual funds have one price a day, so their high and low are equal and say nothing about the day.
+    if (!isPrice(high) || !isPrice(low) || Number(high) === Number(low)) return 1.75 * Math.abs(change) - 0.5 * change;
     prices.push(Number(high), Number(low));
     return Math.log(Math.max(...prices) / Math.min(...prices)) - 0.5 * change;
   }).reverse();

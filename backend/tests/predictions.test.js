@@ -122,6 +122,12 @@ describe('predictFuturePrices', () => {
     expect(predictFuturePrices(gappy, 60, LATER)).toEqual(predictFuturePrices(bars, 60, LATER));
   });
 
+  it('reads a fund priced once a day by its closing prices, because its high and low say nothing', () => {
+    const closes = priced({ seed: 7, size: 0.01 }).map((bar) => ({ ...bar, open: null, high: null, low: null }));
+    const oncePriced = closes.map((bar) => ({ ...bar, open: bar.close, high: bar.close, low: bar.close }));
+    expect(predictFuturePrices(oncePriced, 60, LATER)).toEqual(predictFuturePrices(closes, 60, LATER));
+  });
+
   it('starts from the price of a session still trading, but measures finished days only', () => {
     const bars = priced(CALM);
     // Tuesday 23 December 2025 opens after 251 sessions and has fallen by a quarter at noon.

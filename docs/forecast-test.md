@@ -48,7 +48,8 @@ For each of the next 60 trading days, h = 1 to 60, the 80% range runs from `last
 ```
 x_j  = ln(highest / lowest) − 0.5 × ln(close / previous close)      j = 1 is the newest day
        highest and lowest are taken from the day's high, low and close and the previous close
-       without a high or a low:  x_j = 1.75 × |ln(close / previous close)| − 0.5 × ln(close / previous close)
+       without a high or a low, or when the two are equal:
+       x_j = 1.75 × |ln(close / previous close)| − 0.5 × ln(close / previous close)
 g_j  = 1 / (j + h)²
 w(h) = 0.87 × √h × Σ(g_j × x_j) / Σ(g_j), at least 0.001 and never less than w(h − 1)
 ```
@@ -59,6 +60,9 @@ and 95% ranges are the same with w × 0.994 / 1.282 and w × 1.960 / 1.282; they
 The server drops days without a price first and needs 126 finished days. A session still trading sets the last price, but it
 is not one of the days j. `backend/tests/predictions.test.js` compares the server with the Python version that was scored,
 to nine digits.
+
+The rule for an equal high and low came after the test. Mutual funds have one price a day, and without it their range held
+only four or five prices in ten.
 
 ## Limits
 
