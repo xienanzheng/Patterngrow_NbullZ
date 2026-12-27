@@ -120,5 +120,5 @@ symbol,name,exchange,sector,industry_group,prototype_score,market_cap_bucket,reg
 "AMT","American Tower Corporation","NYSE","Real Estate","REITs","0.6","Large","US","Medium Volatility","Growth","High","1998","Cell towers; NYSE."
 "PLD","Prologis, Inc.","NYSE","Real Estate","REITs","0.6","Large","US","Low Volatility","Value","High","1997","Logistics REIT; NYSE."
 "PSA","Public Storage","NYSE","Real Estate","REITs","0.58","Large","US","Low Volatility","Value","High","1995","Self-storage REIT; NYSE."
-"^SPY","SPDR S&P 500 ETF Trust","NYSEARCA","ETF","Index ETF",,,"US","Medium Volatility","","Payer","1993","ETF placeholder for testing."
-"^QQQ","Invesco QQQ Trust","NASDAQ","ETF","Index ETF",,,"US","Medium Volatility","","Payer","1999","ETF placeholder for testing."
+"SPY","SPDR S&P 500 ETF Trust","NYSEARCA","ETF","Index ETF",,,"US","Medium Volatility","","Payer","1993","ETF placeholder for testing."
+"QQQ","Invesco QQQ Trust","NASDAQ","ETF","Index ETF",,,"US","Medium Volatility","","Payer","1999","ETF placeholder for testing."
