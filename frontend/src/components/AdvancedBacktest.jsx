@@ -5,7 +5,7 @@ import { getEvaluation, runBacktest } from '../services/api';
 import { BACKTEST_PERIODS, backtestView, evaluationProblem, evaluationView, readBacktest } from '../utils/backtestText';
 import { labelDecimals } from '../utils/chartData';
 import { loadProblem, STRATEGIES } from '../utils/dashboardState';
-import { formatChange, formatDay, formatNumber, formatPrice, formatShare, NO_VALUE } from '../utils/format';
+import { formatChange, formatDay, formatNumber, formatPrice, NO_VALUE } from '../utils/format';
 import { BUTTON, directionColor, FIELD, PRIMARY } from '../utils/ui';
 
 const BENCHMARKS = [
@@ -103,7 +103,7 @@ function BacktestResult({ view }) {
 }
 
 function Evaluation({ view }) {
-  const { strategy, direction } = view;
+  const { strategy, upDown } = view;
   return (
     <Card title={`Model check: ${view.title}`}>
       <table className="w-full text-sm">
@@ -123,20 +123,22 @@ function Evaluation({ view }) {
               <td className={CELL}>{formatPrice(row.miss)}</td>
               <td className={CELL}>{row.missPercent == null ? NO_VALUE : `${formatNumber(row.missPercent, 1, { fixed: true })}%`}</td>
               <td className={`${CELL} hidden sm:table-cell`}>{formatPrice(row.rmse)}</td>
-              <td className={CELL}>{formatShare(row.direction)}</td>
+              <td className={CELL}>{row.direction}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="mt-2 text-xs leading-relaxed text-zinc-400">{view.note}</p>
 
-      <h3 className="mt-5 text-sm font-semibold text-zinc-100">Next {direction?.horizon ?? 5} trading days</h3>
-      {direction ? (
+      <h3 className="mt-5 text-sm font-semibold text-zinc-100">Up/down model (not used)</h3>
+      {upDown ? (
         <>
-          <p className="mt-1 text-sm text-zinc-200">{formatShare(direction.probUp)} chance of a rise, by a separate direction model.</p>
-          <p className="mt-1 text-xs leading-relaxed text-zinc-400">{direction.record}{direction.better === false ? ' It has not beaten that simple guess.' : ''}</p>
+          <p className="mt-1 text-sm text-zinc-200">{upDown.chance}</p>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            {upDown.record} In our test of 112 stocks since 2022 it was right 49% of the time, the same as always guessing up.
+          </p>
         </>
-      ) : <p className="mt-1 text-sm text-zinc-300">Not enough history for the direction model.</p>}
+      ) : <p className="mt-1 text-sm text-zinc-300">Not enough history for this model.</p>}
 
       <h3 className="mt-5 text-sm font-semibold text-zinc-100">{strategy.title}</h3>
       <p className="mt-1 text-xs text-zinc-400">The strategy on the last 30% of the period, without a stop loss or take profit.</p>

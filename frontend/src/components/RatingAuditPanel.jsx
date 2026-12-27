@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FoldedCard } from './Card';
 import { createLatestRequestGate, getRecordedHistory } from '../services/api';
-import { recordingText, SCORE_PARTS, scoreView } from '../utils/analysisText';
-import { FORECAST_MODELS } from '../utils/dashboardState';
+import { modelName, recordingText, SCORE_PARTS, scoreView } from '../utils/analysisText';
 import { formatDay, formatNumber, formatPrice, formatSigned, NO_VALUE } from '../utils/format';
 import { BUTTON, directionColor, FOCUS } from '../utils/ui';
 
@@ -21,7 +20,6 @@ const SCALE = [
 ];
 
 const HEAD = 'border-b border-zinc-800 text-left text-xs text-zinc-400';
-const modelName = (id) => FORECAST_MODELS.find((model) => model.value === id)?.label ?? id ?? NO_VALUE;
 
 function measured(key, m = {}) {
   return {

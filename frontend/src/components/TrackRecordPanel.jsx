@@ -1,12 +1,8 @@
-import { trackRecord } from '../utils/analysisText';
-import { FORECAST_MODELS } from '../utils/dashboardState';
-import { formatDay, formatPrice } from '../utils/format';
-import { SECOND_OPINION_MODEL } from '../utils/secondOpinion';
+import { modelName, recordCells, trackRecord } from '../utils/analysisText';
+import { formatDay, formatPrice, NO_VALUE } from '../utils/format';
 import { FOCUS } from '../utils/ui';
 
 const SHOWN = 10;
-const modelName = (id) => (id === SECOND_OPINION_MODEL ? 'TimesFM' : FORECAST_MODELS.find((model) => model.value === id)?.label ?? id);
-const verdict = (value, yes, no) => (value == null ? '--' : value ? yes : no);
 
 /** Earlier forecasts beside the price on the day they were for. */
 export default function TrackRecordPanel({ record, currency, model }) {
@@ -14,6 +10,7 @@ export default function TrackRecordPanel({ record, currency, model }) {
   const rows = record.answer?.rows ?? [];
   if (!rows.length) return <p className="text-sm text-zinc-300">{trackRecord(record.answer, model).text}</p>;
   const models = [...new Set(rows.map((row) => row.model))];
+  const shown = rows.slice(0, SHOWN).map((row) => ({ ...row, ...recordCells(row, currency) }));
 
   return (
     <div className="space-y-4">
@@ -30,16 +27,16 @@ export default function TrackRecordPanel({ record, currency, model }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800 text-zinc-200">
-            {rows.slice(0, SHOWN).map((row, index) => (
+            {shown.map((row, index) => (
               <tr key={index}>
                 <td className="whitespace-nowrap py-2 pr-4">{formatDay(row.snapshotDate)}</td>
                 <td className="whitespace-nowrap py-2 pr-4">{formatDay(row.targetDate)}</td>
                 <td className="py-2 pr-4">{modelName(row.model)}</td>
-                <td className="py-2 pr-4 text-right">{formatPrice(row.base, currency)}</td>
-                <td className="whitespace-nowrap py-2 pr-4 text-right">{row.lower == null || row.upper == null ? '--' : `${formatPrice(row.lower)} to ${formatPrice(row.upper)}`}</td>
+                <td className="py-2 pr-4 text-right">{row.forecast}</td>
+                <td className="whitespace-nowrap py-2 pr-4 text-right">{row.lower == null || row.upper == null ? NO_VALUE : `${formatPrice(row.lower)} to ${formatPrice(row.upper)}`}</td>
                 <td className="py-2 pr-4 text-right">{formatPrice(row.actual, currency)}</td>
-                <td className="py-2 pr-4">{verdict(row.inBand, 'Yes', 'No')}</td>
-                <td className="py-2 pr-4">{verdict(row.directionHit, 'Right', 'Wrong')}</td>
+                <td className="py-2 pr-4">{row.inBand == null ? NO_VALUE : row.inBand ? 'Yes' : 'No'}</td>
+                <td className="py-2 pr-4">{row.direction}</td>
               </tr>
             ))}
           </tbody>

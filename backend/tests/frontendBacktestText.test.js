@@ -80,7 +80,10 @@ describe('a stock with a short history', () => {
 describe('a check of the models on past prices', () => {
   const answer = {
     symbol: 'AAPL', range: '2y', horizon: 10, folds: 4,
-    forecasts: [{ model: 'drift', folds: 4, mae: 4.2, rmse: 5.1, mape: 1.7, directionalAccuracy: 0.55 }],
+    forecasts: [
+      { model: 'steady', label: 'Last price kept (used now)', folds: 4, mae: 4, rmse: 5, mape: 1.6, directionalAccuracy: null },
+      { model: 'drift', label: 'One-year trend (old method)', folds: 4, mae: 4.2, rmse: 5.1, mape: 1.7, directionalAccuracy: 0.55 },
+    ],
     baseline: { model: 'naive', folds: 4, mae: 4, rmse: 5, mape: 1.6, directionalAccuracy: 0.3 },
     strategy: {
       indicator: 'sma', from: '2026-05-20', to: '2026-12-24', testBars: 151, strategyReturn: -2.5, buyHoldReturn: 6, completedTrades: 0, winRate: null, maxDrawdown: -8, sizing: 'Sizes.',
@@ -88,12 +91,16 @@ describe('a check of the models on past prices', () => {
     directional: { probUp: 0.53, accuracy: 0.45, testSamples: 53, baselineUpShare: 0.47, horizon: 5 },
   };
 
-  it('compares each model with no change at all and with the more common direction', () => {
+  it('compares the forecast in use with the old methods and with the more common direction', () => {
     const view = evaluationView(answer);
     expect(view.title).toBe('AAPL, 2 years of daily prices');
     expect(view.rows.map(({ name, miss, direction }) => [name, miss, direction])).toEqual([
-      ['Drift', 4.2, 0.55], ['No change in price', 4, null], ['Always guessing "down"', null, 0.7],
+      ['Last price kept (used now)', 4, 'No direction call'], ['One-year trend (old method)', 4.2, '55%'], ['Always guessing "down"', null, '70%'],
     ]);
+  });
+
+  it('does not list the last price twice: the server sends it as the forecast and again as the baseline', () => {
+    expect(evaluationView(answer).rows.filter((row) => row.miss === answer.baseline.mae)).toHaveLength(1);
   });
 
   it('does not claim skill from a few tests', () => {
@@ -108,9 +115,12 @@ describe('a check of the models on past prices', () => {
     expect(evaluationView(traded).strategy.winners).toBe('4 of 9');
   });
 
-  it('shows no number for a direction model that could not be trained (IND-E9)', () => {
-    expect(evaluationView(answer).direction.probUp).toBe(0.53);
-    expect(evaluationView({ ...answer, directional: { ...answer.directional, probUp: null } }).direction).toBeNull();
-    expect(evaluationView({ ...answer, directional: null }).direction).toBeNull();
+  it('shows the up/down model with its record on this stock, and no number when it could not be trained (IND-E9)', () => {
+    expect(evaluationView(answer).upDown).toEqual({
+      chance: '53% chance of a rise in the next 5 trading days.',
+      record: 'On this stock it was right on 45% of 53 past days it had not seen. Always guessing "down" was right on 53%.',
+    });
+    expect(evaluationView({ ...answer, directional: { ...answer.directional, probUp: null } }).upDown).toBeNull();
+    expect(evaluationView({ ...answer, directional: null }).upDown).toBeNull();
   });
 });

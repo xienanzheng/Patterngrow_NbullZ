@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { RECORDED_MODELS } from '../utils/accountability.js';
 import { computeConvictionScore } from '../utils/computeSignals.js';
+import { EVALUATED_METHODS } from '../utils/predictions.js';
 import {
-  companyName, directionView, modelDay, pricesFrom, recordingText, scoreView, simulationView, trackRecord, whyBlank,
+  companyName, directionView, modelDay, modelName, pricesFrom, recordCells, recordingText, scoreView, simulationView, trackRecord, whyBlank,
 } from '../../frontend/src/utils/analysisText.js';
 
 const conviction = (change = {}) => ({
@@ -77,23 +79,20 @@ describe('signal score in words', () => {
 
 describe('5-day direction', () => {
   it('compares its accuracy with always guessing the more common direction', () => {
-    const view = directionView({ probUp: 0.62, accuracy: 0.55, testSamples: 58, baselineUpShare: 0.6, horizon: 5 });
-    expect(view.record).toBe('Right on 55% of 58 past days it was tested on. Always guessing "up" was right on 60%.');
-    expect(view.better).toBe(false);
+    expect(directionView({ probUp: 0.62, accuracy: 0.55, testSamples: 58, baselineUpShare: 0.6, horizon: 5 })).toEqual({
+      chance: '62% chance of a rise in the next 5 trading days.',
+      record: 'On this stock it was right on 55% of 58 past days it had not seen. Always guessing "up" was right on 60%.',
+    });
   });
 
   it('uses the share of falls when those were more common', () => {
-    const view = directionView({ probUp: 0.4, accuracy: 0.7, testSamples: 58, baselineUpShare: 0.38, horizon: 5 });
-    expect(view.record).toBe('Right on 70% of 58 past days it was tested on. Always guessing "down" was right on 62%.');
-    expect(view.better).toBe(true);
+    expect(directionView({ probUp: 0.4, accuracy: 0.7, testSamples: 58, baselineUpShare: 0.38, horizon: 5 }).record)
+      .toBe('On this stock it was right on 70% of 58 past days it had not seen. Always guessing "down" was right on 62%.');
   });
 
   it('is withheld without a trained model or a number', () => {
     expect(directionView(null)).toBeNull();
-    expect(directionView({ probUp: null, accuracy: 0.5, testSamples: 10 })).toBeNull();
-    // An older answer without the comparison still shows the accuracy, but claims nothing.
-    expect(directionView({ probUp: 0.5, accuracy: 0.5, testSamples: 10 }))
-      .toMatchObject({ record: 'Right on 50% of 10 past days it was tested on.', better: null });
+    expect(directionView({ probUp: null, accuracy: 0.5, testSamples: 10, baselineUpShare: 0.5, horizon: 5 })).toBeNull();
   });
 });
 
@@ -112,6 +111,12 @@ describe('track record of the forecast', () => {
     expect(record.text).toBe('4 earlier forecasts have reached their date. The price ended inside the 80% range in 3 of 4. The direction was right in 3 of 4; always guessing "up" was right in 3 of 4.');
   });
 
+  it('says nothing of a direction for a forecast that has none', () => {
+    const steady = row({ model: 'steady', base: 100, directionHit: null });
+    expect(trackRecord({ rows: [steady, { ...steady, inBand: false, actual: 80 }, row()] }, 'steady').text)
+      .toBe('2 earlier forecasts have reached their date. The price ended inside the 80% range in 1 of 2.');
+  });
+
   it('warns when there are too few to judge, and handles one', () => {
     expect(trackRecord({ rows: [row()] }, 'drift').text)
       .toBe('1 earlier forecast has reached its date. The price ended inside the 80% range. The direction was right.');
@@ -126,11 +131,39 @@ describe('track record of the forecast', () => {
 
   it('tells no record yet from a record that could not be read', () => {
     const none = trackRecord({ rows: [], models: {} }, 'drift');
-    expect(none.text).toBe('No earlier forecast from this model has reached its date yet.');
+    expect(none.text).toBe('No earlier range for this stock has reached its date yet.');
     expect(none.unavailable).toBeUndefined();
     for (const answer of [{ rows: [], models: {}, note: 'The saved forecasts could not be read.' }, null]) {
       expect(trackRecord(answer, 'drift')).toMatchObject({ unavailable: true, graded: 0, text: 'The record of earlier forecasts is not available right now.' });
     }
+  });
+});
+
+describe('a row of the forecast record', () => {
+  it('gives the forecast price of an old method and whether its direction was right', () => {
+    const old = { base: 104, lastClose: 100, directionHit: true };
+    expect(recordCells(old, 'USD')).toEqual({ forecast: '$104.00', direction: 'Right' });
+    expect(recordCells({ ...old, directionHit: false }, 'GBp')).toEqual({ forecast: 'GBp 104.00', direction: 'Wrong' });
+    expect(recordCells({ ...old, directionHit: null }, 'USD').direction).toBe('--'); // the price did not move
+  });
+
+  it('never shows the last price as a forecast, or no direction call as a miss', () => {
+    expect(recordCells({ base: 100, lastClose: 100, directionHit: null }, 'USD')).toEqual({ forecast: 'Range only', direction: 'No direction call' });
+  });
+});
+
+describe('names of the forecasts in the record', () => {
+  it('are readable for every name the server can send', () => {
+    for (const id of RECORDED_MODELS) expect(modelName(id), id).toMatch(/^[A-Z].* /);
+    expect(modelName('montecarlo')).toBe('Monte Carlo (old method)');
+  });
+
+  it('are the ones /evaluate uses for the methods it compares', () => {
+    for (const [id, { label }] of Object.entries(EVALUATED_METHODS)) expect(modelName(id)).toBe(label);
+  });
+
+  it('are blank when the server did not know the name either', () => {
+    expect(modelName(null)).toBe('--');
   });
 });
 

@@ -1,7 +1,7 @@
 // Turns the answers of the Advanced Lab into the lines and figures it shows.
 import { directionView, notEnoughHistory, simpleGuess, strategyOf } from './analysisText.js';
-import { FORECAST_MODELS, loadProblem, normalizeTicker, parseCapital } from './dashboardState.js';
-import { formatDay, formatNumber, formatPrice } from './format.js';
+import { loadProblem, normalizeTicker, parseCapital } from './dashboardState.js';
+import { formatDay, formatNumber, formatPrice, formatShare } from './format.js';
 
 export const BACKTEST_PERIODS = [
   { label: '1 year', value: '1y' },
@@ -60,15 +60,18 @@ export function evaluationProblem(error) {
   return needed ? notEnoughHistory('a check of the models', { requiredCloseCount: needed, validCloseCount: count }) : loadProblem(error);
 }
 
-/** How the forecast models, one strategy and the direction model did on past prices they had not seen. */
+/**
+ * How the forecast, the methods used before it, one strategy and the up/down model did on past prices they had not seen.
+ * `baseline` is the last price kept, which is what the forecast in use does too, so only its share of rises is shown.
+ */
 export function evaluationView({ symbol, range, horizon, folds, forecasts, baseline, strategy, directional }) {
   const row = (name, { mae, rmse, mape }, direction) => ({ name, miss: mae, missPercent: mape, rmse, direction });
-  const rows = forecasts.map((item) => row(FORECAST_MODELS.find((model) => model.value === item.model)?.label ?? item.model, item, item.directionalAccuracy));
-  rows.push(row('No change in price', baseline, null));
+  const rows = forecasts.map((item) => (
+    row(item.label, item, item.directionalAccuracy == null ? 'No direction call' : formatShare(item.directionalAccuracy))));
   if (baseline.directionalAccuracy != null) {
     // The server sends the share of rises; the simple guess is whichever direction was more common.
     const guess = simpleGuess(baseline.directionalAccuracy);
-    rows.push(row(`Always guessing "${guess.word}"`, { mae: null, rmse: null, mape: null }, guess.share));
+    rows.push(row(`Always guessing "${guess.word}"`, { mae: null, rmse: null, mape: null }, formatShare(guess.share)));
   }
   const period = BACKTEST_PERIODS.find((item) => item.value === range)?.label ?? range;
   const { completedTrades, winRate } = strategy;
@@ -84,6 +87,6 @@ export function evaluationView({ symbol, range, horizon, folds, forecasts, basel
       maxDrawdown: strategy.maxDrawdown,
       sizing: strategy.sizing ?? '',
     },
-    direction: directionView(directional),
+    upDown: directionView(directional),
   };
 }

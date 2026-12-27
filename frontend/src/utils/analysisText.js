@@ -1,8 +1,9 @@
 // Turns the server's figures into plain sentences for the dashboard cards.
 import { barTime, formatBarTime } from './chartData.js';
 import { STRATEGIES } from './dashboardState.js';
-import { formatDay, formatNumber, formatShare } from './format.js';
+import { formatDay, formatNumber, formatPrice, formatShare, NO_VALUE } from './format.js';
 import { researchSessionDate } from './researchWorkspace.js';
+import { SECOND_OPINION_MODEL } from './secondOpinion.js';
 
 // ---------------------------------------------------------------------------
 // Signal score
@@ -71,19 +72,36 @@ export function scoreView(conviction) {
 // What always giving the same answer would have scored, given the share of rises.
 export const simpleGuess = (upShare) => ({ word: upShare >= 0.5 ? 'up' : 'down', share: Math.max(upShare, 1 - upShare) });
 
-/** The 5-day direction model and how it did on days it had not seen. Null when it could not be trained. */
+/** What the up/down model says and how it did on days it had not seen. Null when it could not be trained. */
 export function directionView(directional) {
   if (directional?.probUp == null) return null;
-  const { probUp, accuracy, testSamples, baselineUpShare, horizon = 5 } = directional;
-  const record = `Right on ${formatShare(accuracy)} of ${testSamples} past days it was tested on.`;
-  if (baselineUpShare == null) return { probUp, horizon, record, better: null };
+  const { probUp, accuracy, testSamples, baselineUpShare, horizon } = directional;
   const guess = simpleGuess(baselineUpShare);
   return {
-    probUp,
-    horizon,
-    record: `${record} Always guessing "${guess.word}" was right on ${formatShare(guess.share)}.`,
-    better: accuracy > guess.share,
+    chance: `${formatShare(probUp)} chance of a rise in the next ${horizon} trading days.`,
+    record: `On this stock it was right on ${formatShare(accuracy)} of ${testSamples} past days it had not seen. Always guessing "${guess.word}" was right on ${formatShare(guess.share)}.`,
   };
+}
+
+const MODEL_NAMES = {
+  steady: 'Last price kept (used now)',
+  [SECOND_OPINION_MODEL]: 'TimesFM (second opinion)',
+  drift: 'One-year trend (old method)',
+  ar: 'Autoregression (old method)',
+  montecarlo: 'Monte Carlo (old method)',
+  holt: 'Holt smoothing (old method)',
+  simple: 'Simple trend (old method)',
+  arima: 'ARIMA-style (old method)',
+  prophet: 'Prophet-style (old method)',
+};
+
+/** The name of a forecast in the record, also of the ones the site no longer makes. */
+export const modelName = (id) => MODEL_NAMES[id] ?? id ?? NO_VALUE;
+
+/** The forecast and direction cells of one row of the record. A forecast that equals the last price gave only a range. */
+export function recordCells({ base, lastClose, directionHit }, currency) {
+  if (base === lastClose) return { forecast: 'Range only', direction: 'No direction call' };
+  return { forecast: formatPrice(base, currency), direction: directionHit == null ? NO_VALUE : directionHit ? 'Right' : 'Wrong' };
 }
 
 // Fewer than this many graded forecasts say little about a model.
@@ -95,7 +113,7 @@ export function trackRecord(answer, model) {
     return { rows: [], graded: 0, few: true, unavailable: true, text: 'The record of earlier forecasts is not available right now.' };
   }
   const rows = (answer.rows ?? []).filter((row) => row.model === model);
-  if (!rows.length) return { rows, graded: 0, few: true, text: 'No earlier forecast from this model has reached its date yet.' };
+  if (!rows.length) return { rows, graded: 0, few: true, text: 'No earlier range for this stock has reached its date yet.' };
 
   const ranged = rows.filter((row) => row.inBand != null);
   const directed = rows.filter((row) => row.directionHit != null);
