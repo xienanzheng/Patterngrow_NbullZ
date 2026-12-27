@@ -178,7 +178,8 @@ The alerts, portfolio, and accountability features need two one-time steps:
    and an existing database needs that once for `positions.updated_at`: until then an edited
    holding is saved but its split notice stays. `backend/sql/ticker_metadata_fund_symbols.sql`
    is only for an existing database: it renames `^SPY` and `^QQQ` in `ticker_metadata` to `SPY`
-   and `QQQ`, or removes them where those already have a row. The separate
+   and `QQQ`, or removes them where those already have a row. It stops with an error if another
+   table has a foreign key to `ticker_metadata`. The separate
    `backend/sql/decision_log.sql` defines the daily-rating archive. The archive
    reader reports missing or unreadable tables as unavailable, not empty history.
 2. **`CRON_SECRET`** — set this env var in Vercel so the weekday alerts cron
@@ -203,6 +204,8 @@ Feature map:
 cd backend
 npm test   # vitest: auth, rate-limited routes, simulation, models, evaluation, classifier
 ```
+
+`tests/setupSql.test.js` runs two of the SQL files in a real Postgres. It is skipped unless `PGLITE` is the path of [PGlite](https://pglite.dev)'s `dist/index.js`, which is not a dependency.
 
 ## Notes
 
