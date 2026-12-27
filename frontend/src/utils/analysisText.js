@@ -145,6 +145,8 @@ export function trackRecord(answer, model) {
 // Volume and risk
 // ---------------------------------------------------------------------------
 
+export const NO_PRICE = 'Some of the prices are missing.';
+
 /** Why a figure worked out from the bars on the chart is blank: too few of them, or else `gap`. Null when it is not blank. */
 export function whyBlank(value, { needs, has, unit, gap }) {
   if (Number.isFinite(value)) return null;

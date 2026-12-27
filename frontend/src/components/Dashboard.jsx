@@ -500,7 +500,7 @@ export default function Dashboard({ user, session, onSignOut }) {
           {payload ? (
             <div aria-busy={insightsLoading} className={`space-y-4 ${dimClass}`}>
               <MarketResearchPanel research={research} interval={shownInterval} compactView />
-              <RegimePanel indicatorSnapshots={payload.indicatorSnapshots} volatility={research?.risk?.realizedVolatility20} interval={shownInterval} />
+              <RegimePanel indicatorSnapshots={payload.indicatorSnapshots} research={research} interval={shownInterval} />
               <FoldedCard
                 title="Simulated trading"
                 note={simulation ? `${simulation.strategy.label}: ${simulation.missing ? 'no result' : formatChange(simulation.totalReturn)}` : null}

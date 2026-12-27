@@ -1,4 +1,5 @@
 import { Card, Figure } from './Card';
+import { NO_PRICE, whyBlank } from '../utils/analysisText';
 import { formatNumber } from '../utils/format';
 
 const tenths = (value) => formatNumber(value, 1, { fixed: true });
@@ -23,7 +24,8 @@ function volatilityWord(volatility) {
 }
 
 /** Trend from the bars on the chart; volatility from the server, which gives it for daily bars only. */
-export default function RegimePanel({ indicatorSnapshots, volatility, interval }) {
+export default function RegimePanel({ indicatorSnapshots, research, interval }) {
+  const volatility = research?.risk?.realizedVolatility20;
   const adx = indicatorSnapshots?.adx ?? {};
   const trend = trendWord(adx);
   return (
@@ -38,7 +40,7 @@ export default function RegimePanel({ indicatorSnapshots, volatility, interval }
         <Figure
           label="Volatility (20 sessions, per year)"
           value={volatility == null ? '--' : `${tenths(volatility)}%`}
-          note={volatility != null ? volatilityWord(volatility) : interval === '1d' ? 'Needs 21 daily prices.' : 'Shown on daily charts only.'}
+          note={volatility != null ? volatilityWord(volatility) : interval === '1d' ? whyBlank(volatility, { needs: 21, has: research?.quality?.barCount ?? 0, unit: 'session', gap: NO_PRICE }) : 'Shown on daily charts only.'}
         />
       </dl>
     </Card>

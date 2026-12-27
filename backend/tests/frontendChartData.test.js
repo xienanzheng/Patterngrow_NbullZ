@@ -20,6 +20,7 @@ import {
   toBars,
   viewChange,
 } from '../../frontend/src/utils/chartData.js';
+import { calculateStochasticOscillator, calculateVWAP } from '../utils/indicators.js';
 import { BandPrimitive, setScaleModes } from '../../frontend/src/utils/chartPrimitives.js';
 
 const NEW_YORK = 'America/New_York';
@@ -75,10 +76,37 @@ describe('chart bars', () => {
     expect(toBars([row('2026-12-24T14:30:00.000Z', 100), empty], '1d')[0].close).toBe(100);
   });
 
-  it.each(['open', 'high', 'low', 'close'])('turns a bar without %s into a gap', (field) => {
+  it('turns a bar without a close into a gap', () => {
     for (const missing of [null, undefined, '', 'n/a', 0, Number.NaN]) {
-      expect(toBars([row('2026-12-24T14:30:00.000Z', 100, { [field]: missing })], '1d')).toEqual([{ time: '2026-12-24' }]);
+      expect(toBars([row('2026-12-24T14:30:00.000Z', 100, { close: missing })], '1d')).toEqual([{ time: '2026-12-24' }]);
     }
+  });
+
+  it.each(['open', 'high', 'low'])('draws a bar without %s from its other prices, and does not claim to know it', (field) => {
+    for (const missing of [null, undefined, '', 'n/a', 0, Number.NaN]) {
+      const bars = toBars([row('2026-12-24T14:30:00.000Z', 100, { [field]: missing })], '1d');
+      const drawn = { open: 99, high: 102, low: 98, ...{ open: { open: 100 }, high: { high: 100 }, low: { low: 99 } }[field] };
+      expect(bars[0]).toMatchObject({ time: '2026-12-24', close: 100, ...drawn });
+      expect(barSummary(bars, null)).toEqual({
+        time: '2026-12-24', open: 99, high: 102, low: 98, close: 100, volume: 1000, [field]: null, changePercent: null,
+      });
+    }
+  });
+
+  it('works the indicators out from the prices there are, as the score does', () => {
+    const history = days(Array.from({ length: 30 }, (_, i) => 100 + 5 * Math.sin(i)));
+    history[20].high = null;
+    const bars = toBars(history, '1d');
+    const { percentK } = calculateStochasticOscillator(history);
+    const expected = { vwap: calculateVWAP(history), stochasticK: percentK };
+    for (const { id, points } of indicatorSeries(bars, ['vwap', 'stochastic']).filter((line) => line.id in expected)) {
+      expect(points.map((point) => point.value)).toEqual(expected[id].filter((value) => value != null));
+    }
+  });
+
+  it('draws every open and close inside its bar', () => {
+    expect(toBars([row('2026-12-24T14:30:00.000Z', 14.25, { open: 13.5, high: 13.5, low: 13.5 })], '1d')[0])
+      .toMatchObject({ open: 13.5, high: 14.25, low: 13.5, close: 14.25 });
   });
 
   it('keeps a bar without volume and never reads the volume as zero', () => {

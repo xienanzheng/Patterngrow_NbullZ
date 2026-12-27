@@ -31,24 +31,33 @@ export function barTime(row, interval) {
   return researchSessionDate(row) ?? new Date(milliseconds).toISOString().slice(0, 10);
 }
 
-/** One bar for each time, oldest first. A bar without a full set of prices keeps only its time. */
+/**
+ * One bar for each time, oldest first. A bar without a close keeps only its time. A missing open, high or
+ * low is drawn from the other prices and named in `filled`, so that nothing states it as known.
+ */
 export function toBars(history, interval) {
   const bars = new Map();
   for (const row of history ?? []) {
     const time = barTime(row, interval);
     if (time == null) continue;
     const [open, high, low, close] = [row.open, row.high, row.low, row.close].map(price);
-    if ([open, high, low, close].includes(null)) {
+    if (close == null) {
       if (!bars.has(time)) bars.set(time, { time });
       continue;
     }
     const volume = row.volume === 0 ? 0 : price(row.volume);
-    const bar = { time, open, high, low, close, volume };
+    const known = [open, high, low, close].filter((value) => value != null);
+    const bar = { time, open: open ?? close, high: Math.max(...known), low: Math.min(...known), close, volume };
+    const filled = Object.entries({ open, high, low }).filter(([, value]) => value == null).map(([field]) => field);
+    if (filled.length) bar.filled = filled;
     if (isIntraday(interval)) bar.session = barTime(row, '1d'); // the exchange day, where VWAP starts again
     bars.set(time, bar);
   }
   return [...bars.values()].sort((a, b) => (a.time < b.time ? -1 : 1));
 }
+
+/** A bar with the prices the provider gave, and `null` for one that was only filled in to draw it. */
+const asGiven = ({ filled, ...bar }) => (filled ? { ...bar, ...Object.fromEntries(filled.map((field) => [field, null])) } : bar);
 
 // ---------------------------------------------------------------------------
 // Lines
@@ -109,7 +118,7 @@ const INDICATOR_LINES = {
  */
 export function indicatorSeries(bars, indicators, { warmup = [], interval } = {}) {
   const start = bars[0]?.time;
-  const priced = [...warmup.filter((bar) => bar.time < start), ...bars].filter(hasPrice);
+  const priced = [...warmup.filter((bar) => bar.time < start), ...bars].filter(hasPrice).map(asGiven);
   return Object.keys(INDICATOR_LINES).filter((id) => indicators.includes(id)).flatMap((id) => INDICATOR_LINES[id](priced, interval)).map(({ values, ...line }) => ({
     ...line,
     points: priced
@@ -309,7 +318,7 @@ export function barSummary(bars, time) {
   const earlier = bars.slice(0, Math.max(at, 0));
   const previous = typeof bar.time === 'string' ? earlier.at(-1) : earlier.findLast(hasPrice);
   const known = hasPrice(bar) && previous && hasPrice(previous);
-  return { ...bar, changePercent: known ? (bar.close / previous.close - 1) * 100 : null };
+  return { ...asGiven(bar), changePercent: known ? (bar.close / previous.close - 1) * 100 : null };
 }
 
 /** The forecast at one point. Its middle is only the last price, so that is not given. */

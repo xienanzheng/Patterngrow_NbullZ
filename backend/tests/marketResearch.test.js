@@ -123,7 +123,7 @@ describe('buildMarketResearch', () => {
     expect(buildMarketResearch(input, options).risk.atr14).toBeNull();
   });
 
-  it('does not bridge missing closes or use malformed OHLC ranges for ATR', () => {
+  it('does not bridge missing closes', () => {
     const missing = history();
     missing[19].close = null;
     const result = buildMarketResearch(missing, options);
@@ -132,12 +132,41 @@ describe('buildMarketResearch', () => {
     expect(result.risk).toMatchObject({ return1: null, return5: null, return20: null, maxDrawdown: null, realizedVolatility20: null, atr14: null });
     expect(result.volume.obvChange20).toBeNull();
 
-    const malformed = history();
-    malformed[20].high = 90; // high must contain close and open
-    const malformedResult = buildMarketResearch(malformed, options);
-    expect(malformedResult.quality.invalidPriceBars).toBe(1);
-    expect(malformedResult.risk.atr14).toBeNull();
-    expect(malformedResult.risk.return1).toBe(0); // the close itself is still valid
+  });
+
+  it('widens a day whose open or close is outside its high and low, as at the auctions in London, and says so', () => {
+    const input = history();
+    Object.assign(input[19], { open: 104, high: 101, low: 99, close: 100 });
+    Object.assign(input[20], { open: 100, high: 103, low: 101, close: 98 });
+    const { series, quality, risk } = buildMarketResearch(input, options);
+    expect(series[19]).toMatchObject({ open: 104, high: 104, low: 99, close: 100 });
+    expect(series[20]).toMatchObject({ open: 100, high: 103, low: 98, close: 98 });
+    // Twelve ranges of 2, then 5 and 5.
+    expect(risk.atr14).toBeCloseTo((12 * 2 + 5 + 5) / 14);
+    expect(quality).toMatchObject({ widenedBars: 2, invalidPriceBars: 0, status: 'ok' });
+    expect(quality.warnings.join(' ')).toContain('2 input bar(s) have an open or close outside their high and low');
+    expect(buildMarketResearch(history(), options).quality.widenedBars).toBe(0);
+  });
+
+  it('keeps the high and low of a day without an open, and drops them with the close', () => {
+    const input = history();
+    input[19].open = null;
+    input[20].close = null;
+    const { series, quality } = buildMarketResearch(input, options);
+    expect(series[19]).toMatchObject({ open: null, high: 101, low: 99, close: 100 });
+    expect(series[20]).toMatchObject({ high: null, low: null, close: null });
+    expect(quality).toMatchObject({ widenedBars: 0, invalidPriceBars: 2, status: 'partial' });
+  });
+
+  it('takes the volume of a coin as money, which it already is', () => {
+    const coin = buildMarketResearch(history(), { ...options, symbol: 'BTC-USD' });
+    expect(coin.volume.dollarVolume).toBe(100);
+    expect(coin.metadata).toMatchObject({ volumeIsMoney: true, volumeUnit: 'quote currency' });
+    for (const symbol of ['AAPL', 'BRK-B', 'BAC-PL', undefined]) {
+      const stock = buildMarketResearch(history(), { ...options, symbol });
+      expect(stock.volume.dollarVolume).toBe(10_000);
+      expect(stock.metadata.volumeIsMoney).toBe(false);
+    }
   });
 
   it('sorts and deduplicates deterministically while reporting raw feed defects', () => {

@@ -1,3 +1,5 @@
+import { coinCurrency } from './coin.js';
+
 const WINDOW = 20;
 const DAY_MS = 86_400_000;
 
@@ -65,13 +67,14 @@ function historicalReturn(bars, periods) {
  * Input dates must be ISO dates, zoned ISO timestamps, Date objects or epoch milliseconds.
  * Timestamps are sorted; the final input row for a duplicate timestamp wins. Invalid and
  * future timestamps are excluded. Invalid prices/volumes stay null; missing closes are not bridged.
- * A malformed OHLC range cannot contribute to ATR; a valid close can still describe returns.
+ * A day whose open or close is outside its high and low, as at an auction, has its range widened to include them.
  *
  * Units: returns, drawdown, ATR-percent, percentile and volatility are percentage points
  * (5 means 5%). Drawdown is zero or negative. Relative volume is a ratio (2 means 2x).
  * ATR is in quote-price units; volume and OBV are in the provider's reported volume units.
  * `dollarVolume` is the legacy name for close × volume, a notional proxy in quote currency,
- * NOT an assertion that the currency is USD or that actual traded turnover is known.
+ * NOT an assertion that the currency is USD or that actual traded turnover is known. The volume of a coin, told by
+ * its `symbol`, is already in quote currency, so there it is the volume itself.
  *
  * Average/relative/percentile volume use the preceding 20 observations, excluding latest.
  * Percentile uses mid-rank ties: 100 × (below + equal / 2) / 20. Complete windows are required.
@@ -79,11 +82,12 @@ function historicalReturn(bars, periods) {
  * only for interval '1d'; 252 is an explicit trading-day convention, not an inferred calendar.
  * ATR14 is the simple mean of 14 true ranges, not Wilder's recursive smoothing.
  */
-export function buildMarketResearch(history, { interval = '1d', now = new Date(), currency = null } = {}) {
+export function buildMarketResearch(history, { interval = '1d', now = new Date(), currency = null, symbol = null } = {}) {
   const input = Array.isArray(history) ? history : [];
   const nowMs = timestamp(now);
   let missingVolumeBars = 0;
   let invalidPriceBars = 0;
+  let widenedBars = 0;
   let invalidTimestampBars = 0;
   let futureBars = 0;
   let duplicateBars = 0;
@@ -114,10 +118,13 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
     const low = positivePrice(row.low);
     const close = positivePrice(row.close);
     const volume = nonnegativeVolume(row.volume);
-    const validRange = open != null && high != null && low != null && close != null
-      && high >= Math.max(open, close) && low <= Math.min(open, close) && high >= low;
+    const prices = [open, high, low, close].filter((value) => value != null);
+    const hasRange = high != null && low != null && close != null;
+    const highest = hasRange ? Math.max(...prices) : null;
+    const lowest = hasRange ? Math.min(...prices) : null;
     if (volume == null) missingVolumeBars += 1;
-    if (!validRange) invalidPriceBars += 1;
+    if (prices.length < 4) invalidPriceBars += 1;
+    if (hasRange && (highest > high || lowest < low)) widenedBars += 1;
     if (time == null) {
       invalidTimestampBars += 1;
       continue;
@@ -150,8 +157,7 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
     if (byTimestamp.has(time)) duplicateBars += 1;
     byTimestamp.set(time, {
       time, date: new Date(time).toISOString(), open,
-      high: validRange ? high : null,
-      low: validRange ? low : null,
+      high: highest, low: lowest,
       close, volume, source: label(row.source), currency: label(row.currency),
       complete: typeof row.complete === 'boolean' ? row.complete : null,
       datePrecision,
@@ -170,6 +176,7 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
   const priorBars = bars.slice(0, -1).slice(-WINDOW);
   const priorVolumes = priorBars.map((bar) => bar.volume).filter((value) => value != null);
   const average20 = priorBars.length === WINDOW && priorVolumes.length === WINDOW ? mean(priorVolumes) : null;
+  const volumeIsMoney = coinCurrency(symbol) != null;
   const latestVolume = latest?.volume ?? null;
   const latestClose = latest?.close ?? null;
   const relative20 = latestVolume != null && average20 != null && average20 > 0
@@ -241,7 +248,8 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
   const synthetic = sources.some((value) => /synthetic|mock|demo/i.test(value));
   if (synthetic) warnings.push('Synthetic or demonstration observations are present; these do not represent observed market activity.');
   if (missingVolumeBars) warnings.push(`${missingVolumeBars} input bar(s) have missing or invalid volume; missing volume is never treated as zero.`);
-  if (invalidPriceBars) warnings.push(`${invalidPriceBars} input bar(s) have missing, invalid or inconsistent OHLC prices; affected metrics are unavailable.`);
+  if (invalidPriceBars) warnings.push(`${invalidPriceBars} input bar(s) have missing or invalid OHLC prices; affected metrics are unavailable.`);
+  if (widenedBars) warnings.push(`${widenedBars} input bar(s) have an open or close outside their high and low; the range was widened to include it.`);
   if (invalidTimestampBars) warnings.push(`${invalidTimestampBars} input bar(s) with invalid or ambiguous timestamps were excluded.`);
   if (futureBars) warnings.push(`${futureBars} input bar(s) with future timestamps or future session dates were excluded.`);
   if (duplicateBars) warnings.push(`${duplicateBars} duplicate timestamp(s) were removed; the last supplied row wins.`);
@@ -263,7 +271,8 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
       average20,
       relative20,
       percentile20,
-      dollarVolume: latestClose != null && latestVolume != null ? finiteResult(latestClose * latestVolume) : null,
+      dollarVolume: volumeIsMoney ? latestVolume
+        : latestClose != null && latestVolume != null ? finiteResult(latestClose * latestVolume) : null,
       obvChange20,
       sampleSize: priorVolumes.length,
     },
@@ -284,7 +293,7 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
       sessionDateCheck: latest?.sessionDateCheck ?? null,
       ageHours: latest && !latestIsSessionDate && nowMs != null ? (nowMs - latest.time) / 3_600_000 : null,
       barCount: bars.length,
-      missingVolumeBars, invalidPriceBars, duplicateBars, outOfOrderBars,
+      missingVolumeBars, invalidPriceBars, widenedBars, duplicateBars, outOfOrderBars,
       invalidTimestampBars, futureBars, futureSessionBars, historyMayBeTruncated,
       unverifiedSessionDateBars, invalidExchangeTimezoneBars,
       status: !hasPrice ? 'unavailable' : partial ? 'partial' : 'ok',
@@ -294,12 +303,13 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
       calculationVersion: 'market-research.v1',
       interval,
       currency: quoteCurrency,
-      volumeUnit: 'provider-reported volume units',
+      volumeIsMoney,
+      volumeUnit: volumeIsMoney ? 'quote currency' : 'provider-reported volume units',
       percentUnit: 'percentage points; 5 means 5%',
       relativeVolumeUnit: 'ratio; 2 means 2x',
       volumeComparison: 'latest bar / mean of preceding 20 bars; no same-time-of-day normalization',
       percentileMethod: 'mid-rank against preceding 20 bars, excluding latest',
-      turnoverMethod: 'close × reported volume; not actual traded turnover',
+      turnoverMethod: volumeIsMoney ? 'reported volume' : 'close × reported volume; not actual traded turnover',
       volatilityMethod: interval === '1d' ? '20 log returns; sample standard deviation × sqrt(252) × 100' : null,
       volatilityAnnualizationPeriods: interval === '1d' ? 252 : null,
       atrMethod: 'simple mean of the latest 14 true ranges in quote-price units',

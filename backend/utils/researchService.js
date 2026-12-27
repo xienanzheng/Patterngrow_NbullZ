@@ -71,7 +71,7 @@ export async function getResearchSnapshot(query) {
     result = await pending.get(key);
   }
   const currency = result.history.at(-1)?.currency ?? null;
-  const research = buildMarketResearch(result.history, { interval, currency });
+  const research = buildMarketResearch(result.history, { interval, currency, symbol });
   if (research.quality.status === 'unavailable') {
     const error = new Error('Historical market data is unavailable.');
     error.status = 503;

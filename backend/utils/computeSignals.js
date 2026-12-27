@@ -222,7 +222,7 @@ async function loadResearch(symbol, range, interval) {
   if (!history.length || history.some((bar) => bar.source === 'synthetic')) {
     throw new Error('No verified historical data is available for this symbol.');
   }
-  const research = buildMarketResearch(history, { interval });
+  const research = buildMarketResearch(history, { interval, symbol });
   if (research.quality.status === 'unavailable') {
     throw new Error('Historical observations have no valid prices.');
   }

@@ -1,6 +1,7 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { hasClose, sessionDate } from '../utils/backtesting.js';
+import { coinCurrency } from '../utils/coin.js';
 import { fetchQuote, fetchYahooHistory, majorCurrency, normalizeSymbol } from '../utils/marketData.js';
 import { portfolioLimiter } from '../utils/rateLimits.js';
 import { createRequestCache } from '../utils/requestCache.js';
@@ -18,9 +19,9 @@ function priceInMajorUnit(symbol, quote) {
   const major = majorCurrency(quote?.currency);
   if (major) return { currency: major, price: price == null ? null : price / 100 };
   // Without a quote the name has to do. Yahoo adds a suffix (.TO, .L) to every listing outside
-  // the US, and a coin names the currency it is priced in (BTC-USD, BTC-EUR).
+  // the US, and a coin names its currency.
   const name = normalizeSymbol(symbol);
-  const fromName = /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(name) ? 'USD' : name.match(/^[A-Z0-9]+-([A-Z]{3})$/)?.[1];
+  const fromName = /^[A-Z]{1,5}(-[A-Z]{1,2})?$/.test(name) ? 'USD' : coinCurrency(name);
   return { currency: quote?.currency ?? fromName ?? null, price };
 }
 
