@@ -263,20 +263,69 @@ export function updatePreferences(prefs, token) {
   });
 }
 
-export function connectBroker({ keyId, secretKey, isPaper }, token) {
-  return request('/api/broker/connect', { method: 'PUT', body: { keyId, secretKey, isPaper }, token });
+export function getBrokerConnections(token) {
+  return request('/api/broker/connections', { token });
 }
 
-export function getBrokerPortfolio(token) {
-  return request('/api/broker/portfolio', { token });
+export function connectBroker(broker, { credentials, agreed }, token) {
+  return request(`/api/broker/connections/${encodeURIComponent(broker)}`, { method: 'PUT', body: { credentials, agreed }, token });
 }
 
-export function placeBrokerOrder({ symbol, side, qty }, token) {
-  return request('/api/broker/order', { method: 'POST', body: { symbol, side, qty }, token });
+export function disconnectBroker(broker, token) {
+  return request(`/api/broker/connections/${encodeURIComponent(broker)}`, { method: 'DELETE', token });
 }
 
-export function disconnectBroker(token) {
-  return request('/api/broker/connect', { method: 'DELETE', token });
+/** Gives the address of the broker's own sign-in page. */
+export function startBrokerSignIn(broker, token) {
+  return request(`/api/broker/connections/${encodeURIComponent(broker)}/start`, { method: 'POST', token });
+}
+
+/** Gives the address of the page where a brokerage is added, or repaired when `reconnect` names its connection. */
+export function getBrokerPortal(broker, reconnect, token) {
+  return request(`/api/broker/connections/${encodeURIComponent(broker)}/portal`, { method: 'POST', body: { reconnect }, token });
+}
+
+export function getBrokerAccounts(token) {
+  return request('/api/broker/accounts', { token });
+}
+
+const brokerAccountPath = ({ broker, id }) => `/api/broker/accounts/${encodeURIComponent(broker)}/${encodeURIComponent(id)}`;
+
+/** The holdings and the orders of one account. */
+export function getBrokerAccount(account, token) {
+  return request(brokerAccountPath(account), { token });
+}
+
+export function cancelBrokerOrder(account, orderId, token) {
+  return request(`${brokerAccountPath(account)}/orders/${encodeURIComponent(orderId)}/cancel`, { method: 'POST', token });
+}
+
+/** Asks what an order would be. Nothing is placed. */
+export function previewOrder({ broker, id }, order, token) {
+  return request('/api/broker/orders/preview', { method: 'POST', body: { broker, accountId: id, ...order }, token });
+}
+
+// No confirm takes longer. A connection that dropped can also stay silent, and then the page has to go on and ask how the order stands.
+const CONFIRM_WAIT_MS = 90_000;
+
+export function confirmOrder(id, token) {
+  return request(`/api/broker/orders/${encodeURIComponent(id)}/confirm`, { method: 'POST', token, signal: AbortSignal.timeout(CONFIRM_WAIT_MS) });
+}
+
+/** The yes to the question that the broker has about an order. */
+export function answerOrder({ id, questionId }, token) {
+  return request(`/api/broker/orders/${encodeURIComponent(id)}/answer`, {
+    method: 'POST', body: { questionId }, token, signal: AbortSignal.timeout(CONFIRM_WAIT_MS),
+  });
+}
+
+export function getOrder(id, token) {
+  return request(`/api/broker/orders/${encodeURIComponent(id)}`, { token, signal: AbortSignal.timeout(10_000) });
+}
+
+/** The orders that were confirmed on this site, newest first. */
+export function getSiteOrders(token) {
+  return request('/api/broker/orders', { token });
 }
 
 export function runBacktest({ symbol, benchmark, period, strategy, initialCapital, stopLossPct, takeProfitPct }, token) {

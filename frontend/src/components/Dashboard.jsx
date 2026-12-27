@@ -42,6 +42,7 @@ import {
   mergeInitialState,
   normalizeTicker,
   parseDashboardUrl,
+  readSignIn,
   saveStrategy,
   selectCompareView,
   selectInsightsView,
@@ -64,7 +65,7 @@ const SimulationPanel = lazy(() => import('./SimulationPanel'));
 
 const NO_ROWS = [];
 // Sections that are only hidden after they were opened, so results, filters and typed text survive a tab switch.
-const KEPT_TABS = ['metadata', 'advanced', 'assistant'];
+const KEPT_TABS = ['metadata', 'advanced', 'trading', 'assistant'];
 
 export default function Dashboard({ user, session, onSignOut }) {
   const accessToken = session?.access_token;
@@ -124,6 +125,12 @@ export default function Dashboard({ user, session, onSignOut }) {
     const target = buildDashboardUrl({ tab: activeTab, symbol, range });
     if (target !== `${location.pathname}${location.search}`) navigate(target, { replace: true });
   }, [prefsLoaded, activeTab, symbol, range, location.pathname, location.search, navigate]);
+
+  // What the sign-in page of a broker led to. It leaves the address at once, so opening the page again does not tell it again.
+  const [signIn] = useState(() => readSignIn(location.search));
+  useEffect(() => {
+    if (readSignIn(location.search)) navigate(changeDashboardUrl(location.search, {}), { replace: true });
+  }, [location.search, navigate]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false); // on phones; wider screens always show the tools
@@ -526,7 +533,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     advanced: () => <AdvancedBacktest symbol={symbol} accessToken={accessToken} />,
     alerts: () => <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} />,
     portfolio: () => <PortfolioPanel accessToken={accessToken} />,
-    trading: () => <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} />,
+    trading: () => <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} signIn={signIn} shown={activeTab === 'trading'} />,
     assistant: () => <MiniAssistant accessToken={accessToken} symbol={symbol} />,
   };
 

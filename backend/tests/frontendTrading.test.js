@@ -1,55 +1,323 @@
-import { describe, expect, it } from 'vitest';
-import { orderAmount, orderProblem, orderWords, readOrder, statusWords } from '../../frontend/src/utils/trading.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrokerError } from '../brokers/errors.js';
+import ibkr from '../brokers/ibkr.js';
+import moomoo from '../brokers/moomoo.js';
+import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboardState.js';
+import {
+  accountLabel, chooseAccount, followOrder, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft,
+  whyBlocked,
+} from '../../frontend/src/utils/trading.js';
 
-describe('a paper order', () => {
-  it('is read from the form as it will be sent and shown', () => {
-    expect(readOrder({ symbol: ' aapl ', side: 'buy', qty: '10' })).toEqual({ order: { symbol: 'AAPL', side: 'buy', qty: 10 } });
-    expect(orderWords({ symbol: 'AAPL', side: 'buy', qty: 10 })).toBe('Buy 10 AAPL');
-    expect(orderWords({ symbol: 'BTC/USD', side: 'sell', qty: 0.00025 })).toBe('Sell 0.00025 BTC/USD');
-    expect(orderWords({ symbol: 'MSFT', side: 'sell', qty: 12500 })).toBe('Sell 12,500 MSFT');
+const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
+
+describe('the order form', () => {
+  const form = { symbol: 'AAPL', side: 'buy', quantity: '10', type: 'limit', limitPrice: '190.5' };
+
+  it('gives the order as it will be sent', () => {
+    expect(readOrder(form)).toEqual({ order: { symbol: 'AAPL', side: 'buy', quantity: 10, type: 'limit', limitPrice: 190.5 } });
+    expect(readOrder({ ...form, symbol: ' brk.b ', side: 'sell', quantity: ' 3 ', limitPrice: ' .1234 ' }))
+      .toEqual({ order: { symbol: 'BRK-B', side: 'sell', quantity: 3, type: 'limit', limitPrice: 0.1234 } });
   });
 
-  it('is not made from a missing symbol or an impossible quantity', () => {
-    expect(readOrder({ symbol: ' ', side: 'buy', qty: '1' })).toEqual({ problem: 'Enter a ticker.' });
-    for (const qty of ['', '0', '-3', 'ten', '0.0000000001']) {
-      expect(readOrder({ symbol: 'AAPL', side: 'buy', qty })).toEqual({ problem: 'Enter a quantity above zero, with at most 9 decimals.' });
-    }
+  it('sends no price with a market order, also when one was typed before', () => {
+    expect(readOrder({ ...form, type: 'market' })).toEqual({ order: { symbol: 'AAPL', side: 'buy', quantity: 10, type: 'market', limitPrice: null } });
   });
 
-  it('is sent with the same quantity that was confirmed', () => {
-    const { order } = readOrder({ symbol: 'AAPL', side: 'buy', qty: '1.23456789012' });
-    expect(order.qty).toBe(1.23456789);
-    expect(orderWords(order)).toBe('Buy 1.23456789 AAPL');
+  it.each([
+    [{ symbol: '  ' }, 'Enter a ticker.'],
+    [{ symbol: 'RY.TO' }, 'Enter a US stock or fund, such as AAPL or BRK-B.'],
+    [{ symbol: 'BTC-USD' }, 'Enter a US stock or fund, such as AAPL or BRK-B.'],
+    [{ symbol: '^GSPC' }, 'Enter a US stock or fund, such as AAPL or BRK-B.'],
+    [{ symbol: 'APPLE INC' }, 'Enter a US stock or fund, such as AAPL or BRK-B.'],
+    [{ side: '' }, 'Choose Buy or Sell.'],
+    ...['', '0', '-3', '1.5', '1e3', '1,000', 'ten', '1000000000'].map((quantity) => [{ quantity }, 'Enter a whole number of shares, in digits only.']),
+    ...['', '0', '-3', '1e3', '190,50', '$190', '190.123', '0.12345', '1000000000'].map((limitPrice) => (
+      [{ limitPrice }, 'Enter a limit price in digits, with a point and at most 2 decimals, or 4 below $1.'])),
+  ])('says what is wrong with %o', (change, problem) => {
+    expect(readOrder({ ...form, ...change })).toEqual({ problem });
   });
 });
 
-describe('an order that failed', () => {
-  const order = { symbol: 'AAPL', side: 'buy', qty: 10 };
-
-  it('was not placed when it was refused', () => {
-    expect(orderProblem(order, { status: 400, message: 'insufficient buying power' })).toBe('Not placed: Buy 10 AAPL. insufficient buying power');
+describe('the words for an order', () => {
+  it('are short enough for a button', () => {
+    expect(orderWords({ side: 'buy', quantity: 10, symbol: 'AAPL' })).toBe('Buy 10 AAPL');
+    expect(orderWords({ side: 'sell', quantity: 12500, symbol: 'BRK-B' })).toBe('Sell 12,500 BRK-B');
   });
 
-  it('may have been placed after a lost connection or a server error', () => {
-    for (const status of [undefined, 500, 502, 504]) {
-      const text = orderProblem(order, { status, message: 'Request failed' });
-      expect(text).toContain('not known whether "Buy 10 AAPL" was placed');
-      expect(text).not.toContain('Not placed');
-    }
+  it('do not guess what the broker left out', () => {
+    expect(orderWords({ side: null, quantity: null, symbol: null })).toBe('Order for -- of something this site cannot name');
+  });
+
+  it('give the price, and the kind of an order made elsewhere', () => {
+    expect(termsWords({ type: 'limit', limitPrice: 190 }, 'USD')).toBe('limit $190.00');
+    expect(termsWords({ type: 'market', limitPrice: null }, 'USD')).toBe('market');
+    expect(termsWords({ type: 'stop_limit', limitPrice: 190 })).toBe('stop limit 190.00');
+    expect(termsWords({ type: null, limitPrice: null })).toBe('');
+  });
+
+  it('say which money it is, and take practice for granted only when the broker says so', () => {
+    expect(moneyWords(true)).toBe('Practice money');
+    expect(moneyWords(false)).toBe('Real money');
+    expect(moneyWords(null)).toBe('Real money');
   });
 });
 
-describe('orders at the broker', () => {
-  it('have their status in words', () => {
-    expect(statusWords('partially_filled')).toBe('Partly filled');
-    expect(statusWords('filled')).toBe('Filled');
-    expect(statusWords('done_for_day')).toBe('Done for day');
-    expect(statusWords(undefined)).toBe('Status not given');
+describe('the status of an order at the broker', () => {
+  it.each([
+    ['open', 'Open'],
+    ['partly filled', 'Partly filled'],
+    ['filled', 'Filled'],
+    ['cancelled', 'Cancelled'],
+    ['rejected', 'Rejected by the broker'],
+    ['expired', 'Expired'],
+    ['waiting for you', 'Waiting for you at the broker'],
+    ['other', "See your broker's app"],
+    ['something new', "See your broker's app"],
+  ])('%s is in words', (status, words) => {
+    expect(statusWords({ status, quantity: 10, filledQuantity: 0, averagePrice: null })).toBe(words);
   });
 
-  it('show an amount of money when they were placed for one', () => {
-    expect(orderAmount({ qty: '2.5', notional: null })).toBe('2.5');
-    expect(orderAmount({ qty: null, notional: '500' })).toBe('$500.00');
-    expect(orderAmount({ qty: null, notional: null })).toBe('--');
+  it('says how much was filled, also of an order that has ended', () => {
+    expect(statusWords({ status: 'filled', quantity: 10, filledQuantity: 10, averagePrice: 190.1 })).toBe('Filled at 190.10');
+    expect(statusWords({ status: 'filled', quantity: 10, filledQuantity: null, averagePrice: null })).toBe('Filled');
+    expect(statusWords({ status: 'partly filled', quantity: 10, filledQuantity: 3, averagePrice: 190.1 })).toBe('Partly filled, 3 of 10 at 190.10');
+    expect(statusWords({ status: 'cancelled', quantity: 10, filledQuantity: 3, averagePrice: null })).toBe('Cancelled, after 3 of 10 were filled');
+  });
+});
+
+describe('what happened to an order', () => {
+  const order = { symbol: 'AAPL', side: 'buy', quantity: 10, type: 'limit', limitPrice: 190, message: null };
+  const outcome = (change, broker = 'moomoo') => outcomeOf({ ...order, ...change }, broker);
+
+  it('while it is on its way', () => {
+    expect(outcome({ status: 'sending' })).toEqual({
+      title: 'Sending: Buy 10 AAPL, limit $190.00',
+      lines: ['Please wait, and do not order again. This page says here how it ended.'],
+    });
+  });
+
+  it('sent', () => {
+    expect(outcome({ status: 'sent' })).toEqual({
+      title: 'Sent: Buy 10 AAPL, limit $190.00',
+      lines: ['moomoo has the order. Look under Orders on this page to see when it is filled.'],
+    });
+  });
+
+  it('sent, with a word of warning first', () => {
+    expect(outcome({ status: 'sent', message: 'Check this order now.' }).lines[0]).toBe('Check this order now.');
+  });
+
+  it('waiting for the reader at the broker', () => {
+    expect(outcome({ status: 'waiting', message: 'Confirm the risk.' })).toEqual({
+      title: 'Waiting for you: Buy 10 AAPL, limit $190.00',
+      lines: ['Confirm the risk.', 'This order is not finished. Approve or decline it in your broker\'s app.'],
+    });
+  });
+
+  it('saved as a draft: where to find it, and for how long', () => {
+    expect(outcome({ status: 'drafted' }, 'Interactive Brokers')).toEqual({
+      title: 'Saved as a draft: Buy 10 AAPL, limit $190.00',
+      lines: ['Nothing is ordered yet. Find the draft at Interactive Brokers under Orders & Trades, AI Instructions. Check it and submit it there. It ends after 7 days.'],
+    });
+  });
+
+  it('saved as a draft, when the server has already said where', () => {
+    const message = 'Find it at Interactive Brokers under Orders & Trades, AI Instructions.';
+    expect(outcome({ status: 'drafted', message }, 'Interactive Brokers').lines)
+      .toEqual([message, 'Nothing is ordered yet. Check it and submit it there. It ends after 7 days.']);
+  });
+
+  it('a question of the broker', () => {
+    expect(outcome({ status: 'question', message: 'This price is far from the market. Go on?' })).toEqual({
+      title: 'moomoo has a question: Buy 10 AAPL, limit $190.00',
+      lines: ['This price is far from the market. Go on?', 'Nothing has been sent yet.'],
+    });
+  });
+
+  it('not placed, with the reason', () => {
+    expect(outcome({ status: 'refused', message: 'Not enough cash.' })).toEqual({ title: 'Not placed: Buy 10 AAPL, limit $190.00', lines: ['Not enough cash.'] });
+  });
+
+  it('not known: one sentence, whether the server or this page says so', () => {
+    for (const message of [null, new BrokerError('UNKNOWN_OUTCOME').message]) {
+      expect(outcome({ status: 'unknown', message })).toEqual({ title: 'Not known: Buy 10 AAPL, limit $190.00', lines: [NOT_KNOWN] });
+    }
+  });
+
+  it('not known, with what the broker needs the reader to do', () => {
+    const message = 'Reject this draft at Interactive Brokers, under Orders & Trades, AI Instructions.';
+    expect(outcome({ status: 'unknown', message }).lines).toEqual([NOT_KNOWN, message]);
+  });
+
+  it('not known, when a newer server gives a status that this page has no words for', () => {
+    expect(outcome({ status: 'something new' })).toEqual({ title: 'Not known: Buy 10 AAPL, limit $190.00', lines: [NOT_KNOWN] });
+  });
+
+  it('a market order has no price', () => {
+    expect(outcome({ status: 'sent', type: 'market', limitPrice: null }).title).toBe('Sent: Buy 10 AAPL, market');
+  });
+});
+
+describe('sending an order', () => {
+  beforeEach(() => { vi.useFakeTimers({ now: Date.parse('2026-12-28T15:00:00Z') }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const preview = { id: 'one', status: 'previewed', questionId: null, message: null };
+  const lost = () => Promise.reject(new TypeError('Failed to fetch'));
+  const failed = (status, message = 'No.') => () => Promise.reject(Object.assign(new Error(message), { status }));
+  const is = (status, more) => ({ ...preview, status, ...more });
+  /** The outcome, and the seconds until it was known. */
+  const wait = async (promise) => {
+    const startedAt = Date.now();
+    let end;
+    promise.then((order) => { end = { order, seconds: (Date.now() - startedAt) / 1000 }; });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    return end;
+  };
+
+  it('gives the answer of the server, and asks nothing more', async () => {
+    const ask = vi.fn();
+    expect(await wait(sendOrder(preview, async () => is('sent'), ask))).toEqual({ order: is('sent'), seconds: 0 });
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 401, 404, 410, 429])('is not placed after a clear no (%i)', async (status) => {
+    const ask = vi.fn();
+    expect((await wait(sendOrder(preview, failed(status, 'The preview has expired.'), ask))).order).toEqual(is('refused', { message: 'The preview has expired.' }));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([['a lost connection', lost], ['a 500', failed(500)], ['a 502', failed(502)], ['a 504', failed(504)], ['an answer without an order', async () => undefined]])(
+    'only asks how it stands after %s, and never sends again',
+    async (_what, answer) => {
+      const send = vi.fn(answer);
+      const ask = vi.fn().mockImplementationOnce(lost).mockResolvedValueOnce(is('sending')).mockResolvedValue(is('sent'));
+      expect(await wait(sendOrder(preview, send, ask))).toEqual({ order: is('sent'), seconds: 9 });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('waits when another tab is sending it', async () => {
+    const ask = vi.fn().mockResolvedValue(is('refused', { message: 'Not enough cash.' }));
+    expect((await wait(sendOrder(preview, async () => is('sending'), ask))).order).toEqual(is('refused', { message: 'Not enough cash.' }));
+  });
+
+  it('is not known after two minutes without an answer', async () => {
+    const send = vi.fn(lost);
+    const { order, seconds } = await wait(sendOrder(preview, send, lost));
+    expect(order).toEqual(is('unknown'));
+    expect(seconds).toBe(120);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not known when the server has only the preview, because the order may still be on its way there', async () => {
+    const { order, seconds } = await wait(sendOrder(preview, lost, async () => preview));
+    expect(order).toEqual(is('unknown'));
+    expect(seconds).toBe(120);
+  });
+
+  it('gives a second question back, and answers it with nothing', async () => {
+    const first = is('question', { questionId: 'q1', message: 'Sure?' });
+    const second = is('question', { questionId: 'q2', message: 'Really?' });
+    const send = vi.fn(async () => second);
+    expect((await wait(sendOrder(first, send, vi.fn()))).order).toEqual(second);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show a question again while the yes to it may be on its way', async () => {
+    const question = is('question', { questionId: 'q1', message: 'Sure?' });
+    const ask = vi.fn().mockResolvedValueOnce(question).mockResolvedValue(is('sent'));
+    expect((await wait(sendOrder(question, lost, ask))).order).toEqual(is('sent'));
+  });
+
+  it('can be followed after the page was opened again, where a no to asking says nothing about the order', async () => {
+    const ask = vi.fn().mockImplementationOnce(failed(401)).mockResolvedValue(is('sent'));
+    expect(await wait(followOrder(is('sending'), ask))).toEqual({ order: is('sent'), seconds: 6 });
+  });
+});
+
+describe('the time left to confirm', () => {
+  const now = Date.parse('2026-12-28T15:00:00Z');
+  it.each([
+    ['2026-12-28T15:05:00Z', '5:00'],
+    ['2026-12-28T15:01:09.900Z', '1:09'],
+    ['2026-12-28T15:00:01Z', '0:01'],
+    ['2026-12-28T15:00:00.900Z', null],
+    ['2026-12-28T14:59:00Z', null],
+    [null, null],
+  ])('until %s is %s', (expiresAt, left) => {
+    expect(timeLeft(expiresAt, now)).toBe(left);
+  });
+});
+
+describe('accounts', () => {
+  const paper = { broker: 'alpaca', id: 'a', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', isPaper: true, canTrade: true, reason: null };
+  const real = { broker: 'moomoo', id: 'b', name: 'moomoo account', institution: 'moomoo', lastDigits: null, isPaper: false, canTrade: true, reason: null };
+
+  it('are named with their brokerage once, and the last digits', () => {
+    expect(accountLabel(paper)).toBe('Alpaca, Practice account, ending in 1234');
+    expect(accountLabel(real)).toBe('moomoo account');
+    expect(accountLabel({ name: null, institution: null, lastDigits: null })).toBe('Account without a name');
+  });
+
+  it('are chosen by the reader, unless there is only one', () => {
+    const complete = { accounts: [paper, real], problems: [] };
+    expect(chooseAccount(complete, null)).toBeNull();
+    expect(chooseAccount(complete, { broker: 'moomoo', id: 'b' })).toBe(real);
+    expect(chooseAccount({ accounts: [paper], problems: [] }, null)).toBe(paper);
+    expect(chooseAccount(null, null)).toBeNull();
+  });
+
+  it('never change by themselves from the chosen one to the only one that could be loaded', () => {
+    expect(chooseAccount({ accounts: [real], problems: [] }, { broker: 'alpaca', id: 'a' })).toBeNull();
+    expect(chooseAccount({ accounts: [real], problems: [{ broker: 'alpaca', code: 'UNREACHABLE', message: 'No.' }] }, null)).toBeNull();
+  });
+
+  it('say why they take no orders', () => {
+    expect(whyBlocked(paper, false)).toBeNull();
+    expect(whyBlocked(real, true)).toBeNull();
+    expect(whyBlocked(real, false)).toBe('Real orders are switched off on this site.');
+    expect(whyBlocked({ ...real, canTrade: false, reason: 'This account is closed.' }, false)).toBe('This account is closed.');
+  });
+});
+
+describe('the way back from signing in at a broker', () => {
+  const setup = (connections = []) => ({
+    connections,
+    brokers: [
+      { id: 'moomoo', name: 'moomoo', beforeSignIn: moomoo.beforeSignIn },
+      { id: 'ibkr', name: 'Interactive Brokers', beforeSignIn: ibkr.beforeSignIn, signInProblems: ibkr.signInProblems },
+    ],
+  });
+
+  it('is read once: the address of the page does not keep it', () => {
+    const search = '?tab=trading&broker=moomoo&signin=ok';
+    expect(readSignIn(search)).toEqual({ broker: 'moomoo', result: 'ok' });
+    expect(changeDashboardUrl(search, {})).toBe('/dashboard?tab=trading');
+    expect(readSignIn('?tab=trading')).toBeNull();
+    expect(readSignIn('?tab=trading&broker=moomoo')).toBeNull();
+    expect(readSignIn('?signin=failed')).toEqual({ broker: null, result: 'failed' });
+  });
+
+  it('says that the broker is connected only when it is', () => {
+    const signIn = { broker: 'moomoo', result: 'ok' };
+    expect(signInText(signIn, setup([{ broker: 'moomoo', needsSignIn: false }]))).toBe('moomoo is connected.');
+    for (const connections of [[], [{ broker: 'moomoo', needsSignIn: true }], [{ broker: 'ibkr', needsSignIn: false }]]) {
+      expect(signInText(signIn, setup(connections))).toBe(`Signing in at moomoo did not work, so nothing has changed here. ${moomoo.beforeSignIn}`);
+    }
+  });
+
+  it('says what went wrong, and what to look at the next time', () => {
+    expect(signInText({ broker: 'moomoo', result: 'cancelled' }, setup())).toBe('You stopped signing in at moomoo, so nothing has changed here.');
+    expect(signInText({ broker: 'moomoo', result: 'failed' }, setup())).toBe(`Signing in at moomoo did not work, so nothing has changed here. ${moomoo.beforeSignIn}`);
+    expect(signInText({ broker: 'ibkr', result: 'mode' }, setup())).toBe(ibkr.signInProblems.mode);
+    expect(signInText({ broker: null, result: 'failed' }, setup())).toBe('Signing in at your broker did not work, so nothing has changed here.');
+  });
+
+  it('never repeats what somebody wrote into the address', () => {
+    for (const [broker, result] of [['<b>x</b>', 'Call this number'], ['ibkr', 'constructor'], ['constructor', 'mode']]) {
+      expect(signInText({ broker, result }, setup())).toMatch(/^Signing in at (your broker|Interactive Brokers) did not work, so nothing has changed here\./);
+    }
   });
 });

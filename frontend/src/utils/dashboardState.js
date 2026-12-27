@@ -85,6 +85,13 @@ export function parseDashboardUrl(search) {
   };
 }
 
+// What the sign-in page of a broker led to, or null. The addresses built below never have it, so it is told once.
+export function readSignIn(search) {
+  const params = new URLSearchParams(search);
+  const result = params.get('signin');
+  return result ? { broker: params.get('broker'), result } : null;
+}
+
 // Leaves out the parts that are not known yet.
 export function buildDashboardUrl({ tab, symbol, range }) {
   const known = Object.entries({ tab, symbol, range }).filter(([, value]) => value != null);
