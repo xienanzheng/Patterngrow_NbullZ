@@ -1,5 +1,6 @@
 import express from 'express';
 import { FORECAST_MODEL, resolveForecastModel } from '../utils/predictions.js';
+import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 
@@ -21,7 +22,7 @@ router.get('/', async (req, res) => {
     if (error && error.code !== 'PGRST116') throw error;
     res.json({ preferences: withCurrentModel(data ?? null) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -59,7 +60,7 @@ router.put('/', async (req, res) => {
     if (error) throw error;
     res.json({ preferences: withCurrentModel(data) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendServerError(res, err);
   }
 });
 

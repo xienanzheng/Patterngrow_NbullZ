@@ -3,9 +3,11 @@ import request from 'supertest';
 import app from '../index.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
+// Orders are limited per user, so every request is somebody else's.
+let users = 0;
 function authenticate() {
   vi.spyOn(supabaseAdmin.auth, 'getUser').mockResolvedValue({
-    data: { user: { id: 'user-1' } },
+    data: { user: { id: `user-${users += 1}` } },
     error: null,
   });
 }
@@ -22,8 +24,40 @@ function connectionQuery(result) {
   };
 }
 
+const SERVER_ERROR = { error: 'Something went wrong on the server. Please try again.' };
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('requests that are not what the page sends', () => {
+  const send = (method, path, body) => request(app)[method](`/api/broker${path}`).set('Authorization', 'Bearer fake-token').send(body);
+
+  it.each([
+    [{ keyId: 1, secretKey: 'x' }], [{ keyId: 'x', secretKey: { a: 1 } }], [{ keyId: ['x'], secretKey: 'x' }],
+    [{ keyId: ' ', secretKey: 'x' }], [{ keyId: 'a\nb', secretKey: 'x' }], [{ keyId: 'x', secretKey: 'x', isPaper: null }], [[]],
+  ])('answers 400 to the connection %j', async (body) => {
+    authenticate();
+    vi.spyOn(globalThis, 'fetch');
+    expect((await send('put', '/connect', body)).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ symbol: 42 }], [{ symbol: ['AAPL'] }], [{ symbol: { a: 1 } }], [{ symbol: '' }], [{ symbol: 'A B' }], [{ symbol: 'A'.repeat(21) }],
+    [{ side: ['buy'] }], [{ side: 'short' }],
+    [{ qty: null }], [{ qty: true }], [{ qty: [5] }], [{ qty: '' }], [{ qty: ' ' }], [{ qty: 'ten' }], [{ qty: 0 }], [{ qty: -1 }], [{ qty: 1e-10 }],
+    [{ qty: 1e21 }], [{ qty: 'Infinity' }],
+  ])('answers 400 to an order with %j', async (change) => {
+    authenticate();
+    vi.spyOn(globalThis, 'fetch');
+    const res = await send('post', '/order', { symbol: 'AAPL', side: 'buy', qty: 1, ...change });
+    expect(res.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('broker connection persistence errors', () => {
-  beforeEach(() => vi.restoreAllMocks());
 
   it('treats a missing connection as disconnected', async () => {
     authenticate();
@@ -52,7 +86,7 @@ describe('broker connection persistence errors', () => {
       .set('Authorization', 'Bearer fake-token');
 
     expect(res.status).toBe(500);
-    expect(res.body.error).toBe('database unavailable');
+    expect(res.body).toEqual(SERVER_ERROR); // the detail is only logged
   });
 
   it('does not report disconnect success when credential deletion fails', async () => {
@@ -68,7 +102,7 @@ describe('broker connection persistence errors', () => {
       .set('Authorization', 'Bearer fake-token');
 
     expect(res.status).toBe(500);
-    expect(res.body.error).toBe('delete failed');
+    expect(res.body).toEqual(SERVER_ERROR);
   });
 });
 
@@ -88,8 +122,6 @@ describe('GET /api/broker/portfolio when Alpaca fails (BT-E15)', () => {
     });
     return request(app).get('/api/broker/portfolio').set('Authorization', 'Bearer fake-token');
   };
-
-  beforeEach(() => vi.restoreAllMocks());
 
   it('returns empty lists only when Alpaca says they are empty', async () => {
     const res = await load({ account: ok(account), positions: ok([]), orders: ok([{ id: 'o1' }]) });
@@ -118,11 +150,23 @@ describe('GET /api/broker/portfolio when Alpaca fails (BT-E15)', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('Alpaca account fetch failed.');
   });
+
+  it('says that Alpaca could not be reached, not what the network said', async () => {
+    const res = await load({ account: new TypeError('fetch failed'), positions: ok([]), orders: ok([]) });
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: 'Alpaca could not be reached. Please try again.' });
+  });
+
+  it('gives every request to Alpaca a time limit', async () => {
+    await load({ account: ok(account), positions: ok([]), orders: ok([]) });
+    expect(fetch.mock.calls).toHaveLength(3);
+    for (const [, { signal }] of fetch.mock.calls) expect(signal).toBeInstanceOf(AbortSignal);
+  });
 });
 
 describe('POST /api/broker/order when Alpaca answers', () => {
   const answers = (status, body) => new Response(body, { status });
-  const place = async (answer) => {
+  const place = async (answer, change = {}) => {
     authenticate();
     vi.spyOn(supabaseAdmin, 'from').mockReturnValue(connectionQuery({
       data: { key_id: 'test-id', secret_key: 'test-value', is_paper: true, broker: 'alpaca' }, error: null,
@@ -132,11 +176,9 @@ describe('POST /api/broker/order when Alpaca answers', () => {
       return answer;
     });
     return request(app).post('/api/broker/order').set('Authorization', 'Bearer fake-token')
-      .send({ symbol: 'aapl', side: 'buy', qty: 2 });
+      .send({ symbol: 'aapl', side: 'buy', qty: 2, ...change });
   };
   const UNKNOWN = 'Alpaca did not confirm this order. It may have been placed, so check your recent orders before you send it again.';
-
-  beforeEach(() => vi.restoreAllMocks());
 
   it('passes on an order it took', async () => {
     const res = await place(answers(200, '{"id":"o1","status":"accepted"}'));
@@ -169,7 +211,19 @@ describe('POST /api/broker/order when Alpaca answers', () => {
     expect(fetch).toHaveBeenCalledTimes(1); // never sent a second time
   });
 
-  it('does not call a lost connection a refusal', async () => {
-    expect((await place(new TypeError('fetch failed'))).status).toBe(500);
+  it.each([
+    ['a lost connection', new TypeError('fetch failed')],
+    ['no answer in time', new DOMException('The operation was aborted due to timeout', 'TimeoutError')],
+  ])('does not call %s a refusal, because the order may exist', async (_label, error) => {
+    const res = await place(error);
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: UNKNOWN });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([[1e-7, '0.0000001'], ['0.5', '0.5'], [10, '10'], [1500000, '1500000']])('writes a quantity of %s as %s', async (qty, sent) => {
+    await place(answers(200, '{"id":"o1"}'), { qty });
+    expect(JSON.parse(fetch.mock.calls[0][1].body).qty).toBe(sent);
   });
 });

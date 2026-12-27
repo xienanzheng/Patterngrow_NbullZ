@@ -5,6 +5,7 @@ import { mapWithLimit } from '../utils/mapWithLimit.js';
 import { normalizeSymbol, SymbolNotFoundError } from '../utils/marketData.js';
 import { predictFuturePrices } from '../utils/predictions.js';
 import { quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
+import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { getWatchlistQuote } from '../utils/watchlistQuotes.js';
 
@@ -40,7 +41,7 @@ router.get('/quotes', quotesLimiter, async (req, res) => {
     const rows = await mapWithLimit(symbols, REQUESTS_AT_ONCE, getWatchlistQuote);
     res.json({ fetchedAt: new Date().toISOString(), rows, omitted });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -87,7 +88,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
       omitted,
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -96,7 +97,7 @@ router.get('/', async (req, res) => {
     const rows = await savedRows(req.user.id);
     res.json({ rows: rows.filter((row, i) => rows.findIndex((other) => other.symbol === row.symbol) === i) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -130,7 +131,7 @@ router.post('/', async (req, res) => {
     if (error) throw error;
     res.status(201).json({ row: data });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -153,7 +154,7 @@ router.delete('/:id', async (req, res) => {
     }
     res.status(204).send();
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 

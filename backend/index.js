@@ -14,6 +14,7 @@ import recordedHistoryRouter from './routes/recordedHistory.js';
 
 const app = express();
 
+app.disable('x-powered-by');
 app.set('trust proxy', 1); // Vercel terminates TLS in front of the function
 
 const allowedOrigins = process.env.ALLOWED_ORIGINS
@@ -76,6 +77,9 @@ app.use((err, _req, res, _next) => {
   if (err.code === 'CORS_ORIGIN_DENIED') {
     return res.status(403).json({ error: err.message });
   }
+  // A body that is not JSON or is too large, or an address that cannot be decoded.
+  if (err.status === 413) return res.status(413).json({ error: 'The request is too large.' });
+  if (err.status >= 400 && err.status < 500) return res.status(400).json({ error: 'The request could not be read.' });
   console.error('Unhandled API error', err);
   res.status(500).json({ error: 'Internal server error' });
 });

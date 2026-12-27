@@ -1,10 +1,24 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { orderLimiter } from '../utils/rateLimits.js';
+import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
 router.use(requireAuth);
+
+const ALPACA_WAIT_MS = 10_000;
+const UNREACHABLE = 'Alpaca could not be reached. Please try again.';
+
+/** Alpaca's answer, or null when the connection failed or took too long. */
+async function askAlpaca(url, options) {
+  try {
+    return await fetch(url, { ...options, signal: AbortSignal.timeout(ALPACA_WAIT_MS) });
+  } catch (error) {
+    console.warn('No answer from Alpaca:', error.name);
+    return null;
+  }
+}
 
 function alpacaBase(isPaper) {
   return isPaper ? 'https://paper-api.alpaca.markets' : 'https://api.alpaca.markets';
@@ -36,50 +50,46 @@ router.get('/connect', async (req, res) => {
     if (!conn) return res.json({ connected: false });
     res.json({ connected: true, isPaper: conn.is_paper });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
 // Connect or update Alpaca credentials
 router.put('/connect', async (req, res) => {
   const { keyId, secretKey, isPaper = true } = req.body ?? {};
-  if (!keyId?.trim() || !secretKey?.trim()) {
-    return res.status(400).json({ error: 'keyId and secretKey are required.' });
+  // One word of plain characters, which is all an HTTP header takes.
+  const isKey = (value) => typeof value === 'string' && /^[!-~]{1,200}$/.test(value.trim());
+  if (!isKey(keyId) || !isKey(secretKey) || typeof isPaper !== 'boolean') {
+    return res.status(400).json({ error: 'A key ID and a secret key from Alpaca are required.' });
   }
 
-  // Verify credentials before saving — fail fast with a clear message.
-  const base = alpacaBase(isPaper);
-  let verifyRes;
   try {
-    verifyRes = await fetch(`${base}/v2/account`, {
+    // Verify credentials before saving — fail fast with a clear message.
+    const verifyRes = await askAlpaca(`${alpacaBase(isPaper)}/v2/account`, {
       headers: alpacaHeaders(keyId.trim(), secretKey.trim()),
     });
-  } catch {
-    return res.status(400).json({ error: 'Could not reach Alpaca API. Check your network.' });
-  }
+    if (!verifyRes) return res.status(502).json({ error: UNREACHABLE });
+    if (!verifyRes.ok) {
+      const body = await verifyRes.json().catch(() => null);
+      return res.status(400).json({ error: body?.message ?? 'Invalid Alpaca credentials.' });
+    }
 
-  if (!verifyRes.ok) {
-    const body = await verifyRes.json().catch(() => ({}));
-    return res.status(400).json({ error: body.message ?? 'Invalid Alpaca credentials.' });
+    const { error } = await supabaseAdmin.from('broker_connections').upsert(
+      { user_id: req.user.id, broker: 'alpaca', key_id: keyId.trim(), secret_key: secretKey.trim(), is_paper: isPaper },
+      { onConflict: 'user_id,broker' },
+    );
+    if (error) throw error;
+    res.json({ connected: true, isPaper });
+  } catch (error) {
+    sendServerError(res, error);
   }
-
-  const { error } = await supabaseAdmin.from('broker_connections').upsert(
-    { user_id: req.user.id, broker: 'alpaca', key_id: keyId.trim(), secret_key: secretKey.trim(), is_paper: Boolean(isPaper) },
-    { onConflict: 'user_id,broker' },
-  );
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ connected: true, isPaper: Boolean(isPaper) });
 });
 
 // A list Alpaca did not deliver is null, so it cannot be mistaken for an empty one.
 async function fetchList(url, headers) {
-  try {
-    const response = await fetch(url, { headers });
-    const list = response.ok ? await response.json() : null;
-    return Array.isArray(list) ? list : null;
-  } catch {
-    return null;
-  }
+  const response = await askAlpaca(url, { headers });
+  const list = response?.ok ? await response.json().catch(() => null) : null;
+  return Array.isArray(list) ? list : null;
 }
 
 // Fetch Alpaca account, positions, and recent orders in parallel
@@ -91,32 +101,38 @@ router.get('/portfolio', async (req, res) => {
     const base = alpacaBase(conn.is_paper);
     const hdrs = alpacaHeaders(conn.key_id, conn.secret_key);
     const [accountRes, positions, orders] = await Promise.all([
-      fetch(`${base}/v2/account`, { headers: hdrs }),
+      askAlpaca(`${base}/v2/account`, { headers: hdrs }),
       fetchList(`${base}/v2/positions`, hdrs),
       fetchList(`${base}/v2/orders?status=all&limit=25&direction=desc`, hdrs),
     ]);
 
-    if (!accountRes.ok) {
-      const body = await accountRes.json().catch(() => ({}));
-      return res.status(400).json({ error: body.message ?? 'Alpaca account fetch failed.' });
-    }
+    const account = await accountRes?.json().catch(() => null);
+    if (!accountRes || (accountRes.ok && !account)) return res.status(502).json({ error: UNREACHABLE });
+    if (!accountRes.ok) return res.status(400).json({ error: account?.message ?? 'Alpaca account fetch failed.' });
 
     const errors = {};
     if (!positions) errors.positions = 'Could not load positions from Alpaca.';
     if (!orders) errors.orders = 'Could not load orders from Alpaca.';
-    res.json({ account: await accountRes.json(), positions, orders, isPaper: conn.is_paper, errors });
+    res.json({ account, positions, orders, isPaper: conn.is_paper, errors });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendServerError(res, err);
   }
 });
+
+const MAX_QTY = 1_000_000_000;
 
 // Place a paper market order
 router.post('/order', orderLimiter, async (req, res) => {
   const { symbol, side, qty } = req.body ?? {};
-  if (!symbol?.trim()) return res.status(400).json({ error: 'symbol is required.' });
+  // Alpaca writes a coin as BTC/USD.
+  if (typeof symbol !== 'string' || !/^[A-Z0-9./^=-]{1,20}$/i.test(symbol.trim())) {
+    return res.status(400).json({ error: 'A valid symbol is required.' });
+  }
   if (!['buy', 'sell'].includes(side)) return res.status(400).json({ error: "side must be 'buy' or 'sell'." });
-  const parsedQty = Number(qty);
-  if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+  const parsedQty = typeof qty === 'number' || (typeof qty === 'string' && qty.trim()) ? Number(qty) : NaN;
+  // Alpaca counts nine decimals. Written out, because it does not read 1e-7.
+  const quantity = parsedQty <= MAX_QTY ? parsedQty.toFixed(9).replace(/\.?0+$/, '') : '';
+  if (!(Number(quantity) > 0)) {
     return res.status(400).json({ error: 'qty must be a positive number.' });
   }
 
@@ -127,26 +143,26 @@ router.post('/order', orderLimiter, async (req, res) => {
 
     const base = alpacaBase(conn.is_paper);
     const hdrs = alpacaHeaders(conn.key_id, conn.secret_key);
-    const orderRes = await fetch(`${base}/v2/orders`, {
+    const orderRes = await askAlpaca(`${base}/v2/orders`, {
       method: 'POST',
       headers: hdrs,
       body: JSON.stringify({
         symbol: symbol.trim().toUpperCase(),
-        qty: String(parsedQty),
+        qty: quantity,
         side,
         type: 'market',
         time_in_force: 'day',
       }),
     });
-    const order = await orderRes.json().catch(() => null);
-    // Only a 4xx is a refusal. After a 5xx, or a success that cannot be read, the order may exist.
-    if (orderRes.status >= 500 || (orderRes.ok && !order)) {
+    const order = await orderRes?.json().catch(() => null);
+    // Only a 4xx is a refusal. Without an answer, or after a 5xx or a success that cannot be read, the order may exist.
+    if (!orderRes || orderRes.status >= 500 || (orderRes.ok && !order)) {
       return res.status(502).json({ error: 'Alpaca did not confirm this order. It may have been placed, so check your recent orders before you send it again.' });
     }
     if (!orderRes.ok) return res.status(400).json({ error: order?.message ?? 'Order rejected by Alpaca.' });
     res.status(201).json({ order });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -161,7 +177,7 @@ router.delete('/connect', async (req, res) => {
     if (error) throw error;
     res.json({ disconnected: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 

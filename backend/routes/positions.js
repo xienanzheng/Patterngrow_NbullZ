@@ -5,6 +5,7 @@ import { coinCurrency } from '../utils/coin.js';
 import { fetchQuote, fetchYahooHistory, majorCurrency, normalizeSymbol } from '../utils/marketData.js';
 import { portfolioLimiter } from '../utils/rateLimits.js';
 import { createRequestCache } from '../utils/requestCache.js';
+import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -160,7 +161,7 @@ router.get('/', portfolioLimiter, async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -217,7 +218,7 @@ router.post('/', async (req, res) => {
     if (error) throw error;
     res.status(201).json({ position: data });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -245,11 +246,12 @@ router.put('/:id', async (req, res) => {
     let { data, error } = await save({ ...numbers, updated_at: new Date().toISOString() });
     // PGRST204: this table has no updated_at yet (backend/sql/features.sql adds it). The notice stays until it has.
     if (error?.code === 'PGRST204') ({ data, error } = await save(numbers));
+    // PGRST116: no such row, or not this user's.
+    if (error?.code === 'PGRST116') return res.status(404).json({ error: 'This holding no longer exists.' });
     if (error) throw error;
-    if (!data) return res.status(404).json({ error: 'Position not found.' });
     res.json({ position: data });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -263,7 +265,7 @@ router.delete('/:id', async (req, res) => {
     if (error) throw error;
     res.status(204).send();
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 

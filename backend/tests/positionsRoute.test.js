@@ -251,9 +251,19 @@ describe('GET /api/positions splits (BT-E14)', () => {
       expect(update).toHaveBeenLastCalledWith({ shares: 100, cost_basis: 120 });
     });
 
-    it('does not try again after any other error', async () => {
-      expect((await edit({ code: '08006', message: 'connection failure' })).status).toBe(500);
+    it('does not try again after any other error, and keeps the reason to the log', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const res = await edit({ code: '08006', message: 'connection failure' });
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ error: 'Something went wrong on the server. Please try again.' });
+      expect(log.mock.calls[0]).toEqual(['PUT /api/positions failed:', 'connection failure']);
       expect(update).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers 404 when the holding was removed in another tab', async () => {
+      const res = await edit({ code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' });
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'This holding no longer exists.' });
     });
   });
 });

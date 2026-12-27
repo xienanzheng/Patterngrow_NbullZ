@@ -6,6 +6,7 @@ import { backtestStrategy } from '../utils/backtesting.js';
 import { loadModelHistory, priceText, rangeText } from '../utils/computeSignals.js';
 import { normalizeSymbol } from '../utils/marketData.js';
 import { predictFuturePrices } from '../utils/predictions.js';
+import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
 const router = express.Router();
@@ -114,7 +115,7 @@ const runAlerts = async (req, res) => {
       skippedSymbols: Math.max(0, bySymbol.size - symbols.length),
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 };
 
@@ -324,7 +325,7 @@ const runDailySummary = async (req, res) => {
       ...(sent ? {} : { reason: 'Telegram is not set up or did not accept the message.' }),
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 };
 
@@ -343,7 +344,7 @@ router.get('/', async (req, res) => {
     if (eventsResult.error) throw eventsResult.error;
     res.json({ alerts: alertsResult.data ?? [], events: eventsResult.data ?? [] });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -375,7 +376,7 @@ router.post('/', async (req, res) => {
     if (error) throw error;
     res.status(201).json({ alert: data });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -389,7 +390,7 @@ router.delete('/:id', async (req, res) => {
     if (error) throw error;
     res.status(204).send();
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -403,7 +404,7 @@ router.post('/events/seen', async (req, res) => {
     if (error) throw error;
     res.status(204).send();
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
