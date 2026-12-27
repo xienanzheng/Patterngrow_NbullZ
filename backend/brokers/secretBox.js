@@ -26,15 +26,18 @@ export function seal(value, context) {
   return ['v1', ...[nonce, cipher.getAuthTag(), data].map((part) => part.toString('base64url'))].join('.');
 }
 
-/** Whatever the reason it does not open, a missing key included, the way out is to connect again. */
+/** Whatever the reason it does not open, the way out for the reader is to connect again. The cause is for the log. */
 export function unseal(text, context) {
+  const failed = (code) => new BrokerError('SIGN_IN_AGAIN', undefined, { cause: { code } });
+  const key = readKey();
+  if (!key) throw failed('NO_KEY');
+  const [version, ...parts] = (text ?? '').split('.');
+  if (version !== 'v1') throw failed('UNKNOWN_VERSION');
   try {
-    const [version, ...parts] = text.split('.');
-    if (version !== 'v1') throw new Error('Unknown version');
     const [nonce, tag, data] = parts.map((part) => Buffer.from(part, 'base64url'));
-    const decipher = createDecipheriv(CIPHER, readKey(), nonce, TAG).setAAD(Buffer.from(context)).setAuthTag(tag);
+    const decipher = createDecipheriv(CIPHER, key, nonce, TAG).setAAD(Buffer.from(context)).setAuthTag(tag);
     return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString());
   } catch {
-    throw new BrokerError('SIGN_IN_AGAIN');
+    throw failed('NOT_AUTHENTIC');
   }
 }

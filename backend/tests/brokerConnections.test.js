@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteConnection, listConnections, markSignInNeeded, openConnection, saveConnection } from '../brokers/connections.js';
+import { deleteConnection, listConnections, openConnection, saveConnection } from '../brokers/connections.js';
 import { seal, unseal } from '../brokers/secretBox.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 
@@ -14,11 +14,11 @@ let failure; // { action: error } for a database that fails
 
 /** The part of the Supabase client that connections.js uses, over the rows in `table`. */
 function run(call) {
-  const { action, columns = [], values = {}, filters } = call;
-  if (failure[action]) return { data: null, error: failure[action] };
+  const { action, columns = [], values = {}, filters, filled } = call;
+  if (failure[action]) return { data: null, ...failure[action] };
   const unknown = [...columns, ...Object.keys(values)].find((column) => missing.includes(column));
-  if (unknown) return { data: null, error: { code: action === 'select' ? '42703' : 'PGRST204', message: `no column ${unknown}` } };
-  const found = table.filter((row) => Object.entries(filters).every(([column, value]) => row[column] === value));
+  if (unknown) return { data: null, error: { code: action === 'select' ? '42703' : 'PGRST204', message: `no column ${unknown}` }, status: 400 };
+  const found = table.filter((row) => Object.entries(filters).every(([column, value]) => row[column] === value) && (!filled || row[filled] != null));
   if (action === 'update') found.forEach((row) => Object.assign(row, values));
   if (action === 'delete') table = table.filter((row) => !found.includes(row));
   if (action === 'upsert') {
@@ -39,6 +39,10 @@ function from(name) {
     upsert: (values, options) => Object.assign(call, { action: 'upsert', values, options }) && query,
     delete: () => Object.assign(call, { action: 'delete' }) && query,
     eq: (column, value) => Object.assign(call.filters, { [column]: value }) && query,
+    not: (...filter) => {
+      expect(filter.slice(1)).toEqual(['is', null]);
+      return Object.assign(call, { filled: filter[0] }) && query;
+    },
     order: (column) => Object.assign(call, { order: column }) && query,
     maybeSingle: () => Object.assign(call, { single: true }) && query,
     then: (resolve, reject) => Promise.resolve().then(() => run(call)).then(resolve, reject),
@@ -59,11 +63,14 @@ const oldDatabase = () => {
   table = [Object.fromEntries(Object.entries(plainRow()).filter(([column]) => !NEW_COLUMNS.includes(column)))];
 };
 const opened = async (...args) => {
-  const { save, ...connection } = await openConnection(...args);
-  expect(save).toBeTypeOf('function');
+  const { save, signInNeeded, ...connection } = await openConnection(...args);
+  expect([typeof save, typeof signInNeeded]).toEqual(['function', 'function']);
   return connection;
 };
 const withCode = (code) => expect.objectContaining({ code });
+/** What the client gives for an answer of the database, and for none. */
+const FAILED = { error: { code: 'XX000', message: 'database unavailable' }, status: 500 };
+const NO_ANSWER = { error: { code: '', message: 'TypeError: fetch failed' }, status: 0 };
 
 beforeEach(() => {
   [table, calls, missing, failure] = [[], [], [], {}];
@@ -73,10 +80,11 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {
-  // Whatever happened, no credential was logged, and no query was for everybody's rows.
+  // Whatever happened, no credential was logged or in the address of a query, and no query was for everybody's rows.
   expect(JSON.stringify(console.warn.mock.calls)).not.toMatch(/test-id|test-value|v1\./);
   for (const { name, action, filters, values } of calls) {
     expect(name).toBe('broker_connections');
+    expect(JSON.stringify(filters)).not.toMatch(/test-id|test-value|newer|v1\./);
     expect(action === 'upsert' ? values.user_id : filters.user_id).toMatch(/^user-\d$/);
   }
   vi.useRealTimers();
@@ -114,13 +122,13 @@ describe('saveConnection', () => {
   });
 
   it.each(['PGRST204', '42703'])('says that it is not set up on a database without the new columns (%s)', async (code) => {
-    failure = { upsert: { code, message: "Could not find the 'credentials' column" } };
+    failure = { upsert: { error: { code, message: "Could not find the 'credentials' column" } } };
     await expect(saveConnection('user-1', 'alpaca', { credentials: KEYS, isPaper: true, label: null })).rejects.toThrow(withCode('NOT_SET_UP'));
   });
 
   it('does not hide another failure', async () => {
-    failure = { upsert: { code: 'XX000', message: 'database unavailable' } };
-    await expect(saveConnection('user-1', 'alpaca', { credentials: KEYS, isPaper: true, label: null })).rejects.toEqual(failure.upsert);
+    failure = { upsert: FAILED };
+    await expect(saveConnection('user-1', 'alpaca', { credentials: KEYS, isPaper: true, label: null })).rejects.toEqual(FAILED.error);
   });
 });
 
@@ -140,7 +148,7 @@ describe('openConnection', () => {
   it('opens keys an earlier version saved as plain text, and seals them in the same step', async () => {
     table = [plainRow()];
     expect(await opened('user-1', 'alpaca')).toEqual({ broker: 'alpaca', isPaper: true, label: null, credentials: KEYS });
-    expect(calls[1]).toMatchObject({ action: 'update', filters: { id: 'row-1', user_id: 'user-1', key_id: 'test-id' } });
+    expect(calls[1]).toMatchObject({ action: 'update', filters: { id: 'row-1', user_id: 'user-1' }, filled: 'key_id' });
     expect(table).toEqual([plainRow({ key_id: null, secret_key: null, credentials: expect.stringMatching(/^v1\./), updated_at: NOW })]);
     expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: KEYS });
     expect(calls.map((call) => call.action)).toEqual(['select', 'update', 'select']);
@@ -162,11 +170,23 @@ describe('openConnection', () => {
     expect(table).toEqual([plainRow()]);
   });
 
-  it('opens plain-text keys that could not be sealed', async () => {
+  it.each([
+    [{ error: { code: 'XX000', message: 'failed at test-id' }, status: 500 }, 500], [NO_ANSWER, 'no answer'],
+  ])('opens plain-text keys that could not be sealed, and logs why', async (answer, logged) => {
     table = [plainRow()];
-    failure = { update: { code: 'XX000', message: 'failed at key_id=eq.test-id' } };
+    failure = { update: answer };
     expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: KEYS });
     expect(table).toEqual([plainRow()]);
+    expect(console.warn.mock.calls).toEqual([['Plain broker keys could not be sealed:', logged]]);
+  });
+
+  it('does not seal old plain-text keys over credentials that were renewed meanwhile', async () => {
+    table = [plainRow()];
+    const renewed = { accessToken: 'test-value-2' };
+    // Another request is faster: when this one comes to seal the keys, they are gone.
+    failure = { get update() { table = [sealedRow({ credentials: seal(renewed, 'user-1:alpaca') })]; return null; } };
+    expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: KEYS });
+    expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: renewed });
   });
 
   it('opens on a database without the new columns', async () => {
@@ -180,7 +200,7 @@ describe('openConnection', () => {
     ['the key is lost', () => vi.stubEnv('BROKER_ENCRYPTION_KEY', undefined)],
     ['the row belongs to another account', () => { table[0].credentials = seal(KEYS, 'user-2:alpaca'); }],
     ['nothing is stored', () => { table[0].credentials = null; }],
-    ['the broker asked for a new sign-in', () => markSignInNeeded('user-1', 'alpaca')],
+    ['the broker asked for a new sign-in', async () => (await openConnection('user-1', 'alpaca')).signInNeeded()],
   ])('asks for a new sign-in when %s', async (_name, change) => {
     table = [sealedRow()];
     await change();
@@ -188,8 +208,8 @@ describe('openConnection', () => {
   });
 
   it('does not hide a database failure as a missing connection', async () => {
-    failure = { select: { code: 'XX000', message: 'database unavailable' } };
-    await expect(openConnection('user-1', 'alpaca')).rejects.toEqual(failure.select);
+    failure = { select: FAILED };
+    await expect(openConnection('user-1', 'alpaca')).rejects.toEqual(FAILED.error);
   });
 });
 
@@ -226,8 +246,37 @@ describe('the save of an open connection', () => {
   it('reports a failure, because the old credentials may no longer work', async () => {
     table = [sealedRow()];
     const { save } = await openConnection('user-1', 'alpaca');
-    failure = { update: { code: 'XX000', message: 'database unavailable' } };
-    await expect(save(RENEWED)).rejects.toEqual(failure.update);
+    failure = { update: FAILED };
+    await expect(save(RENEWED)).rejects.toEqual(FAILED.error);
+  });
+});
+
+describe('the signInNeeded of an open connection', () => {
+  it('marks this connection only', async () => {
+    const others = () => [sealedRow({ id: 'row-2', broker: 'moomoo', credentials: 'v1.a.b.c' }), sealedRow({ id: 'row-3', user_id: 'user-2', credentials: 'v1.a.b.c' })];
+    table = [sealedRow(), ...others()];
+    const { signInNeeded } = await openConnection('user-1', 'alpaca');
+    await signInNeeded();
+    expect(table).toEqual([sealedRow({ credentials: table[0].credentials, needs_sign_in: true, updated_at: NOW }), ...others()]);
+  });
+
+  it('does not mark a connection that was made meanwhile', async () => {
+    table = [sealedRow()];
+    const { signInNeeded } = await openConnection('user-1', 'alpaca');
+    await saveConnection('user-1', 'alpaca', { credentials: { accessToken: 'another account' }, isPaper: false, label: 'Another account' });
+    await signInNeeded();
+    expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: { accessToken: 'another account' } });
+  });
+
+  // It runs while the reader is being told to connect again, which must not turn into another message.
+  it('fails quietly', async () => {
+    oldDatabase();
+    const { signInNeeded } = await openConnection('user-1', 'alpaca');
+    console.warn.mockClear();
+    await signInNeeded();
+    failure = { update: FAILED };
+    await signInNeeded();
+    expect(console.warn).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -248,51 +297,54 @@ describe('listConnections', () => {
       { broker: 'ibkr', isPaper: true, label: 'Practice account', connectedAt, needsSignIn: true },
     ]);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ columns: ['broker', 'is_paper', 'created_at', 'label', 'needs_sign_in', 'credentials'], order: 'created_at' });
+    expect(calls[0]).toMatchObject({ columns: ['broker', 'is_paper', 'created_at', 'key_id', 'label', 'needs_sign_in', 'credentials'], order: 'created_at' });
   });
 
-  it.each([undefined, Buffer.alloc(32, 2).toString('base64')])('asks to connect again when the encryption key is lost or changed', async (key) => {
-    table = [sealedRow()];
-    vi.stubEnv('BROKER_ENCRYPTION_KEY', key);
-    expect(await listConnections('user-1')).toEqual([expect.objectContaining({ broker: 'alpaca', needsSignIn: true })]);
+  it.each([['NO_KEY', undefined], ['NOT_AUTHENTIC', Buffer.alloc(32, 2).toString('base64')]])(
+    'asks to connect again when the encryption key is lost or changed, and logs that (%s)', async (step, key) => {
+      table = [sealedRow()];
+      vi.stubEnv('BROKER_ENCRYPTION_KEY', key);
+      expect(await listConnections('user-1')).toEqual([expect.objectContaining({ broker: 'alpaca', needsSignIn: true })]);
+      expect(console.warn.mock.calls).toEqual([['Broker error SIGN_IN_AGAIN:', step]]);
+    },
+  );
+
+  it.each([
+    ['neither plain nor sealed credentials', { key_id: null, secret_key: null }, true],
+    ['plain keys saved over sealed ones that no longer open', { credentials: 'v1.a.b.c' }, false],
+  ])('says the same as opening it does about a row with %s', async (_name, change, needsSignIn) => {
+    table = [plainRow(change)];
+    expect(await listConnections('user-1')).toEqual([expect.objectContaining({ needsSignIn })]);
+    const opening = openConnection('user-1', 'alpaca');
+    if (needsSignIn) await expect(opening).rejects.toThrow(withCode('SIGN_IN_AGAIN'));
+    else expect((await opening).credentials).toEqual(KEYS);
   });
 
   it('works on a database without the new columns', async () => {
     oldDatabase();
     expect(await listConnections('user-1'))
       .toEqual([{ broker: 'alpaca', isPaper: true, label: null, connectedAt: '2026-11-01T09:00:00Z', needsSignIn: false }]);
-    expect(calls.at(-1).columns).toEqual(['broker', 'is_paper', 'created_at']);
+    expect(calls.at(-1).columns).toEqual(['broker', 'is_paper', 'created_at', 'key_id']);
   });
 
   it('is empty only when there is nothing', async () => {
     expect(await listConnections('user-1')).toEqual([]);
-    failure = { select: { code: 'XX000', message: 'database unavailable' } };
-    await expect(listConnections('user-1')).rejects.toEqual(failure.select);
+    failure = { select: FAILED };
+    await expect(listConnections('user-1')).rejects.toEqual(FAILED.error);
   });
 });
 
-describe('markSignInNeeded and deleteConnection', () => {
-  it('change this connection only', async () => {
+describe('deleteConnection', () => {
+  it('removes this connection only', async () => {
     const mine = (change) => sealedRow({ credentials: 'v1.a.b.c', ...change });
     const others = () => [mine({ id: 'row-2', broker: 'moomoo' }), mine({ id: 'row-3', user_id: 'user-2' })];
     table = [mine(), ...others()];
-    await markSignInNeeded('user-1', 'alpaca');
-    expect(table).toEqual([mine({ needs_sign_in: true, updated_at: NOW }), ...others()]);
     await deleteConnection('user-1', 'alpaca');
     expect(table).toEqual(others());
   });
 
-  // It runs while the reader is being told to connect again, which must not turn into another message.
-  it('marking fails quietly', async () => {
-    oldDatabase();
-    await markSignInNeeded('user-1', 'alpaca');
-    failure = { update: { code: 'XX000', message: 'database unavailable' } };
-    await markSignInNeeded('user-1', 'alpaca');
-    expect(console.warn).toHaveBeenCalledTimes(2);
-  });
-
-  it('removing does not report success when it failed', async () => {
-    failure = { delete: { code: 'XX000', message: 'database unavailable' } };
-    await expect(deleteConnection('user-1', 'alpaca')).rejects.toEqual(failure.delete);
+  it('does not report success when it failed', async () => {
+    failure = { delete: FAILED };
+    await expect(deleteConnection('user-1', 'alpaca')).rejects.toEqual(FAILED.error);
   });
 });

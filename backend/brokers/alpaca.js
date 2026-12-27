@@ -51,6 +51,8 @@ async function ask({ credentials }, url, { method = 'GET', body, unclear = 'UNRE
   const answer = await response.json().catch(() => null);
   if (status === 401) throw new BrokerError('SIGN_IN_AGAIN');
   if (status === 429) throw new BrokerError('RATE_LIMITED');
+  // Each order has a new ID, so when Alpaca knows it already, this very order has arrived before.
+  if (/client_order_id/.test(answer?.message)) throw new BrokerError(unclear);
   if (status >= 400 && status < 500) throw new BrokerError('REFUSED', cleanText(answer?.message));
   if (!ok || answer === null) throw new BrokerError(unclear);
   return answer;
@@ -72,6 +74,12 @@ async function lastTrade(ctx, symbol) {
   const time = Date.parse(trade?.t);
   if (!price || !time) return { price: null, oldSince: null };
   return { price, oldSince: Date.now() - time > PRICE_LIFE ? newYorkTime.format(time) : null };
+}
+
+/** With real money, a market order at an old price may cost anything. */
+function refuseOldPrice({ isPaper }, symbol, oldSince) {
+  if (isPaper || !oldSince) return;
+  throw new BrokerError('REFUSED', `The last price for ${symbol} is from ${oldSince} in New York. That is too old for a market order. Use a limit order.`);
 }
 
 /** A pair of keys opens one account, so `accountId` is only for the brokers that have several. */
@@ -159,9 +167,7 @@ export default {
       lastTrade(ctx, symbol),
     ]);
     if (!asset.tradable) throw new BrokerError('NOT_TRADABLE', `${symbol} cannot be traded at Alpaca.`);
-    if (oldSince && type === 'market' && !ctx.isPaper) {
-      throw new BrokerError('REFUSED', `The last price for ${symbol} is from ${oldSince} in New York. That is too old for a market order. Use a limit order.`);
-    }
+    if (type === 'market') refuseOldPrice(ctx, symbol, oldSince);
     return {
       // Alpaca names no currency: it only has US listings.
       instrument: { symbol: fromBroker(asset.symbol), name: cleanText(asset.name), exchange: cleanText(asset.exchange), currency: 'USD' },
@@ -173,10 +179,11 @@ export default {
     };
   },
 
-  /** Only asked for market orders. With real money an old price is as good as none. */
+  /** Only asked for market orders. */
   async latestPrice(ctx, _accountId, { instrument }) {
     const { price, oldSince } = await lastTrade(ctx, instrument.symbol);
-    return oldSince && !ctx.isPaper ? null : price;
+    refuseOldPrice(ctx, instrument.symbol, oldSince);
+    return price;
   },
 
   async place(ctx, _accountId, { symbol, side, quantity, type, limitPrice }, _preview, orderId) {

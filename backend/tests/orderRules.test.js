@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { checkInstrument, checkLimitPrice, checkLimits, orderValue, priceMoved, readOrder } from '../brokers/orderRules.js';
+import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from '../brokers/orderRules.js';
 import { fromBroker, usStock, withDot } from '../brokers/symbols.js';
 
 const LIMIT = { symbol: 'AAPL', side: 'buy', quantity: 2, type: 'limit', limitPrice: 100 };
 const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
-const read = (change, fractions = false) => readOrder({ ...LIMIT, ...change }, { fractions });
+const read = (change) => readOrder({ ...LIMIT, ...change });
 
 describe('symbols', () => {
   it.each(['A', 'AAPL', 'GOOGL', 'BRK-B'])('%s is a US stock', (symbol) => expect(usStock(symbol)).toBe(true));
@@ -24,7 +24,7 @@ describe('symbols', () => {
 
 describe('readOrder', () => {
   it('reads what was typed', () => {
-    expect(readOrder({ symbol: ' brk-b ', side: 'sell', quantity: '10', type: 'limit', limitPrice: '412.5' }, { fractions: false }))
+    expect(readOrder({ symbol: ' brk-b ', side: 'sell', quantity: '10', type: 'limit', limitPrice: '412.5' }))
       .toEqual({ order: { symbol: 'BRK-B', side: 'sell', quantity: 10, type: 'limit', limitPrice: 412.5 } });
   });
 
@@ -45,36 +45,48 @@ describe('readOrder', () => {
     expect(read({ type })).toEqual({ problem: 'Choose a limit order or a market order.' });
   });
 
-  it.each([1.5, '1.5', 0, '0', -1, '-1', '1e3', '0x10', 1e10, '10000000000', 1e21, '', ' ', 'ten', '1,000', null, undefined, true, [5], NaN])(
-    'refuses the quantity %j on a real account', (quantity) => {
-      expect(read({ quantity })).toEqual({ problem: 'Enter a whole number of shares, from 1 to 1,000,000,000.' });
-    },
-  );
+  it.each([
+    0, '0', -1, '-1', '1e3', '0x10', 1e10, '10000000000', 1e21, '', ' ', 'ten', '1,000', null, undefined, true, [5], NaN, '0.0000000001', '1.2345678912',
+  ])('refuses the quantity %j', (quantity) => {
+    expect(read({ quantity })).toEqual({ problem: 'Enter a number of shares above zero and up to 1,000,000,000, with at most 9 decimals.' });
+  });
 
   it('reads a whole number in each of its spellings', () => {
     expect([1, '1', ' 1 ', '1.0', '01', 1_000_000_000].map((quantity) => read({ quantity }).order.quantity)).toEqual([1, 1, 1, 1, 1, 1_000_000_000]);
   });
 
-  it('reads fractions with nine decimals where they are allowed', () => {
-    expect(['1.5', 0.1, '.5', '0.000000001', '1.234567891'].map((quantity) => read({ quantity }, true).order.quantity))
+  it('reads parts of a share with nine decimals', () => {
+    expect(['1.5', 0.1, '.5', '0.000000001', '1.234567891'].map((quantity) => read({ quantity }).order.quantity))
       .toEqual([1.5, 0.1, 0.5, 1e-9, 1.234567891]);
-    for (const quantity of ['0.0000000001', '1.2345678912', 0, -1, '1e3', 1e10]) {
-      expect(read({ quantity }, true)).toEqual({ problem: 'Enter a number of shares above zero and up to 1,000,000,000, with at most 9 decimals.' });
-    }
   });
 
-  it.each([0, '0', -5, '', undefined, null, '1e2', 'ten', 100.12345, 1e10])('refuses the limit price %j', (limitPrice) => {
-    expect(read({ limitPrice })).toEqual({ problem: 'Enter a limit price above zero, with at most 4 decimals.' });
+  it.each([
+    0, '0', -5, '', undefined, null, '1e2', 'ten', 1e10, [5], { valueOf: 1, toString: 1 }, 100.123, '1.0001', '190.1234', '0.99995', 0.00001,
+  ])('refuses the limit price %j', (limitPrice) => {
+    expect(read({ limitPrice })).toEqual({ problem: 'Enter a limit price above zero, with at most 2 decimals, or 4 below $1.' });
+  });
+
+  it('reads a limit price in cents from $1 on, and in hundredths of a cent below it', () => {
+    expect(['1', '1.01', 190.12, '190.1200', '0.9999', '.0001', 0.5].map((limitPrice) => read({ limitPrice }).order.limitPrice))
+      .toEqual([1, 1.01, 190.12, 190.12, 0.9999, 0.0001, 0.5]);
   });
 
   it.each(['quantity', 'limitPrice'])('refuses a %s of 90,000 characters at once, because the server does nothing else meanwhile', (field) => {
     const started = performance.now();
-    expect(read({ [field]: `${'1'.repeat(90_000)}x` }, true)).toEqual({ problem: expect.any(String) });
+    expect(read({ [field]: `${'1'.repeat(90_000)}x` })).toEqual({ problem: expect.any(String) });
     expect(performance.now() - started).toBeLessThan(500);
   });
 
   it.each([undefined, null, 'AAPL', []])('does not fail on %j instead of an order', (body) => {
-    expect(readOrder(body, { fractions: false })).toEqual({ problem: expect.any(String) });
+    expect(readOrder(body)).toEqual({ problem: expect.any(String) });
+  });
+});
+
+describe('checkShares', () => {
+  it('takes parts of a share on a practice account only', () => {
+    expect(checkShares({ quantity: 1.5 }, true)).toBeNull();
+    expect(checkShares({ quantity: 1.5 }, false)).toBe('Enter a whole number of shares. Only practice accounts take parts of a share.');
+    expect(checkShares({ quantity: 2 }, false)).toBeNull();
   });
 });
 
@@ -109,10 +121,10 @@ describe('checkLimitPrice', () => {
   });
 
   it('refuses one that is worse than that', () => {
-    expect(check('buy', 110.1, 100)).toBe('Your limit of $110.10 is more than 10% above the current price of $100.00.');
+    expect(check('buy', 110.1, 100)).toBe('Your limit of $110.10 is more than 10% above the last price of $100.00.');
     expect(check('buy', 110.01, 100)).not.toBeNull();
-    expect(check('sell', 89.9, 100)).toBe('Your limit of $89.90 is more than 10% below the current price of $100.00.');
-    expect(check('sell', 0.0089, 0.01)).toBe('Your limit of $0.0089 is more than 10% below the current price of $0.01.');
+    expect(check('sell', 89.9, 100)).toBe('Your limit of $89.90 is more than 10% below the last price of $100.00.');
+    expect(check('sell', 0.0089, 0.01)).toBe('Your limit of $0.0089 is more than 10% below the last price of $0.01.');
   });
 
   it('has nothing against a better price, or a market order', () => {
@@ -128,6 +140,14 @@ describe('the value of an order and the limits', () => {
   it('comes from the limit of a limit order and from the price of a market order', () => {
     expect(orderValue({ ...LIMIT, quantity: 3, limitPrice: 190.5 }, 200)).toBe(571.5);
     expect(orderValue({ ...MARKET, quantity: 3 }, 200)).toBe(600);
+  });
+
+  it('is what a sale may bring in: the limit or the price, whichever is higher', () => {
+    const sale = { ...LIMIT, side: 'sell', quantity: 111, limitPrice: 9 };
+    expect(orderValue(sale, 10)).toBe(1110);
+    expect(orderValue({ ...sale, limitPrice: 11 }, 10)).toBe(1221);
+    expect(orderValue({ ...MARKET, side: 'sell', quantity: 3 }, 200)).toBe(600);
+    expect(orderValue({ ...LIMIT, quantity: 111, limitPrice: 9 }, 10)).toBe(999); // a purchase never costs more than its limit
   });
 
   it('may be as high as the limits', () => {

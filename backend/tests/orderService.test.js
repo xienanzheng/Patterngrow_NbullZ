@@ -16,6 +16,9 @@ const UUID = /^[0-9a-f-]{36}$/;
 const withCode = (code, message) => expect.objectContaining(message ? { code, message } : { code });
 const UNKNOWN = "The broker did not confirm this order. It may have been placed, so check the broker's own app.";
 const REVIEW_AGAIN = 'Please review the order again.';
+const CLOSED = 'The US market is closed, so a market order would wait and fill at a price nobody knows yet. Use a limit order.';
+const TOO_LONG = `This took too long, so nothing was sent. ${REVIEW_AGAIN}`;
+const NOT_REACHED = `The broker could not be reached, so nothing was sent. ${REVIEW_AGAIN}`;
 
 const LIMIT = { broker: 'fake', accountId: 'acc-1', symbol: 'AAPL', side: 'buy', quantity: '2', type: 'limit', limitPrice: '99.5' };
 const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
@@ -38,6 +41,7 @@ const usePaper = async () => {
   fake.listAccounts.mockResolvedValue([account({ isPaper: true })]);
 };
 const changeOrders = (change) => stored().forEach((row) => Object.assign(row, change));
+const setTime = (time) => vi.setSystemTime(Date.parse(time));
 
 beforeEach(async () => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
@@ -48,7 +52,7 @@ beforeEach(async () => {
   vi.stubEnv('ORDER_DAILY_MAX_USD', '');
   db = brokerTables();
   vi.spyOn(supabaseAdmin, 'from').mockImplementation(db.from);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  for (const method of ['warn', 'error']) vi.spyOn(console, method).mockImplementation(() => {});
   fake = {
     id: 'fake',
     name: 'Fake',
@@ -63,7 +67,7 @@ beforeEach(async () => {
 afterEach(() => {
   adapters.pop();
   expect(db.calls.filter((call) => !namesOneUser(call))).toEqual([]);
-  expect(JSON.stringify(console.error.mock.calls)).not.toMatch(/test-value|test-ref/);
+  expect(JSON.stringify([console.warn.mock.calls, console.error.mock.calls])).not.toMatch(/test-value|test-ref/);
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -97,15 +101,66 @@ describe('previewOrder', () => {
     expect((await previewOrder(USER, LIMIT)).expiresAt).toBe(at(life));
   });
 
-  it.each([{ symbol: 'RY.TO' }, { symbol: 'BTC-USD' }, { quantity: '1.5' }, { quantity: '1e3' }, { limitPrice: '' }])('refuses %j before the broker is asked', async (change) => {
+  it.each([{ symbol: 'RY.TO' }, { symbol: 'BTC-USD' }, { quantity: '0' }, { quantity: '1e3' }, { limitPrice: '' }, { limitPrice: '99.123' }])('refuses %j before the broker is asked', async (change) => {
     await expect(previewOrder(USER, { ...LIMIT, ...change })).rejects.toThrow(withCode('BAD_REQUEST'));
     expect(fake.listAccounts).not.toHaveBeenCalled();
     expect(stored()).toEqual([]);
   });
 
-  it('takes fractions of a share on a paper account only', async () => {
+  it.each([[true, true], [true, false], [false, true], [false, false], [undefined, true]])(
+    'takes fractions of a share when the account says it is paper (%j), whatever the connection says (%j)', async (isPaper, connection) => {
+      await connect(connection);
+      fake.listAccounts.mockResolvedValue([account({ isPaper })]);
+      const previewed = previewOrder(USER, { ...LIMIT, quantity: '1.5' });
+      if (isPaper) {
+        expect(await previewed).toMatchObject({ isPaper: true, quantity: 1.5, value: 149.25 });
+      } else {
+        await expect(previewed).rejects.toThrow(withCode('BAD_REQUEST', 'Enter a whole number of shares. Only practice accounts take parts of a share.'));
+        expect(fake.preview).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  // New York is five hours behind UTC in December and four in the middle of March, when Europe has not changed its clocks yet.
+  it.each([
+    ['2026-12-28T14:29:59Z', false], ['2026-12-28T14:30:00Z', true], ['2026-12-28T20:59:59Z', true], ['2026-12-28T21:00:00Z', false],
+    ['2026-12-26T15:00:00Z', false], ['2026-12-25T15:00:00Z', false], ['2026-12-24T17:59:59Z', true], ['2026-12-24T18:00:00Z', false],
+    ['2026-03-10T13:29:59Z', false], ['2026-03-10T13:30:00Z', true], ['2026-03-10T19:59:59Z', true], ['2026-03-10T20:00:00Z', false],
+  ])('takes a market order on a real account at %s: %j', async (time, isOpen) => {
+    setTime(time);
+    if (isOpen) {
+      expect(await previewOrder(USER, MARKET)).toMatchObject({ status: 'previewed' });
+    } else {
+      await expect(previewOrder(USER, MARKET)).rejects.toThrow(withCode('REFUSED', CLOSED));
+      expect(fake.preview).not.toHaveBeenCalled();
+    }
+  });
+
+  it('takes a limit order on a real account, and any order on a practice account, while the market is closed', async () => {
+    setTime('2026-12-26T15:00:00Z');
+    expect(await previewOrder(USER, LIMIT)).toMatchObject({ isPaper: false, status: 'previewed' });
     await usePaper();
-    expect(await previewOrder(USER, { ...LIMIT, quantity: '1.5' })).toMatchObject({ isPaper: true, quantity: 1.5, value: 149.25 });
+    const { id } = await previewOrder(USER, MARKET);
+    expect(await confirmOrder(USER, id)).toMatchObject({ isPaper: true, status: 'sent' });
+  });
+
+  it('counts a sale at the market price when its limit is lower', async () => {
+    fake.preview.mockResolvedValue(preview({ price: 10 }));
+    const sale = { ...LIMIT, side: 'sell', limitPrice: '9' };
+    await expect(previewOrder(USER, { ...sale, quantity: '111' }))
+      .rejects.toThrow(withCode('REFUSED', 'This order is worth $1,110.00. One real order can be at most $1,000.00 on this site.'));
+    const { id, value } = await previewOrder(USER, { ...sale, quantity: '100' });
+    expect(value).toBe(1000);
+    vi.stubEnv('ORDER_MAX_USD', '950');
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: 'This order is worth $1,000.00. One real order can be at most $950.00 on this site.' });
+  });
+
+  it('says with a limit that is far off how old the price is', async () => {
+    const old = 'This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.';
+    fake.preview.mockResolvedValue(preview({ price: 90, warnings: [old] }));
+    await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('REFUSED', `Your limit of $99.50 is more than 10% above the last price of $90.00. ${old}`));
+    fake.preview.mockResolvedValue(preview({ price: 90, warnings: [] }));
+    await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('REFUSED', 'Your limit of $99.50 is more than 10% above the last price of $90.00.'));
   });
 
   it.each([
@@ -298,6 +353,94 @@ describe('confirmOrder', () => {
     );
     expect(fake.place).not.toHaveBeenCalled();
     expect(stored()[0]).toMatchObject({ status: 'refused' });
+  });
+
+  it('passes on that the price is too old for a market order', async () => {
+    const { id } = await previewOrder(USER, MARKET);
+    const old = 'The last price for AAPL is from Dec 28, 2026, 9:54 AM in New York. That is too old for a market order. Use a limit order.';
+    fake.latestPrice.mockRejectedValue(new BrokerError('REFUSED', old));
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: old });
+    expect(fake.place).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['one order', { ORDER_MAX_USD: '1000' }, 'This order is worth $1,009.00. One real order can be at most $1,000.00 on this site.'],
+    ['a day', { ORDER_MAX_USD: '2000', ORDER_DAILY_MAX_USD: '1000' },
+      'With this order, your real orders of the last 24 hours would be worth $1,009.00. They can be at most $1,000.00 on this site.'],
+  ])('checks a market order against the limit of %s with the price just before sending', async (_name, settings, message) => {
+    for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
+    const [first, second] = [await previewOrder(USER, { ...MARKET, quantity: '10' }), await previewOrder(USER, { ...MARKET, quantity: '10' })];
+    fake.latestPrice.mockResolvedValue(100.9);
+    expect(await confirmOrder(USER, first.id)).toMatchObject({ status: 'refused', message });
+    expect(fake.place).not.toHaveBeenCalled();
+    fake.latestPrice.mockResolvedValue(100);
+    expect(await confirmOrder(USER, second.id)).toMatchObject({ status: 'sent' });
+  });
+
+  it('does not send a market order when the market has closed since the preview', async () => {
+    setTime('2026-12-28T20:58:00Z');
+    const { id } = await previewOrder(USER, MARKET);
+    setTime('2026-12-28T21:00:00Z');
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: CLOSED });
+    expect(fake.latestPrice).not.toHaveBeenCalled();
+    expect(fake.place).not.toHaveBeenCalled();
+  });
+
+  it('does not send a market order when the market closes while the broker is asked', async () => {
+    setTime('2026-12-28T20:59:50Z');
+    const [market, limit] = [await previewOrder(USER, MARKET), await previewOrder(USER, LIMIT)];
+    fake.latestPrice.mockImplementation(async () => { setTime('2026-12-28T21:00:00Z'); return 100; });
+    expect(await confirmOrder(USER, market.id)).toMatchObject({ status: 'refused', message: CLOSED });
+    expect(fake.place).not.toHaveBeenCalled();
+    expect(await confirmOrder(USER, limit.id)).toMatchObject({ status: 'sent' });
+  });
+
+  // After two minutes the reader is told that the outcome is not known, so an order must not go out that late.
+  describe('when the time between the claim and sending is long', () => {
+    const slowBroker = (ms) => fake.listAccounts.mockImplementation(async () => { vi.setSystemTime(NOW + ms); return [account()]; });
+    const slowDatabase = (ms) => {
+      db.fail = ({ table, filters }) => {
+        if (table === 'broker_orders' && filters.some(([test]) => test === 'gte')) vi.setSystemTime(NOW + ms);
+        return null;
+      };
+    };
+
+    it.each([['the broker', slowBroker], ['the database', slowDatabase]])('sends nothing after 60 seconds, because %s is slow', async (_name, slow) => {
+      const [first, second] = [await previewOrder(USER, LIMIT), await previewOrder(USER, LIMIT)];
+      slow(MINUTE);
+      expect(await confirmOrder(USER, first.id)).toMatchObject({ status: 'sent' });
+      vi.setSystemTime(NOW);
+      slow(MINUTE + 1);
+      expect(await confirmOrder(USER, second.id)).toMatchObject({ status: 'refused', message: TOO_LONG });
+      expect(fake.place).toHaveBeenCalledTimes(1);
+      expect(stored().at(-1)).toMatchObject({ status: 'refused', message: TOO_LONG });
+    });
+
+    it('sends nothing for a market order, or on a practice account, either', async () => {
+      await usePaper();
+      const { id } = await previewOrder(USER, MARKET);
+      fake.latestPrice.mockImplementation(async () => { vi.setSystemTime(NOW + MINUTE + 1); return 100; });
+      expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: TOO_LONG });
+      expect(fake.place).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ['UNREACHABLE', 'listAccounts'], ['RATE_LIMITED', 'listAccounts'], ['UNREACHABLE', 'latestPrice'], ['RATE_LIMITED', 'latestPrice'],
+  ])('says that nothing was sent after %s from %s, and logs what was behind it', async (code, method) => {
+    const { id } = await previewOrder(USER, MARKET);
+    fake[method].mockRejectedValue(new BrokerError(code, undefined, { cause: new TypeError('fetch failed: test-value') }));
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: NOT_REACHED });
+    expect(stored()[0]).toMatchObject({ status: 'refused', message: NOT_REACHED });
+    expect(fake.place).not.toHaveBeenCalled();
+    expect(console.warn.mock.calls).toEqual([[`Broker error ${code}:`, 'TypeError']]);
+  });
+
+  it('logs what is behind an unknown outcome', async () => {
+    const { id } = await previewOrder(USER, LIMIT);
+    fake.place.mockRejectedValue(new BrokerError('UNKNOWN_OUTCOME', undefined, { cause: new DOMException('test-value', 'TimeoutError') }));
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'unknown', message: UNKNOWN });
+    expect(console.warn.mock.calls).toEqual([['Broker error UNKNOWN_OUTCOME:', 'TimeoutError']]);
   });
 
   it('sends a market order whose price moved by 1%, and does not ask for a limit order', async () => {

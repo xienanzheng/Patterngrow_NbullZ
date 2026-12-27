@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addTradingDays, finishedSessions, holidaysKnown, isFinishedSession, tradingCalendar, usMarketHolidays,
+  addTradingDays, finishedSessions, holidaysKnown, isFinishedSession, tradingCalendar, usMarketHolidays, usMarketOpen,
 } from '../utils/tradingDays.js';
 
 describe('US trading calendar', () => {
@@ -34,6 +34,31 @@ describe('US trading calendar', () => {
   it.each(['Europe/London', 'UTC', null])('counts plain weekdays where the holidays are not known (%s)', (zone) => {
     expect(addTradingDays('2026-12-24', 2, zone)).toBe('2026-12-28');
     expect(holidaysKnown(zone)).toBe(false);
+  });
+});
+
+// New York is five hours behind UTC in winter and four in summer.
+describe('usMarketOpen', () => {
+  it.each([
+    ['a Monday', '2026-12-28T14:30:00Z', '2026-12-28T21:00:00Z'],
+    ['a Monday when New York has changed its clocks and Europe has not', '2026-03-09T13:30:00Z', '2026-03-09T20:00:00Z'],
+    ['a Friday when Europe has changed its clocks back and New York has not', '2026-10-30T13:30:00Z', '2026-10-30T20:00:00Z'],
+    ['24 December', '2026-12-24T14:30:00Z', '2026-12-24T18:00:00Z'],
+    ['the Friday after Thanksgiving', '2026-11-27T14:30:00Z', '2026-11-27T18:00:00Z'],
+    ['3 July', '2025-07-03T13:30:00Z', '2025-07-03T17:00:00Z'],
+    ['the day before Thanksgiving, which is a whole one', '2026-11-25T14:30:00Z', '2026-11-25T21:00:00Z'],
+    ['31 December, which is a whole one', '2026-12-31T14:30:00Z', '2026-12-31T21:00:00Z'],
+  ])('on %s from the first minute to the last', (_day, opens, closes) => {
+    const [first, end] = [Date.parse(opens), Date.parse(closes)];
+    expect([first - 1, first, end - 1, end].map((time) => usMarketOpen(new Date(time)))).toEqual([false, true, true, false]);
+  });
+
+  it.each([
+    ['a Saturday', '2026-12-26'], ['a Sunday', '2026-12-27'], ['Christmas Day', '2026-12-25'],
+    ['3 July when it is the holiday itself', '2026-07-03'], ['24 December when it is the holiday itself', '2027-12-24'], ['3 July on a Saturday', '2027-07-03'],
+  ])('at no hour of %s', (_day, date) => {
+    const hours = Array.from({ length: 24 }, (_, hour) => new Date(Date.parse(`${date}T05:00:00Z`) + hour * 3_600_000));
+    expect(hours.filter(usMarketOpen)).toEqual([]);
   });
 });
 

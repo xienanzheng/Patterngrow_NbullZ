@@ -210,9 +210,11 @@ describe('preview and latestPrice', () => {
     expect(await alpaca.latestPrice(PAPER, 'acc-1', PREVIEW)).toBeNull();
   });
 
-  it('does not know the latest price in a real account when the last trade is older than five minutes', async () => {
+  it('says that the latest price is too old for a real account when the last trade is older than five minutes', async () => {
     answers = { [PRICE_OF('AAPL')]: trade(OLDER, 191.25) };
-    expect(await alpaca.latestPrice(LIVE, 'acc-1', PREVIEW)).toBeNull();
+    expect(await failure(alpaca.latestPrice(LIVE, 'acc-1', PREVIEW))).toEqual(withCode(
+      'REFUSED', 'The last price for AAPL is from Dec 28, 2026, 9:54 AM in New York. That is too old for a market order. Use a limit order.',
+    ));
     expect(await alpaca.latestPrice(PAPER, 'acc-1', PREVIEW)).toBe(191.25);
   });
 
@@ -254,7 +256,7 @@ describe('place', () => {
 
   it.each([
     [403, { code: 40310000, message: 'insufficient buying power' }, 'REFUSED', 'insufficient buying power'],
-    [422, { message: `client_order_id ${ORDER_ID} must be unique` }, 'REFUSED', 'client_order_id must be unique'],
+    [422, { message: `order ${ORDER_ID} is not valid` }, 'REFUSED', 'order is not valid'],
     [422, { message: `bad key ${CREDENTIALS.secretKey}` }, 'REFUSED', 'bad key'],
     [400, {}, 'REFUSED', 'The broker refused this and gave no reason.'],
     [401, { message: 'unauthorized.' }, 'SIGN_IN_AGAIN', undefined],
@@ -262,6 +264,14 @@ describe('place', () => {
   ])('is refused after a %i', async (status, body, code, message) => {
     answers = { [url]: json(body, status) };
     expect(await failure(place())).toEqual(withCode(code, message));
+  });
+
+  // The ID of an order is new, so Alpaca can only know it from this very request, when something on the way sent it twice.
+  it.each(['client_order_id must be unique', `client_order_id=${ORDER_ID} already exists`])('is not known when Alpaca says "%s"', async (message) => {
+    answers = { [url]: json({ code: 40010001, message }, 422) };
+    expect(await failure(place())).toEqual(withCode(
+      'UNKNOWN_OUTCOME', "The broker did not confirm this order. It may have been placed, so check the broker's own app.",
+    ));
   });
 
   it('is refused after a 4xx that is not JSON', async () => {

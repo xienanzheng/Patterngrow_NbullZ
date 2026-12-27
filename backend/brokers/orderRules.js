@@ -23,25 +23,30 @@ function readNumber(value, decimals) {
   return number > 0 && number <= MAX && Number(number.toFixed(decimals)) === number ? number : null;
 }
 
-/** The order in `body`, or what the reader has to change. `fractions` allows parts of a share. */
-export function readOrder(body, { fractions }) {
+/** US prices have cents from $1 on, and hundredths of a cent below it. */
+function readPrice(value) {
+  const price = readNumber(value, 4);
+  return price < 1 ? price : readNumber(value, 2);
+}
+
+/** The order in `body`, or what the reader has to change. */
+export function readOrder(body) {
   const { symbol: typed, side, quantity: shares, type, limitPrice: limit } = body ?? {};
   const symbol = typeof typed === 'string' ? typed.trim().toUpperCase() : null;
   if (!usStock(symbol)) return { problem: 'Enter a US stock or fund, such as AAPL or BRK-B.' };
   if (side !== 'buy' && side !== 'sell') return { problem: 'Choose buy or sell.' };
   if (type !== 'limit' && type !== 'market') return { problem: 'Choose a limit order or a market order.' };
 
-  const quantity = readNumber(shares, fractions ? 9 : 0);
-  if (!quantity) {
-    return {
-      problem: fractions
-        ? 'Enter a number of shares above zero and up to 1,000,000,000, with at most 9 decimals.'
-        : 'Enter a whole number of shares, from 1 to 1,000,000,000.',
-    };
-  }
-  const limitPrice = type === 'limit' ? readNumber(limit, 4) : null;
-  if (type === 'limit' && !limitPrice) return { problem: 'Enter a limit price above zero, with at most 4 decimals.' };
+  const quantity = readNumber(shares, 9);
+  if (!quantity) return { problem: 'Enter a number of shares above zero and up to 1,000,000,000, with at most 9 decimals.' };
+  const limitPrice = type === 'limit' ? readPrice(limit) : null;
+  if (type === 'limit' && !limitPrice) return { problem: 'Enter a limit price above zero, with at most 2 decimals, or 4 below $1.' };
   return { order: { symbol, side, quantity, type, limitPrice } };
+}
+
+/** Parts of a share are for practice money only. */
+export function checkShares({ quantity }, isPaper) {
+  return isPaper || Number.isInteger(quantity) ? null : 'Enter a whole number of shares. Only practice accounts take parts of a share.';
 }
 
 /** `instrument` is what the broker found. Its symbol is not repeated, because it may be anything. */
@@ -58,11 +63,13 @@ export function checkLimitPrice({ side, type, limitPrice }, price) {
   if (type !== 'limit') return null;
   const isWorse = side === 'buy' ? isOver(limitPrice, price * (1 + LIMIT_MARGIN)) : isOver(price * (1 - LIMIT_MARGIN), limitPrice);
   if (!isWorse) return null;
-  return `Your limit of ${money(limitPrice)} is more than 10% ${side === 'buy' ? 'above' : 'below'} the current price of ${money(price)}.`;
+  return `Your limit of ${money(limitPrice)} is more than 10% ${side === 'buy' ? 'above' : 'below'} the last price of ${money(price)}.`;
 }
 
-export function orderValue({ quantity, type, limitPrice }, price) {
-  return quantity * (type === 'limit' ? limitPrice : price);
+/** What an order counts for. A sale whose limit is below the price brings in the price, not the limit. */
+export function orderValue({ side, quantity, type, limitPrice }, price) {
+  if (type === 'market') return quantity * price;
+  return quantity * (side === 'sell' ? Math.max(limitPrice, price) : limitPrice);
 }
 
 /** For real orders, in US dollars. `spent` is what the other orders of the last 24 hours come to. */

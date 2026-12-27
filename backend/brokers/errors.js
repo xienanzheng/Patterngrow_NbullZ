@@ -22,18 +22,35 @@ export class BrokerError extends Error {
   }
 }
 
+/** Logs what is behind a BrokerError, if anything is. Never the message of the cause, which may repeat what was sent. */
+export function logCause(error) {
+  if (!(error instanceof BrokerError) || !error.cause) return;
+  const { code, name } = error.cause;
+  console.warn(`Broker error ${error.code}:`, typeof code === 'string' ? code : name);
+}
+
 export function sendBrokerError(res, error) {
   if (!(error instanceof BrokerError)) return sendServerError(res, error);
+  logCause(error);
   return res.status(ANSWERS[error.code][0]).json({ error: error.message, code: error.code });
 }
+
+const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+// app.broker.com, or broker.com with a path. Not broker.com alone, because companies have such names: Amazon.com, Inc.
+// This pattern and the next only match from the start of a word. Else a long text is read again from each character.
+const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|[\w-]+\.[a-z]{2,}(?::\d+)?\/)\S*/g;
+const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
 
 /** A broker's own sentence as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
 export function cleanText(value) {
   if (typeof value !== 'string') return '';
   return value
     .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[\w.+/=-]{20,}/g, (run) => (/\d/.test(run) ? ' ' : run))
+    .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+    .replace(ADDRESS, ' ')
+    .replace(NAMED_SECRET, ' ')
+    .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)) // no word has 20 letters
     .replace(/[\s\p{C}]+/gu, ' ') // \p{C}: control and invisible characters, some of which the database cannot store
     .trim()
     .slice(0, 300)

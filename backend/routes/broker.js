@@ -1,7 +1,7 @@
 import express from 'express';
 import { liveOrdersOn, mayUseRealAccounts, orderLimits } from '../brokers/access.js';
 import { deleteConnection, listConnections, saveConnection } from '../brokers/connections.js';
-import { BrokerError, sendBrokerError } from '../brokers/errors.js';
+import { BrokerError, logCause, sendBrokerError } from '../brokers/errors.js';
 import { adapterFor, adapters, openBroker, requireRealAccounts } from '../brokers/index.js';
 import { confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { isSecretBoxReady } from '../brokers/secretBox.js';
@@ -54,7 +54,7 @@ function readCredentials({ name: broker, fields }, typed) {
   return Object.fromEntries(entries);
 }
 
-router.put('/connections/:broker', route(async (req, res) => {
+router.put('/connections/:broker', brokerReadLimiter, route(async (req, res) => {
   const userId = req.user.id;
   const adapter = adapterFor(req.params.broker);
   if (adapter.id !== PRACTICE_BROKER) requireRealAccounts(userId);
@@ -76,6 +76,7 @@ async function attempt(problems, broker, task) {
   try {
     return await task();
   } catch (error) {
+    logCause(error);
     if (!(error instanceof BrokerError)) console.error(`Broker ${broker} failed:`, error?.message ?? error);
     const { code, message } = error instanceof BrokerError ? error : new BrokerError('UNREACHABLE');
     const isTold = problems.some((problem) => problem.broker === broker && problem.message === message);
@@ -139,7 +140,7 @@ router.get('/orders', route(async (req, res) => {
   res.json({ orders: await listSiteOrders(req.user) });
 }));
 
-router.post('/accounts/:broker/:accountId/orders/:orderId/cancel', route(async (req, res) => {
+router.post('/accounts/:broker/:accountId/orders/:orderId/cancel', brokerReadLimiter, route(async (req, res) => {
   const { broker, accountId, orderId } = req.params;
   await (await openBroker(req.user.id, broker)).ask('cancel', accountId, orderId);
   res.status(204).send();

@@ -248,6 +248,13 @@ describe('GET /accounts', () => {
     expect(db.rows.broker_connections[0].needs_sign_in).toBe(false); // the old key would open it again
   });
 
+  it('logs what was behind a failure of the broker', async () => {
+    await connectBoth();
+    fake.listAccounts.mockRejectedValue(new BrokerError('UNREACHABLE', undefined, { cause: new TypeError(`fetch failed: ${KEYS.secretKey}`) }));
+    await send('get', '/accounts');
+    expect(console.warn.mock.calls).toEqual([['Broker error UNREACHABLE:', 'TypeError']]);
+  });
+
   it('does not open a real account for a user who is not listed any more', async () => {
     await connectBoth();
     vi.stubEnv('BROKER_OWNER_IDS', '');
@@ -386,11 +393,14 @@ describe('limits for one user in one minute', () => {
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });
 
-  it('are 30 requests that read from a broker', async () => {
+  it('are 30 requests that read from a broker, check keys there or cancel an order', async () => {
+    const requests = [
+      ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
+    ];
     const statuses = [];
-    for (let i = 0; i < 31; i += 1) statuses.push((await send('get', ['/accounts', '/holdings', '/accounts/other/acc-1'][i % 3])).status);
-    expect(statuses.slice(0, 30)).not.toContain(429);
-    expect(statuses[30]).toBe(429);
+    for (let i = 0; i < 30; i += 1) statuses.push((await send(...requests[i % 5])).status);
+    expect(statuses).not.toContain(429);
+    for (const [method, path] of requests) expect((await send(method, path)).status).toBe(429);
     expect((await send('get', '/connections')).status).toBe(200); // asks no broker
   });
 });

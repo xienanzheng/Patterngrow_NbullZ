@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
+import { usMarketOpen } from '../utils/tradingDays.js';
 import { liveOrdersOn, orderLimits } from './access.js';
-import { BrokerError } from './errors.js';
+import { BrokerError, logCause } from './errors.js';
 import { openBroker, requireRealAccounts } from './index.js';
-import { checkInstrument, checkLimitPrice, checkLimits, orderValue, priceMoved, readOrder } from './orderRules.js';
+import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from './orderRules.js';
 import { seal, unseal } from './secretBox.js';
 
 // The only way an order leaves this site: stored as a preview, claimed once by confirmOrder, sent once.
 
 const MINUTE = 60_000;
 const PREVIEW_LIFE = 5 * MINUTE;
-const SENDING_LIFE = 2 * MINUTE; // longer than all requests of a confirm together, so nobody works on it any more
+const CLAIM_LIFE = MINUTE; // an order that has not gone out by then does not go out
+const SENDING_LIFE = 2 * MINUTE; // so nobody works on it any more: a claim and the request that places the order take less
 const DAY = 24 * 60 * MINUTE;
 
 const REVIEW_AGAIN = 'Please review the order again.';
@@ -78,9 +80,15 @@ export async function spentLastDay(userId, exceptOrderId) {
   return data.filter((row) => row.id !== exceptOrderId).reduce((sum, row) => sum + Number(row.value), 0);
 }
 
-async function checkRealOrder(userId, orderId, value) {
+function requireRealOrders(userId, { type }) {
   requireRealAccounts(userId);
   if (!liveOrdersOn()) throw new BrokerError('REFUSED', 'Real orders are switched off on this site.');
+  if (type === 'market' && !usMarketOpen(new Date())) {
+    throw new BrokerError('REFUSED', 'The US market is closed, so a market order would wait and fill at a price nobody knows yet. Use a limit order.');
+  }
+}
+
+async function requireWithinLimits(userId, orderId, value) {
   const problem = checkLimits({ value, spent: await spentLastDay(userId, orderId), limits: orderLimits() });
   if (problem) throw new BrokerError('REFUSED', problem);
 }
@@ -95,21 +103,25 @@ async function tradingAccount(broker, accountId) {
 /** Asks the broker what this order would be, and stores that. Nothing is placed. */
 export async function previewOrder(user, { broker: brokerId, accountId, ...typed }) {
   const broker = await openBroker(user.id, brokerId);
-  const { order, problem } = readOrder(typed, { fractions: broker.isPaper });
+  const { order, problem } = readOrder(typed);
   if (problem) throw new BrokerError('BAD_REQUEST', problem);
 
   const account = await tradingAccount(broker, accountId);
   const isPaper = account.isPaper === true;
+  const partsOfShares = checkShares(order, isPaper);
+  if (partsOfShares) throw new BrokerError('BAD_REQUEST', partsOfShares);
+  if (!isPaper) requireRealOrders(user.id, order);
+
   const { instrument, price, fees, warnings, expiresAt, ref } = await broker.ask('preview', accountId, order);
   const wrongInstrument = checkInstrument(order, instrument);
   if (wrongInstrument) throw new BrokerError('NOT_TRADABLE', wrongInstrument);
   if (!(price > 0)) throw new BrokerError('NOT_TRADABLE', `The broker gave no price for ${order.symbol}, so this order cannot be checked.`);
   const badLimit = checkLimitPrice(order, price);
-  if (badLimit) throw new BrokerError('REFUSED', badLimit);
+  if (badLimit) throw new BrokerError('REFUSED', [badLimit, ...warnings].join(' ')); // the warnings say when the price is old
 
   const id = randomUUID();
   const value = orderValue(order, price);
-  if (!isPaper) await checkRealOrder(user.id, id, value);
+  if (!isPaper) await requireWithinLimits(user.id, id, value);
 
   const ends = Date.now() + PREVIEW_LIFE;
   const row = {
@@ -146,19 +158,30 @@ async function prepare(userId, row) {
   if ((account.isPaper === true) !== row.is_paper) {
     throw new BrokerError('REFUSED', 'The connected account is no longer the one in the preview, so nothing was sent.');
   }
-  if (!row.is_paper) await checkRealOrder(userId, row.id, row.value);
 
   const { symbol, side, quantity, order_type: type, limit_price: limitPrice, instrument, price, fees } = row;
+  const order = { symbol, side, quantity, type, limitPrice };
   const preview = { instrument, price, fees, ref: row.sealed_ref ? unseal(row.sealed_ref, refContext(userId, row.id)) : {} };
+  if (!row.is_paper) requireRealOrders(userId, order);
+
+  let now = price;
   if (type === 'market') {
-    const now = await broker.ask('latestPrice', row.account_id, preview);
+    now = await broker.ask('latestPrice', row.account_id, preview);
     if (priceMoved(price, now)) {
       throw new BrokerError('REFUSED', now > 0
         ? `The price has moved by more than 1% since the preview, so nothing was sent. ${REVIEW_AGAIN}`
         : `The broker gave no price for ${symbol} just now, so nothing was sent. ${REVIEW_AGAIN}`);
     }
   }
-  return () => broker.ask('place', row.account_id, { symbol, side, quantity, type, limitPrice }, preview, row.id);
+  if (!row.is_paper) {
+    await requireWithinLimits(userId, row.id, orderValue(order, now));
+    requireRealOrders(userId, order); // again, because the market may have closed since
+  }
+  // Nothing may wait between this check and sending.
+  if (!(Date.now() - Date.parse(row.confirmed_at) <= CLAIM_LIFE)) {
+    throw new BrokerError('REFUSED', `This took too long, so nothing was sent. ${REVIEW_AGAIN}`);
+  }
+  return () => broker.ask('place', row.account_id, order, preview, row.id);
 }
 
 /** Sends a claimed order at most once. Never throws, because whatever happened is the answer. */
@@ -167,7 +190,11 @@ async function send(userId, row) {
   try {
     place = await prepare(userId, row);
   } catch (error) {
-    if (error instanceof BrokerError) return { status: 'refused', message: error.message };
+    logCause(error);
+    if (error instanceof BrokerError) {
+      const isAway = ['UNREACHABLE', 'RATE_LIMITED'].includes(error.code);
+      return { status: 'refused', message: isAway ? `The broker could not be reached, so nothing was sent. ${REVIEW_AGAIN}` : error.message };
+    }
     console.error(`Order ${row.id} could not be checked:`, error?.message ?? error);
     return { status: 'refused', message: `Something went wrong on the server, so nothing was sent. ${REVIEW_AGAIN}` };
   }
@@ -175,6 +202,7 @@ async function send(userId, row) {
     const { status, brokerOrderId, url } = await place();
     return { status, broker_order_id: brokerOrderId, url };
   } catch (error) {
+    logCause(error);
     if (error instanceof BrokerError && REFUSALS.includes(error.code)) return { status: 'refused', message: error.message };
     // Without the message, which may repeat what was sent.
     console.error(`It is not known whether order ${row.id} was placed:`, error?.code ?? error?.name);

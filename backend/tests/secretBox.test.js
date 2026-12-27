@@ -16,6 +16,10 @@ afterEach(() => {
 
 describe('secretBox', () => {
   const signInAgain = expect.objectContaining({ code: 'SIGN_IN_AGAIN' });
+  /** The step that failed. The reader gets the same sentence for each. */
+  const because = (code) => expect.objectContaining({
+    code: 'SIGN_IN_AGAIN', message: 'The saved sign-in for this broker no longer works. Please connect it again.', cause: { code },
+  });
   // The parts as bytes, changed and put together again.
   const rebuild = (text, change) => {
     const [version, ...parts] = text.split('.');
@@ -51,14 +55,16 @@ describe('secretBox', () => {
 
   it.each(['user-2:alpaca', 'user-1:moomoo', ''])('does not open in another place: "%s"', (context) => {
     const sealed = seal(VALUE, CONTEXT);
-    expect(() => unseal(sealed, context)).toThrow(signInAgain);
+    expect(() => unseal(sealed, context)).toThrow(because('NOT_AUTHENTIC'));
   });
 
-  it.each([['another key', OTHER_KEY], ['no key', '']])('does not open with %s', (_name, key) => {
-    const sealed = seal(VALUE, CONTEXT);
-    vi.stubEnv('BROKER_ENCRYPTION_KEY', key);
-    expect(() => unseal(sealed, CONTEXT)).toThrow(signInAgain);
-  });
+  it.each([['another key', OTHER_KEY, 'NOT_AUTHENTIC'], ['no key', '', 'NO_KEY'], ['half a key', KEY.slice(0, 22), 'NO_KEY']])(
+    'does not open with %s, and says so in the cause', (_name, key, step) => {
+      const sealed = seal(VALUE, CONTEXT);
+      vi.stubEnv('BROKER_ENCRYPTION_KEY', key);
+      expect(() => unseal(sealed, CONTEXT)).toThrow(because(step));
+    },
+  );
 
   it.each([15, 12, 4, 0])('does not accept a tag cut to %i bytes', (length) => {
     const text = rebuild(seal(VALUE, CONTEXT), (nonce, tag, data) => [nonce, tag.subarray(0, length), data]);
@@ -67,9 +73,10 @@ describe('secretBox', () => {
 
   it('does not open another version, or what is not sealed at all', () => {
     const sealed = seal(VALUE, CONTEXT);
-    for (const text of [sealed.replace('v1.', 'v2.'), sealed.slice(3), 'v1', 'test-id', '', null, undefined]) {
-      expect(() => unseal(text, CONTEXT)).toThrow(signInAgain);
+    for (const text of [sealed.replace('v1.', 'v2.'), sealed.slice(3), 'test-id', '', null, undefined]) {
+      expect(() => unseal(text, CONTEXT)).toThrow(because('UNKNOWN_VERSION'));
     }
+    expect(() => unseal('v1', CONTEXT)).toThrow(because('NOT_AUTHENTIC'));
   });
 
   it.each([
@@ -134,10 +141,20 @@ describe('broker errors', () => {
     expect(new BrokerError('UNKNOWN_OUTCOME').message).toBe("The broker did not confirm this order. It may have been placed, so check the broker's own app.");
   });
 
-  it('keeps the cause for the server', () => {
-    const cause = new Error('socket closed');
-    expect(new BrokerError('UNREACHABLE', undefined, { cause }).cause).toBe(cause);
+  it.each([
+    ['its code', Object.assign(new Error('connect test-value'), { code: 'ECONNRESET' }), 'ECONNRESET'],
+    ['its name', new TypeError('fetch failed: test-value'), 'TypeError'],
+    ['its name when the code is a number', new DOMException('aborted: test-value', 'TimeoutError'), 'TimeoutError'],
+  ])('keeps the cause for the log, by %s and never its message', (_name, cause, logged) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(answer(new BrokerError('UNREACHABLE', 'No answer.', { cause }))[1]).toEqual({ error: 'No answer.', code: 'UNREACHABLE' });
+    expect(warn.mock.calls).toEqual([['Broker error UNREACHABLE:', logged]]);
+  });
+
+  it('logs nothing about a BrokerError without a cause', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    answer(new BrokerError('REFUSED', 'Not enough money.'));
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('gives nothing away about any other error, even one with a code', () => {
@@ -151,12 +168,28 @@ describe('cleanText', () => {
   it.each([
     ['insufficient buying power (requested: 100.00, available: 5)', 'insufficient buying power (requested: 100.00, available: 5)'],
     ['  Order\r\n\trejected.\u0000\u202e ', 'Order rejected.'],
-    ['<h4>Order rejected</h4><br/>Price &lt; 5', 'Order rejected Price &lt; 5'],
+    ['<h4>Order rejected</h4><br/>Price &lt; 5', 'Order rejected Price < 5'],
+    ['Price must be &lt; 5&nbsp;USD &amp; &gt; 1. It&#39;s &quot;final&quot;', 'Price must be < 5 USD & > 1. It\'s "final"'],
+    ['&amp;lt; stays as it was typed', '&lt; stays as it was typed'],
     ['quantity must be < 100 and > 5', 'quantity must be < 100 and > 5'],
     ['Sign in at https://broker.test/login?code=abc first', 'Sign in at first'],
+    ['See www.broker.test/login?code=abc123 first', 'See first'],
+    ['Go to app.broker.markets/brokerage/dashboard to fix it', 'Go to to fix it'],
+    ['Go to app.broker.markets to fix it', 'Go to to fix it'],
+    ['Sent back to localhost.test:8080/callback just now', 'Sent back to just now'],
+    ['Link&nbsp;https://broker.test/a?b=1&amp;c=2&nbsp;is old', 'Link is old'],
+    ['Failed with code=abc and access_token=x.y-z, api_key="k1" too', 'Failed with and too'],
+    ['token kJhGfDsAqWeRtYuIoPzXcVbNmLkJhGfD is old', 'token is old'],
+    ['token qwertyuiopasdfghjklzxcvbnmqwerty is old', 'token is old'],
     ['order 0a1b2c3d-0000-4000-8000-000000000001 was refused', 'order was refused'],
     ['key PKTEST00000000000000 is not active', 'key is not active'],
     ['pattern_day_trader_restriction applies', 'pattern_day_trader_restriction applies'],
+    ['asset not found for BRK.B', 'asset not found for BRK.B'],
+    ['Amazon.com, Inc. Common Stock', 'Amazon.com, Inc. Common Stock'], // the names of companies come this way too
+    ['Trip.com Group Limited American Depositary Shares', 'Trip.com Group Limited American Depositary Shares'],
+    ['J.P. Morgan &amp; Co./DE', 'J.P. Morgan & Co./DE'],
+    ['Buy/sell of 1.5/2 shares at $5.25 refused.Try again.', 'Buy/sell of 1.5/2 shares at $5.25 refused.Try again.'],
+    ['Error code 4031: the key is not active', 'Error code 4031: the key is not active'],
   ])('turns %j into %j', (text, clean) => {
     expect(cleanText(text)).toBe(clean);
   });
@@ -166,6 +199,12 @@ describe('cleanText', () => {
     const cut = cleanText(`${'- '.repeat(149)}-😀 and more`);
     expect(cut).toHaveLength(300);
     expect(cut.isWellFormed()).toBe(true);
+  });
+
+  it.each(['a', 'a.', 'a-', 'code', '<a', '&lt;', 'www', '1', 'aB/'])('reads 90,000 characters of "%s" at once, because the server does nothing else meanwhile', (part) => {
+    const started = performance.now();
+    cleanText(part.repeat(90_000 / part.length));
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it.each([[undefined], [null], [42], [{ message: 'no' }], [['no']], ['']])('has no text for %j', (value) => {

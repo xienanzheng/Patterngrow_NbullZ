@@ -126,6 +126,21 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
         .toEqual([{ id, credentials: 'v1.a.b.c', key_id: null, secret_key: null }]);
     });
 
+    it('refuses a connection without credentials, also after a second run', async () => {
+      for (let run = 1; run <= 2; run += 1) {
+        await db.exec(sql('broker_accounts.sql'));
+        for (const columns of [{}, { key_id: 'plain-id' }, { secret_key: 'plain-value' }]) {
+          const names = ['user_id', 'broker', ...Object.keys(columns)];
+          const values = [user, `broker-${run}`, ...Object.values(columns)].map((value) => `'${value}'`);
+          await expect(db.exec(`insert into broker_connections (${names}) values (${values})`), JSON.stringify(columns)).rejects.toThrow('violates check constraint');
+        }
+        await expect(db.exec('update broker_connections set key_id = null, secret_key = null')).rejects.toThrow('violates check constraint');
+      }
+      await db.exec(`update broker_connections set credentials = 'v1.a.b.c', key_id = null, secret_key = null`);
+      await db.exec(sql('broker_accounts.sql'));
+      expect(await rows('select credentials, key_id, secret_key from broker_connections')).toEqual([{ credentials: 'v1.a.b.c', key_id: null, secret_key: null }]);
+    });
+
     it('refuses an order that is not complete or not one the site makes', async () => {
       await db.exec(sql('broker_accounts.sql'));
       for (const change of [

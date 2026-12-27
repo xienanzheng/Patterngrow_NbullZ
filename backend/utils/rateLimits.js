@@ -97,12 +97,13 @@ export const orderLimiter = rateLimit({
   message: { error: 'Order rate limit reached (20/minute). Try again later.' },
 });
 
-// Accounts and holdings ask every connected broker, and each of them has a limit of its own.
+// Accounts, holdings, new keys and a cancelled order count together. Each of them asks a broker, which has a limit of
+// its own, and keys must not be tried out through this server.
 export const brokerReadLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 30,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? req.ip,
-  message: { error: 'Broker account limit reached (30/minute). Try again in a minute.' },
+  message: { error: 'Broker request limit reached (30/minute). Try again in a minute.' },
 });

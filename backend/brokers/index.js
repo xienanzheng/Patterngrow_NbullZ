@@ -1,6 +1,6 @@
 import { mayUseRealAccounts } from './access.js';
 import alpaca from './alpaca.js';
-import { markSignInNeeded, openConnection } from './connections.js';
+import { openConnection } from './connections.js';
 import { BrokerError } from './errors.js';
 
 export const adapters = [alpaca];
@@ -21,7 +21,7 @@ export async function openBroker(userId, id) {
   const adapter = adapterFor(id);
   const connection = await openConnection(userId, id);
   if (!connection) throw new BrokerError('NOT_FOUND', `${adapter.name} is not connected.`);
-  const { credentials, isPaper, save } = connection;
+  const { credentials, isPaper, save, signInNeeded } = connection;
   if (!isPaper) requireRealAccounts(userId);
   return {
     isPaper,
@@ -29,7 +29,7 @@ export async function openBroker(userId, id) {
       try {
         return await adapter[method]({ credentials, isPaper, save }, ...args);
       } catch (error) {
-        if (error instanceof BrokerError && error.code === 'SIGN_IN_AGAIN') await markSignInNeeded(userId, id);
+        if (error instanceof BrokerError && error.code === 'SIGN_IN_AGAIN') await signInNeeded();
         throw error;
       }
     },
