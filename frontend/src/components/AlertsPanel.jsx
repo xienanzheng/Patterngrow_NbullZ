@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Card, RetryButton } from './Card';
 import RemoveButton from './RemoveButton';
 import { useAccountData } from '../hooks/useAccountData';
-import { createAlert, deleteAlert, getAlerts, markAlertEventsSeen } from '../services/api';
+import { checkSymbol, createAlert, deleteAlert, getAlerts, markAlertEventsSeen } from '../services/api';
 import { ALERT_RULES, eventText, readAlert, ruleOf, ruleText } from '../utils/alerts';
 import { formatMoment } from '../utils/format';
 import { BUTTON, FIELD, PRIMARY } from '../utils/ui';
@@ -15,6 +15,7 @@ export default function AlertsPanel({ accessToken, defaultSymbol }) {
   const [ruleType, setRuleType] = useState(ALERT_RULES[0].value);
   const [threshold, setThreshold] = useState('');
   const [message, setMessage] = useState('');
+  const [adding, setAdding] = useState(false);
   const symbol = typed ?? defaultSymbol ?? '';
 
   const change = async (work, done) => {
@@ -28,17 +29,21 @@ export default function AlertsPanel({ accessToken, defaultSymbol }) {
     await reload();
   };
 
-  const add = (event) => {
+  const add = async (event) => {
     event.preventDefault();
+    if (adding) return;
     const { alert, problem } = readAlert({ symbol, ruleType, threshold });
     if (problem) {
       setMessage(problem);
       return;
     }
-    change(async () => {
+    setAdding(true);
+    await change(async () => {
+      await checkSymbol(alert.symbol);
       await createAlert(alert, accessToken);
       setThreshold('');
     }, `Added an alert for ${alert.symbol}.`);
+    setAdding(false);
   };
 
   if (!accessToken) return <Card title="Alerts"><p className="text-sm text-zinc-300">Sign in to set alerts.</p></Card>;
@@ -72,7 +77,7 @@ export default function AlertsPanel({ accessToken, defaultSymbol }) {
               <input type="number" inputMode="decimal" min="0" step="any" value={threshold} onChange={(event) => setThreshold(event.target.value)} className={`mt-1 ${FIELD}`} />
             </label>
           ) : null}
-          <button type="submit" className={`w-full ${PRIMARY}`}>Add alert</button>
+          <button type="submit" aria-disabled={adding} className={`w-full ${PRIMARY}`}>{adding ? 'Adding…' : 'Add alert'}</button>
         </form>
         <p role="status" className="mt-3 text-sm text-zinc-200">{message}</p>
         <p className="mt-1 text-xs leading-relaxed text-zinc-400">Alerts are checked once each weekday, after the US market closes. One goes off when its condition starts, not again while it lasts.</p>

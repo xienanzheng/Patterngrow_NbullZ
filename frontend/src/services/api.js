@@ -66,6 +66,15 @@ export function getHistory(symbol, { range = '1y', interval = '1d' } = {}) {
   return request(`/api/analytics/history?${params.toString()}`);
 }
 
+/** Rejects when the ticker does not exist. Any other failure says nothing about the ticker, so it passes. */
+export async function checkSymbol(symbol) {
+  try {
+    await getHistory(symbol, { range: '5d' });
+  } catch (error) {
+    if (error.code === 'SYMBOL_NOT_FOUND') throw error;
+  }
+}
+
 export function searchSymbols(query, { signal } = {}) {
   return request(`/api/analytics/search?q=${encodeURIComponent(query)}`, { signal });
 }
