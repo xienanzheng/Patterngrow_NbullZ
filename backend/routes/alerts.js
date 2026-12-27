@@ -211,7 +211,8 @@ function formatLastSignal(row, currency) {
   if (!row) return null;
   const action = row.signal.startsWith('buy') ? 'Buy' : 'Sell';
   const strength = formatSignalLabel(row.signal);
-  const date = new Date(row.signal_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  // signal_date is a date alone, which reads as midnight UTC.
+  const date = new Date(row.signal_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   return `${action} (${strength}) @ ${priceText(Number(row.price), currency)} on ${date}`;
 }
 

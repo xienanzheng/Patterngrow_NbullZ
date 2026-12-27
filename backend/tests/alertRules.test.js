@@ -266,6 +266,14 @@ describe('scheduled runs', () => {
       expect(message.includes('$')).toBe(quoted === 'USD');
     });
 
+    // A date alone is midnight UTC, which is still the day before in New York.
+    it.each(['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati'])('dates the last signal as it is stored on a server in %s', async (zone) => {
+      vi.stubEnv('TZ', zone);
+      tables.watchlist_signals = [{ signal_date: '2026-12-21', signal: 'buy_medium', price: '340.5' }];
+      await run('daily-summary');
+      expect(telegram.messages[0]).toMatch(/Last signal: Buy \(Medium Buy\) @ \$340\.50 on Dec 21$/);
+    });
+
     it('never calls a new listing neutral', async () => {
       closes = closes.slice(0, 20);
       await run('daily-summary');
