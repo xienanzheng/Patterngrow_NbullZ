@@ -2,11 +2,27 @@ import { rateLimit } from 'express-rate-limit';
 
 // Vercel serverless note: stores are per-instance memory, so these are
 // best-effort cost bounds, not hard global guarantees. Acceptable at this scale.
+const tryAgain = ({ rateLimit: { resetTime } }) => {
+  const seconds = Math.max(1, Math.ceil((resetTime - Date.now()) / 1000));
+  return { error: `Too many requests. Please try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.` };
+};
+
+// Opening one stock makes about seven requests, so this is some 40 stocks a minute.
 export const publicLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: tryAgain,
+});
+
+// One stock's analysis: up to four Yahoo requests.
+export const insightsLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 60,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  message: tryAgain,
 });
 
 // Walk-forward evaluation is the most CPU-expensive route (logistic training,
@@ -16,6 +32,7 @@ export const evaluateLimiter = rateLimit({
   limit: 10,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  message: tryAgain,
 });
 
 // Mounted after requireAuth, so req.user is always present — no IP fallback needed.

@@ -8,7 +8,7 @@ vi.mock('../utils/marketData.js', async (importOriginal) => ({
 }));
 vi.mock('../utils/rateLimits.js', () => {
   const pass = (_req, _res, next) => next();
-  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass };
+  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass, insightsLimiter: pass };
 });
 
 const { fetchYahooHistory, SymbolNotFoundError } = await import('../utils/marketData.js');

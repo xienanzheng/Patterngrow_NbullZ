@@ -4,7 +4,7 @@ import request from 'supertest';
 
 vi.mock('../utils/rateLimits.js', () => {
   const pass = (_req, _res, next) => next();
-  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass };
+  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass, insightsLimiter: pass };
 });
 
 const item = ({ title = 'Apple beats estimates', link = 'https://finance.yahoo.com/news/a.html', date = 'Tue, 01 Dec 2026 14:00:00 +0000', extra = '' } = {}) => `

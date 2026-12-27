@@ -4,7 +4,7 @@ import request from 'supertest';
 
 vi.mock('../utils/rateLimits.js', () => {
   const pass = (_req, _res, next) => next();
-  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass };
+  return { publicLimiter: pass, chatLimiter: pass, evaluateLimiter: pass, insightsLimiter: pass };
 });
 
 // Every number and filing below is made up, in the shape of the SEC's company facts.

@@ -154,7 +154,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 
 - `POST /api/analytics/chat` requires a verified Supabase bearer token. Shared metadata writes (`metadata/manual`, `metadata/csv`) additionally require a user ID in `METADATA_ADMIN_USER_IDS` or a trusted `app_metadata.role=admin`; user-editable `user_metadata` never authorizes these writes.
 - Assistant requests are limited to 8,000 prompt characters, 800 output tokens and a 25-second provider deadline. Summaries describe evidence and uncertainty rather than giving buy/sell instructions. It needs the reader's own key in the request (`apiKey`) and never uses one of the server. Provider errors are sanitized.
-- All `/api/analytics/*` routes are rate-limited to 60 requests/min per IP; `/chat` is additionally capped at 20 requests/hour per user (limits are per serverless instance — best-effort cost bounds).
+- All `/api/analytics/*` routes are rate-limited to 300 requests/min per IP (opening one stock makes about seven); `/insights` is additionally capped at 60/min per IP and `/chat` at 20 requests/hour per user (limits are per serverless instance — best-effort cost bounds).
 - Read endpoints (`search`, `quote`, `history`, `news`, `insights`, `metadata` GET, `evaluate`) stay public. `accountability`, `second-opinion` and `news-sentiment` need sign-in. The daily job works for every watchlist, so what it saved for a ticker is shown only to a person with that ticker on their own watchlist; for others `status` is `missing` and `accountability` leaves out `timesfm-2.5`.
 
 ## Analytics & forecasting

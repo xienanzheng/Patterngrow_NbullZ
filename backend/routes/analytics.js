@@ -18,7 +18,7 @@ import {
   getNewsSentiment, getSecondOpinion, isFollowedBy, noNewsSentiment, noSecondOpinion,
 } from '../utils/modelOutputs.js';
 import { getNews } from '../utils/news.js';
-import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
+import { chatLimiter, evaluateLimiter, insightsLimiter, publicLimiter } from '../utils/rateLimits.js';
 import { sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
 import { getResearchSnapshot, validateResearchQuery } from '../utils/researchService.js';
 import { getProviderStatus } from '../utils/providerStatus.js';
@@ -226,7 +226,7 @@ const savedOutput = (read, nothing) => async (req, res) => {
 router.get('/second-opinion', requireAuth, savedOutput(getSecondOpinion, noSecondOpinion));
 router.get('/news-sentiment', requireAuth, savedOutput(getNewsSentiment, noNewsSentiment));
 
-router.get('/insights', async (req, res) => {
+router.get('/insights', insightsLimiter, async (req, res) => {
   try {
     const {
       symbol,
