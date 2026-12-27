@@ -245,7 +245,9 @@ describe('where the figures come from', () => {
   it('shows a company name only when there is one', () => {
     expect(companyName({ symbol: 'AAPL', metadata: { name: 'Apple Inc.' } })).toBe('Apple Inc.');
     expect(companyName({ symbol: 'AAPL', metadata: { name: 'AAPL' } })).toBeNull();
-    expect(companyName({ symbol: 'AAPL', metadata: null, quote: { shortName: 'Apple' } })).toBe('Apple');
+    const research = { metadata: { name: 'Apple' } };
+    expect(companyName({ symbol: 'AAPL', metadata: null, research })).toBe('Apple');
+    expect(companyName({ symbol: 'AAPL', metadata: { name: 'AAPL' }, research })).toBe('Apple');
     expect(companyName(null)).toBeNull();
   });
 });

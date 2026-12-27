@@ -82,7 +82,7 @@ function historicalReturn(bars, periods) {
  * only for interval '1d'; 252 is an explicit trading-day convention, not an inferred calendar.
  * ATR14 is the simple mean of 14 true ranges, not Wilder's recursive smoothing.
  */
-export function buildMarketResearch(history, { interval = '1d', now = new Date(), currency = null, symbol = null } = {}) {
+export function buildMarketResearch(history, { interval = '1d', now = new Date(), currency = null, symbol = null, name = null } = {}) {
   const input = Array.isArray(history) ? history : [];
   const nowMs = timestamp(now);
   let missingVolumeBars = 0;
@@ -301,6 +301,7 @@ export function buildMarketResearch(history, { interval = '1d', now = new Date()
     },
     metadata: {
       calculationVersion: 'market-research.v1',
+      name,
       interval,
       currency: quoteCurrency,
       volumeIsMoney,

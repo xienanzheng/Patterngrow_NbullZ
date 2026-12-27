@@ -23,6 +23,16 @@ export class SymbolNotFoundError extends Error {
   }
 }
 
+/** The provider answered, and has no price for this period, such as the last day of an index on a holiday. */
+class NoPricesError extends Error {
+  constructor(symbol) {
+    super(`There are no prices for ${symbol} in this period. Try a longer one.`);
+    this.name = 'NoPricesError';
+    this.status = 404;
+    this.code = 'NO_PRICES';
+  }
+}
+
 const finiteNumber = (value) => {
   if ((typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '') return null;
   const parsed = Number(value);
@@ -168,12 +178,16 @@ async function fetchYahooChartHistory(symbol, range, interval) {
     throw error.upstreamStatus === 404 ? new SymbolNotFoundError(symbol) : error;
   });
   const result = data?.chart?.result?.[0];
+  if (result?.meta?.symbol && result.timestamp === undefined) throw new NoPricesError(symbol);
   if (!Array.isArray(result?.timestamp) || !result?.indicators?.quote?.[0]) {
     throw new Error('Yahoo Finance history unavailable.');
   }
   const quote = result.indicators.quote[0];
+  const closings = new Set([result.meta?.tradingPeriods ?? []].flat(2).map((period) => period.end));
   const history = onePerPeriod(result.timestamp
-    .map((time, index) => ({
+    // On the short bars of a half day, Yahoo adds one that starts at the close, with a price from after it and no
+    // volume. With a volume it is the closing auction.
+    .map((time, index) => (closings.has(time) && !quote.volume?.[index] ? null : {
       date: safeDate(time),
       open: priceOrNull(quote.open?.[index]),
       high: priceOrNull(quote.high?.[index]),
@@ -185,16 +199,19 @@ async function fetchYahooChartHistory(symbol, range, interval) {
       exchangeTimezone: result.meta?.exchangeTimezoneName ?? null,
       datePrecision: 'timestamp',
     }))
-    .filter((row) => row.date != null)
+    .filter((row) => row?.date != null)
     // Yahoo has an empty day for some indices on a holiday. It is no gap: nothing was traded.
     .filter((row) => row.close != null || interval !== '1d' || !isUsHoliday(row))
     .sort((a, b) => a.date.localeCompare(b.date)), interval);
   // Yahoo leaves `events` out when the range has none. Twelve Data histories have no `splits`: not known.
-  // Not enumerable, so the history still compares and serialises as a plain list of bars.
+  // Neither is enumerable, so the history still compares and serialises as a plain list of bars.
   const splits = Object.values(result.events?.splits ?? {})
     .map(({ date, numerator, denominator }) => ({ date: safeDate(date), ratio: numerator / denominator }))
     .filter((split) => split.date != null && split.ratio > 0 && Number.isFinite(split.ratio));
-  return Object.defineProperty(history, 'splits', { value: splits });
+  return Object.defineProperties(history, {
+    splits: { value: splits },
+    name: { value: result.meta?.longName ?? result.meta?.shortName ?? null },
+  });
 }
 
 export async function fetchYahooProfile(symbol) {
@@ -224,7 +241,11 @@ export async function fetchQuote(rawSymbol) {
       // Every quote provider fails independently; history remains a fallback.
     }
   }
-  const history = await fetchYahooHistory(symbol, '1mo', '1d');
+  return quoteFromHistory(symbol, await fetchYahooHistory(symbol, '1mo', '1d'));
+}
+
+/** The newest price of a daily history as a quote. */
+export function quoteFromHistory(symbol, history) {
   const { latest, previous, changePercent } = dayChange(history);
   if (!latest) throw new Error('Quote not available.');
   return {

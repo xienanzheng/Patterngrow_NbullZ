@@ -323,8 +323,11 @@ describe('bars before the chart', () => {
   });
 
   it('come from the daily year the score reads when the chart is shorter', async () => {
-    const { history, warmup } = await computeSignals('AAPL', { range: '1mo', interval: '1d' });
+    const { history, warmup, quote } = await computeSignals('AAPL', { range: '1mo', interval: '1d' });
+    // All at once: the price at the top is from the same year, so nothing waits for a second round of requests.
     expect(requests).toEqual(new Set(['1mo 1d', '1y 1d']));
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    expect(quote).toMatchObject({ regularMarketPrice: closeAt(0), regularMarketPreviousClose: closeAt(1), currency: 'USD', source: 'yahoo' });
     expect(history).toHaveLength(21);
     expect(warmup).toHaveLength(60);
     // Oldest first and without a gap: the 60 bars of age 80 to 21, then the 21 on the chart.
@@ -425,9 +428,7 @@ describe('bars before the chart', () => {
     expect(technicalSummary).not.toMatch(/previous session/);
   });
 
-  it('do not bridge a missing day in the day change when no quote can be loaded', async () => {
-    // The quote falls back to one month of daily bars, so that request has to fail too.
-    fails = ['1mo 1d'];
+  it('do not bridge a missing day in the day change', async () => {
     price = (age) => ({ close: age === 1 ? null : 100 + age });
     const { quote } = await computeSignals('AAPL');
     expect(quote).toMatchObject({ partial: true, regularMarketPrice: 100, regularMarketPreviousClose: null, regularMarketChangePercent: null });

@@ -273,15 +273,6 @@ function buildMetadataFromYahoo(symbol, yahoo) {
   };
 }
 
-async function upsertSupabaseMetadata(row) {
-  const { error } = await supabaseAdmin
-    .from('ticker_metadata')
-    .upsert(row, { onConflict: 'symbol' })
-    .abortSignal(AbortSignal.timeout(5_000));
-  if (error) throw error;
-  return row;
-}
-
 export async function upsertMetadataRows(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const sanitized = rows
@@ -306,13 +297,8 @@ export async function getTickerMetadata(symbol) {
     if (error) throw error;
     if (data) return data;
 
-    // Try to fetch and upsert from Yahoo if not found.
-    const yahoo = await fetchYahooProfile(symbol);
-    const row = buildMetadataFromYahoo(symbol, yahoo);
-    if (row) {
-      await upsertSupabaseMetadata(row);
-      return row;
-    }
+    // Not saved: anybody can ask, and the table is shared.
+    return buildMetadataFromYahoo(symbol, await fetchYahooProfile(symbol));
   } catch (err) {
     console.warn('Supabase metadata unavailable for symbol', symbol, err.message);
   }

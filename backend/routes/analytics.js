@@ -248,7 +248,7 @@ router.get('/insights', insightsLimiter, async (req, res) => {
     if (initialCapital != null && (!Number.isFinite(Number(initialCapital)) || Number(initialCapital) <= 0 || Number(initialCapital) > 1_000_000_000)) {
       return res.status(400).json({ error: 'Initial capital must be positive and at most 1,000,000,000.' });
     }
-    const [payload, { user, unavailable }] = await Promise.all([
+    const [payload, { user, unavailable }, metadata] = await Promise.all([
       computeSignals(query.symbol, {
         range: query.range,
         interval: query.interval,
@@ -258,9 +258,8 @@ router.get('/insights', insightsLimiter, async (req, res) => {
         weights: parseWeightsParam(req.query.weights),
       }),
       getUserFromRequest(req),
+      getTickerMetadata(query.symbol),
     ]);
-
-    const metadata = await getTickerMetadata(query.symbol);
 
     const recording = {
       forecast: {

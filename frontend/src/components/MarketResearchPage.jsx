@@ -15,7 +15,7 @@ import SectionTabs, { SectionPanel } from './SectionTabs';
 import ToggleButton from './ToggleButton';
 import { useRecents } from '../hooks/useRecents';
 import { getMarketResearch, getProviderStatus } from '../services/api';
-import { pricesFrom } from '../utils/analysisText';
+import { companyName, pricesFrom } from '../utils/analysisText';
 import { loadProblem, normalizeTicker, selectInsightsView } from '../utils/dashboardState';
 import { lastClose, RESEARCH_PERIODS, RESEARCH_TABS, savedViewName } from '../utils/researchText';
 import {
@@ -88,7 +88,8 @@ export default function MarketResearchPage() {
   const headingRef = useRef(null);
   const [picked, setPicked] = useState(null); // the company name chosen in a search: { symbol, name }
   const loadedSymbol = normalizeTicker(result?.payload?.symbol);
-  const recents = useRecents(loadedSymbol, picked?.symbol === loadedSymbol ? picked?.name : null);
+  const loadedName = companyName(result?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
+  const recents = useRecents(loadedSymbol, loadedName);
   const otherRecents = useMemo(() => recents.without(symbol), [recents, symbol]);
 
   const [message, setMessage] = useState('');
@@ -179,7 +180,7 @@ export default function MarketResearchPage() {
             <>
               <PriceHeading
                 symbol={symbol}
-                name={picked?.symbol === symbol ? picked.name : recents.nameOf(symbol)}
+                name={companyName(payload) ?? (picked?.symbol === symbol ? picked.name : recents.nameOf(symbol))}
                 headingRef={headingRef}
                 quote={lastClose(history)}
                 currency={metadata?.currency}

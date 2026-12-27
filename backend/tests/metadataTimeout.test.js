@@ -54,12 +54,11 @@ describe('GET /insights while the company table hangs', () => {
     expect(database).toHaveBeenCalledTimes(1);
   });
 
-  it('answers when only the save hangs', async () => {
-    database = vi.fn((url, init) => (init.method === 'POST' ? hang(url, init) : json([])));
+  it('gives what Yahoo knows about a stock that is not in the table, and saves nothing for a visitor', async () => {
+    database = vi.fn(async () => json([]));
     const res = await insights();
-    expect(res.status).toBe(200);
-    expect(res.body.metadata).toMatchObject({ symbol: 'AAPL' });
-    expect(database.mock.calls.map(([, { method }]) => method)).toEqual(['GET', 'POST']);
+    expect(res.body.metadata).toMatchObject({ symbol: 'AAPL', name: 'From Yahoo', sector: 'Technology' });
+    expect(database.mock.calls.map(([, { method }]) => method)).toEqual(['GET']);
   });
 
   it('still gives the stored row when the table answers', async () => {

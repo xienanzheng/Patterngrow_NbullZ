@@ -18,7 +18,7 @@ import {
 import { dayChange } from './dayChange.js';
 import { calculateStochasticOscillator, calculateVWAP } from './indicators.js';
 import { FORECAST_MODEL, MIN_FORECAST_DAYS, predictFuturePrices } from './predictions.js';
-import { fetchQuote, fetchYahooHistory, priorAverageVolume } from './marketData.js';
+import { fetchYahooHistory, quoteFromHistory } from './marketData.js';
 import { buildMarketResearch } from './marketResearch.js';
 import { limitHistory } from './researchService.js';
 import { finishedSessions, holidaysKnown, tradingCalendar } from './tradingDays.js';
@@ -212,17 +212,18 @@ export function buildTechnicalSummary({
 }
 
 async function loadResearch(symbol, range, interval) {
-  let history;
+  let loaded;
   try {
-    history = limitHistory(await fetchYahooHistory(symbol, range, interval));
+    loaded = await fetchYahooHistory(symbol, range, interval);
   } catch (error) {
-    if (error?.code === 'SYMBOL_NOT_FOUND') throw error;
+    if (['SYMBOL_NOT_FOUND', 'NO_PRICES'].includes(error?.code)) throw error;
     throw new Error('Market data is unavailable. Please try again later.');
   }
+  const history = limitHistory(loaded);
   if (!history.length || history.some((bar) => bar.source === 'synthetic')) {
     throw new Error('No verified historical data is available for this symbol.');
   }
-  const research = buildMarketResearch(history, { interval, symbol });
+  const research = buildMarketResearch(history, { interval, symbol, name: loaded.name });
   if (research.quality.status === 'unavailable') {
     throw new Error('Historical observations have no valid prices.');
   }
@@ -284,30 +285,8 @@ export async function computeSignals(symbol, options = {}) {
   const lastModelBar = modelHistory.at(-1);
   const finishedBars = finishedSessions(modelHistory);
 
-  let quote = null;
-  try {
-    quote = await fetchQuote(symbol);
-  } catch (error) {
-    quote = null;
-  }
-
-  if (!quote) {
-    // Daily bars, so the change is against yesterday's close even on an intraday chart.
-    const { latest, previous, changePercent } = dayChange(basis.series);
-    quote = {
-      symbol,
-      source: latest?.source ?? 'unknown',
-      currency: research.metadata.currency,
-      asOf: latest?.date ?? null,
-      asOfPrecision: latest?.datePrecision ?? null,
-      partial: true,
-      regularMarketPrice: latest?.close ?? null,
-      regularMarketPreviousClose: previous?.close ?? null,
-      regularMarketChangePercent: changePercent,
-      marketCap: null,
-      averageDailyVolume10Day: priorAverageVolume(modelHistory, 10),
-    };
-  }
+  // From the daily bars that the score reads, so the change is against yesterday's close even on an intraday chart.
+  const quote = quoteFromHistory(symbol, basis.series);
 
   const warmup = await within(WARMUP_WAIT_MS, warmupLoad, []);
   const allBars = [...warmup, ...history];

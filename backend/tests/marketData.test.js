@@ -227,6 +227,32 @@ describe('market data fallbacks', () => {
     expect((await fetchYahooHistory('AAPL')).splits).toEqual([]);
   });
 
+  it('carries the name of the company, and says when a period has no prices', async () => {
+    const payload = structuredClone(chartPayload);
+    payload.chart.result[0].meta = { symbol: 'AAPL', longName: 'Apple Inc.', shortName: 'Apple' };
+    // As Yahoo answers for the last day of an index that has not opened: no bars and no error.
+    const empty = { chart: { result: [{ meta: { symbol: '^VIX' }, indicators: { quote: [{}] } }], error: null } };
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify(payload)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(empty)));
+    expect((await fetchYahooHistory('AAPL')).name).toBe('Apple Inc.');
+    await expect(fetchYahooHistory('^VIX', '1d', '5m')).rejects.toMatchObject({
+      status: 404, code: 'NO_PRICES', message: 'There are no prices for ^VIX in this period. Try a longer one.',
+    });
+  });
+
+  it('leaves out the bar Yahoo adds at the close of a half day, unless it is the closing auction', async () => {
+    const close = Date.parse('2026-12-24T18:00:00Z') / 1000; // 13:00 in New York
+    const day = (volume) => new Response(JSON.stringify({ chart: { result: [{
+      timestamp: [close - 600, close - 300, close],
+      meta: { symbol: 'AAPL', tradingPeriods: [[{ start: close - 12_600, end: close }]] },
+      indicators: { quote: [{ close: [345.5, 345.7, 345.2], volume: [1000, 1000, volume] }] },
+    }] } }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(day(0)).mockResolvedValueOnce(day(27_056));
+    expect((await fetchYahooHistory('AAPL', '1d', '5m')).map((bar) => bar.close)).toEqual([345.5, 345.7]);
+    expect((await fetchYahooHistory('AAPL', '1d', '5m')).map((bar) => bar.close)).toEqual([345.5, 345.7, 345.2]);
+  });
+
   it('leaves out a split without a usable ratio', async () => {
     const payload = structuredClone(chartPayload);
     payload.chart.result[0].events = { splits: { 1: { date: 1_700_055_000, numerator: 0, denominator: 0 }, 2: { date: 1_700_055_000 } } };

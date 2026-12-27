@@ -216,8 +216,7 @@ export function modelDay({ modelBasis, history } = {}) {
   return researchSessionDate({ date: modelBasis?.asOf, exchangeTimezone, datePrecision }) ?? modelBasis?.asOf ?? null;
 }
 
-/** The company's name, when it is known and more than the ticker again. */
+/** The company's name from the list of companies or from the prices, when it is more than the ticker again. */
 export function companyName(payload) {
-  const name = payload?.metadata?.name ?? payload?.quote?.longName ?? payload?.quote?.shortName;
-  return name && name !== payload.symbol ? name : null;
+  return [payload?.metadata?.name, payload?.research?.metadata?.name].find((name) => name && name !== payload.symbol) ?? null;
 }
