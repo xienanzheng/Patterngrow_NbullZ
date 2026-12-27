@@ -5,6 +5,7 @@ import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
 import { loadModelHistory, priceText, rangeText } from '../utils/computeSignals.js';
 import { normalizeSymbol } from '../utils/marketData.js';
+import { ownerIds } from '../utils/owners.js';
 import { predictFuturePrices } from '../utils/predictions.js';
 import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
@@ -65,6 +66,8 @@ const runAlerts = async (req, res) => {
     });
 
     const symbols = [...bySymbol.keys()].slice(0, RUN_SYMBOL_CAP);
+    const owners = ownerIds();
+    const isOwner = (alert) => !owners.length || owners.includes(alert.user_id);
     let evaluated = 0;
     let triggered = 0;
 
@@ -98,7 +101,7 @@ const runAlerts = async (req, res) => {
           }
           triggered += 1;
           updates.last_triggered_at = new Date().toISOString();
-          await sendTelegram(`<b>${alert.symbol} Alert</b>\n${outcome.message}`);
+          if (isOwner(alert)) await sendTelegram(`<b>${alert.symbol} Alert</b>\n${outcome.message}`);
         }
 
         if (Object.keys(updates).length) {
@@ -261,10 +264,13 @@ const runDailySummary = async (req, res) => {
   if (!verifyCronSecret(req)) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { data: wl, error: wlError } = await supabaseAdmin.from('watchlists').select('symbol');
+    const owners = ownerIds();
+    const all = supabaseAdmin.from('watchlists').select('symbol');
+    const { data: wl, error: wlError } = await (owners.length ? all.in('user_id', owners) : all);
     if (wlError) throw wlError;
 
-    const symbols = [...new Set((wl ?? []).map((r) => normalizeSymbol(r.symbol)))].sort().slice(0, SUMMARY_SYMBOL_CAP);
+    const followed = [...new Set((wl ?? []).map((r) => normalizeSymbol(r.symbol)))].sort();
+    const symbols = followed.slice(0, SUMMARY_SYMBOL_CAP);
     if (!symbols.length) return res.json({ sent: false, reason: 'watchlist is empty' });
 
     const rows = await Promise.all(
@@ -315,6 +321,11 @@ const runDailySummary = async (req, res) => {
       const lastSig = r.lastSignal ? `\n    ↳ Last signal: ${r.lastSignal}` : '';
       return `${dot} <b>${r.symbol}</b>  ${price}  ${chg}\n    Signal score: ${rating}\n    ${r.range}${lastSig}`;
     });
+
+    const failed = symbols.filter((_, i) => !rows[i]);
+    if (failed.length) lines.push(`Could not be loaded: ${failed.join(', ')}.`);
+    const omitted = followed.length - symbols.length;
+    if (omitted) lines.push(`${omitted} more on the watchlist. This message holds the first ${SUMMARY_SYMBOL_CAP} by ticker.`);
 
     const text = `<b>📊 Daily Watchlist — ${date}</b>\n\n${lines.join('\n\n')}`;
     const sent = await sendTelegram(text);

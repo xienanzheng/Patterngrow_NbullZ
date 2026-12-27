@@ -1,6 +1,6 @@
 # Daily model job
 
-On weekday evenings, GitHub Actions runs `run.py` (`.github/workflows/daily-models.yml`, 22:20 UTC, after the US close). For every symbol on any watchlist it:
+On weekday evenings, GitHub Actions runs `run.py` (`.github/workflows/daily-models.yml`, 22:20 UTC, after the US close). For every symbol on any watchlist, or on those of the accounts in `OWNER_USER_IDS`, it:
 
 1. forecasts the next 60 US trading days with TimesFM 2.5 and saves the median and 80% band to `model_forecasts`,
 2. saves day 60 to `forecast_log` as `timesfm-2.5`, so it is graded later,
@@ -11,7 +11,7 @@ The website only reads these tables. The daily read also keeps the Supabase proj
 ## Set up
 
 1. Run `backend/sql/features.sql`, `backend/sql/forecast_log_model_unique.sql` and `backend/sql/model_outputs.sql`, in that order, in the Supabase SQL editor. Each is safe to run again.
-2. The repository needs two Actions secrets: `SUPABASE_URL` (a plain `https://` address with nothing after the host) and `SUPABASE_SERVICE_ROLE_KEY`.
+2. The repository needs two Actions secrets: `SUPABASE_URL` (a plain `https://` address with nothing after the host) and `SUPABASE_SERVICE_ROLE_KEY`. If other people can sign up, add a third, `OWNER_USER_IDS`: your user ID from Supabase (Authentication, Users), or several separated by commas. Then the job works only for those watchlists.
 3. Start it once by hand: Actions, Daily models, Run workflow.
 
 GitHub runs schedules only from the default branch, and pauses them in a public repository after 60 days without activity.

@@ -309,11 +309,16 @@ class Database:
         self.base = f'{url.rstrip("/")}/rest/v1/'
         self.headers = {'apikey': key, 'Authorization': f'Bearer {key}'}
 
-    def watchlist(self):
+    def watchlist(self, owners=''):
+        """The tickers of every watchlist, or of the accounts in `owners`, user IDs separated by commas."""
+        ids = [part.strip() for part in owners.split(',') if part.strip()]
+        if not all(re.fullmatch(r'[0-9a-fA-F-]{36}', user_id) for user_id in ids):
+            raise JobError('the OWNER_USER_IDS secret is not a list of user IDs separated by commas')
+        chosen = f'&user_id=in.({",".join(ids)})' if ids else ''
         symbols = []
         while True:  # the server caps a page, so read until one comes back empty
             page = json.loads(request(
-                f'{self.base}watchlists?select=symbol&order=id&limit=1000&offset={len(symbols)}', headers=self.headers))
+                f'{self.base}watchlists?select=symbol&order=id{chosen}&limit=1000&offset={len(symbols)}', headers=self.headers))
             if not page:
                 return symbols
             symbols += [row['symbol'] for row in page]
@@ -439,7 +444,11 @@ def main(argv=None):
         return run_job(symbols, None, now)
     try:
         database = Database(os.environ.get('SUPABASE_URL', ''), os.environ.get('SUPABASE_SERVICE_ROLE_KEY', ''))
-        return run_job(database.watchlist(), database, now)
+        try:
+            symbols = database.watchlist(os.environ.get('OWNER_USER_IDS', ''))
+        except JobError as error:
+            raise JobError(f'the watchlist could not be read ({error}). If this repeats, check the SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY secrets') from None
+        return run_job(symbols, database, now)
     except Exception as error:  # a traceback could carry an address or a ticker into the public log
         print(f'The job stopped: {explain(error)}.')
         return 1

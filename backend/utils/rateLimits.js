@@ -49,6 +49,16 @@ export const quotesLimiter = rateLimit({
   message: { error: 'Watchlist price limit reached (20/minute). Try again later.' },
 });
 
+// POST /watchlist asks Yahoo for the ticker and saves it.
+export const addLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip,
+  message: { error: 'You can add 30 tickers a minute. Try again in a minute.' },
+});
+
 // GET /positions fetches up to 30 quotes + 1 SPY history per call — throttle
 // per-user to bound the fan-out to Yahoo Finance.
 export const portfolioLimiter = rateLimit({

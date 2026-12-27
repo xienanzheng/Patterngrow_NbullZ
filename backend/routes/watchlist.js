@@ -4,7 +4,7 @@ import { computeConvictionScore, loadModelHistory } from '../utils/computeSignal
 import { mapWithLimit } from '../utils/mapWithLimit.js';
 import { normalizeSymbol, SymbolNotFoundError } from '../utils/marketData.js';
 import { predictFuturePrices } from '../utils/predictions.js';
-import { quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
+import { addLimiter, quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
 import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { getWatchlistQuote } from '../utils/watchlistQuotes.js';
@@ -101,7 +101,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.post('/', async (req, res) => {
+router.post('/', addLimiter, async (req, res) => {
   try {
     const symbolRaw = req.body?.symbol;
     if (typeof symbolRaw !== 'string' || !symbolRaw.trim()) {
@@ -109,8 +109,12 @@ router.post('/', async (req, res) => {
     }
     const symbol = normalizeSymbol(symbolRaw);
 
-    if ((await savedRows(req.user.id)).some((row) => row.symbol === symbol)) {
+    const saved = new Set((await savedRows(req.user.id)).map((row) => row.symbol));
+    if (saved.has(symbol)) {
       return res.status(409).json({ error: `${symbol} is already on your watchlist.` });
+    }
+    if (saved.size >= SYMBOL_CAP) {
+      return res.status(400).json({ error: `Your watchlist has ${saved.size} tickers, and ${SYMBOL_CAP} is the most it can hold. Remove one first.` });
     }
 
     // Only a definite "no such ticker" blocks saving; provider trouble does not.

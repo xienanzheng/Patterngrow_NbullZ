@@ -102,6 +102,10 @@ describe('evaluateAlertRule', () => {
     expect(evaluateAlertRule(below, ctx({ sessionFinished: true })).message).toBe('AAPL closed at 100.00, below your 105.00 level.');
     expect(evaluateAlertRule(above, ctx({ sessionFinished: false })).message).toBe('AAPL last price 100.00, above your 95.00 level.');
     expect(evaluateAlertRule(below, ctx({ sessionFinished: false })).message).toBe('AAPL last price 100.00, below your 105.00 level.');
+    // With the currency, and with the decimals a price under a cent needs.
+    expect(evaluateAlertRule(above, ctx({ currency: 'USD', sessionFinished: true })).message).toBe('AAPL closed at $100.00, above your $95.00 level.');
+    expect(evaluateAlertRule({ ...above, symbol: 'SHIB-USD', threshold: 0.000011 }, ctx({ close: 0.0000123, currency: 'USD' })).message)
+      .toBe('SHIB-USD last price $0.0000123, above your $0.0000110 level.');
   });
 });
 
@@ -138,6 +142,7 @@ describe('scheduled runs', () => {
   let closes;
   let currency;
   let telegram;
+  let failing; // tickers Yahoo does not answer for
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T22:00:00Z') }); // Wednesday, 17:00 in New York
@@ -146,8 +151,10 @@ describe('scheduled runs', () => {
     vi.stubEnv('TWELVE_DATA_API_KEY', '');
     vi.stubEnv('TELEGRAM_BOT_TOKEN', '');
     vi.stubEnv('TELEGRAM_CHAT_ID', '');
+    vi.stubEnv('OWNER_USER_IDS', '');
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     tables = {};
+    failing = [];
     writes = [];
     priceRequests = [];
     closes = Array.from({ length: 250 }, (_, i) => 100 + i);
@@ -159,6 +166,9 @@ describe('scheduled runs', () => {
         insert: write('insert'),
         upsert: write('upsert'),
         update: (row) => ({ eq: () => write('update')(row) }),
+        in: (column, values) => ({
+          then: (resolve) => resolve({ data: tables[table].filter((row) => values.includes(row[column])), error: null }),
+        }),
         maybeSingle: async () => ({ data: tables[table]?.[0] ?? null, error: null }),
         then: (resolve) => resolve({ data: tables[table] ?? [], error: null }),
       };
@@ -173,6 +183,7 @@ describe('scheduled runs', () => {
         return telegram.answer();
       }
       priceRequests.push(`${url.pathname.split('/').at(-1)} ${url.searchParams.get('range')} ${url.searchParams.get('interval')}`);
+      if (failing.includes(url.pathname.split('/').at(-1))) return new Response('', { status: 500 });
       const lastOpen = Date.parse('2026-12-23T14:30:00Z') / 1000;
       return new Response(JSON.stringify({ chart: { result: [{
         timestamp: closes.map((_, i) => lastOpen - (closes.length - 1 - i) * 86_400),
@@ -211,8 +222,8 @@ describe('scheduled runs', () => {
   const priceAlert = { id: 'alert-1', user_id: 'user-1', symbol: 'AAPL', rule_type: 'price_above', threshold: 300, last_state: 'below' };
 
   it.each([
-    ['after the close', '2026-12-23T22:00:00Z', 'AAPL closed at 349.00, above your 300.00 level.'],
-    ['during trading', '2026-12-23T18:00:00Z', 'AAPL last price 349.00, above your 300.00 level.'],
+    ['after the close', '2026-12-23T22:00:00Z', 'AAPL closed at $349.00, above your $300.00 level.'],
+    ['during trading', '2026-12-23T18:00:00Z', 'AAPL last price $349.00, above your $300.00 level.'],
   ])('describe the price correctly %s', async (_label, now, message) => {
     vi.setSystemTime(new Date(now));
     tables.alerts = [priceAlert];
@@ -243,6 +254,26 @@ describe('scheduled runs', () => {
       const response = await run('daily-summary');
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ sent: false, symbols: 1, reason: 'Telegram is not set up or did not accept the message.' });
+    });
+
+    it('names the tickers that could not be loaded, and says how many did not fit', async () => {
+      tables.watchlists = Array.from({ length: 23 }, (_, i) => ({ symbol: `T${String.fromCharCode(65 + i)}` }));
+      failing = ['TC', 'TD'];
+      expect((await run('daily-summary')).body).toEqual({ sent: true, symbols: 18 });
+      expect(telegram.messages[0]).toMatch(/\n\nCould not be loaded: TC, TD\.\n\n3 more on the watchlist\. This message holds the first 20 by ticker\.$/);
+    });
+
+    // Anybody could have an account; Telegram is one person's.
+    it('is about the owner\'s watchlist and alerts when OWNER_USER_IDS is set', async () => {
+      vi.stubEnv('OWNER_USER_IDS', 'owner-1, owner-2');
+      tables.watchlists = [{ symbol: 'AAPL', user_id: 'owner-1' }, { symbol: 'SPAM', user_id: 'somebody' }];
+      await run('daily-summary');
+      expect(telegram.messages).toHaveLength(1);
+      expect(telegram.messages[0]).not.toContain('SPAM');
+
+      tables.alerts = [priceAlert, { ...priceAlert, id: 'alert-2', user_id: 'owner-2' }];
+      expect((await run('run')).body.triggered).toBe(2); // the other person still sees theirs on the page
+      expect(telegram.messages).toHaveLength(2);
     });
 
     it('gives the range of the forecast around the last price', async () => {

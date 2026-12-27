@@ -115,13 +115,22 @@ describe('POST /api/watchlist', () => {
     expect(insert).toHaveBeenCalledWith({ symbol: 'BRK-B', user_id: 'user-1' });
   });
 
-  const add = async (symbol) => {
+  const add = async (symbol, rows = []) => {
     authenticatedUser();
     const insert = vi.fn((row) => ({ select: () => ({ single: async () => ({ data: { id: 'new', ...row }, error: null }) }) }));
-    vi.spyOn(supabaseAdmin, 'from').mockReturnValueOnce(savedRows()).mockReturnValue({ insert });
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValueOnce(savedRows(rows)).mockReturnValue({ insert });
     const response = await request(app).post('/api/watchlist').set('Authorization', 'Bearer fake-token').send({ symbol });
     return { response, insert };
   };
+
+  it('holds 60 tickers, two spellings of one counted once', async () => {
+    const rows = [...Array.from({ length: 59 }, (_, i) => ({ id: `${i}`, symbol: `FULL${i}` })), { id: 'again', symbol: 'full0' }];
+    expect((await add('FULLA', rows)).response.status).toBe(201);
+    const { response, insert } = await add('FULLB', [...rows, { id: 'last', symbol: 'FULL59' }]);
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('Your watchlist has 60 tickers, and 60 is the most it can hold. Remove one first.');
+    expect(insert).not.toHaveBeenCalled();
+  });
 
   it('refuses a ticker nobody knows', async () => {
     prices(() => new Response('', { status: 404 }));

@@ -1,7 +1,7 @@
 // Pure alert-rule evaluation. Callers supply the market context; this module
 // decides whether a rule fires and what state to remember for next run.
 
-import { confirmedState, computeConvictionScore } from './computeSignals.js';
+import { confirmedState, computeConvictionScore, priceText } from './computeSignals.js';
 import { calculateRSI, ema } from './indicators.js';
 import { isFinishedSession } from './tradingDays.js';
 
@@ -18,6 +18,7 @@ export function buildAlertContext(history) {
   const latest = history.findLast((row) => Number(row.close) > 0);
   return {
     close: latest ? Number(latest.close) : null,
+    currency: latest?.currency ?? null,
     sessionFinished: Boolean(latest) && isFinishedSession(latest),
     rsiSeries: ema(calculateRSI(history), 3),
     conviction: computeConvictionScore(history),
@@ -28,8 +29,8 @@ export function buildAlertContext(history) {
 // Level rules are edge-triggered against last_state: a standing condition fires
 // once on entry, not one event per cron run forever.
 export function evaluateAlertRule(alert, context) {
-  const { close, sessionFinished, rsiSeries, conviction } = context;
-  const priceText = () => `${alert.symbol} ${sessionFinished ? 'closed at' : 'last price'} ${close.toFixed(2)}`;
+  const { close, currency, sessionFinished, rsiSeries, conviction } = context;
+  const lastPrice = () => `${alert.symbol} ${sessionFinished ? 'closed at' : 'last price'} ${priceText(close, currency)}`;
   const threshold = alert.threshold != null ? Number(alert.threshold) : null;
   const lastState = alert.last_state ?? null;
 
@@ -44,14 +45,14 @@ export function evaluateAlertRule(alert, context) {
       if (close == null || threshold == null) return { triggered: false };
       return edge(
         close > threshold, 'above', 'below',
-        `${priceText()}, above your ${threshold.toFixed(2)} level.`,
+        `${lastPrice()}, above your ${priceText(threshold, currency)} level.`,
       );
     }
     case 'price_below': {
       if (close == null || threshold == null) return { triggered: false };
       return edge(
         close < threshold, 'below', 'above',
-        `${priceText()}, below your ${threshold.toFixed(2)} level.`,
+        `${lastPrice()}, below your ${priceText(threshold, currency)} level.`,
       );
     }
     case 'rsi_overbought': {

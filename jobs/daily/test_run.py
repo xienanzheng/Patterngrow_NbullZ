@@ -287,6 +287,17 @@ class Database(unittest.TestCase):
             self.assertEqual(run.Database('https://db.example.co', 'key').watchlist(), ['A', 'B', 'C'])
         self.assertEqual([call.args[0].split('offset=')[1] for call in sent.call_args_list], ['0', '2', '3'])
 
+    def test_reads_only_the_watchlists_of_the_owners_when_they_are_named(self):
+        first, second = '0a1b2c3d-0000-4000-8000-000000000001', '0a1b2c3d-0000-4000-8000-000000000002'
+        with mock.patch.object(run, 'request', return_value=b'[]') as sent:
+            run.Database('https://db.example.co', 'key').watchlist(f' {first}, {second} ')
+            self.assertIn(f'&user_id=in.({first},{second})&', sent.call_args.args[0])
+            with self.assertRaises(run.JobError) as caught:
+                run.Database('https://db.example.co', 'key').watchlist('someone&select=*')
+        self.assertEqual(sent.call_count, 1)
+        self.assertIn('OWNER_USER_IDS', str(caught.exception))
+        self.assertNotIn('someone', str(caught.exception))
+
     def test_saving_replaces_the_row_with_the_same_key(self):
         with mock.patch.object(run, 'request', return_value=b'') as sent:
             run.Database('https://db.example.co', 'key').save('news_sentiment', [{'symbol': 'A'}])
@@ -482,6 +493,15 @@ class CommandLine(unittest.TestCase):
         code, out = self.call([])
         self.assertEqual(code, 1)
         self.assertIn('SUPABASE_URL', out)
+
+    def test_says_when_it_was_the_watchlist_that_could_not_be_read(self):
+        env = {'SUPABASE_URL': 'https://db.example.co', 'SUPABASE_SERVICE_ROLE_KEY': 'top-secret'}
+        with mock.patch.object(run, 'request', side_effect=run.JobError('no answer')):
+            code, out = self.call([], env)
+        self.assertEqual(code, 1)
+        self.assertIn('the watchlist could not be read (no answer)', out)
+        self.assertIn('SUPABASE_URL', out)
+        self.assertNotIn('example', out)
 
     def test_an_unexpected_error_prints_only_its_type(self):
         env = {'SUPABASE_URL': 'https://db.example.co', 'SUPABASE_SERVICE_ROLE_KEY': 'top-secret'}
