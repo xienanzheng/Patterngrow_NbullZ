@@ -21,6 +21,7 @@ function SortHeader({ label, name, sort, onSort, left = false, children }) {
 const CELL = 'py-1 pl-2 text-right align-middle sm:pl-4';
 
 // The price has a column of its own where there is room; on phones and beside the chart it stands above the change.
+// The 80% range has one too; on phones it is a line of its own below the row, and beside the chart it is left out.
 const priceColumn = (compact) => (compact ? 'hidden' : 'hidden sm:table-cell');
 const priceAbove = (compact) => (compact ? '' : 'sm:hidden');
 
@@ -31,35 +32,44 @@ function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
     not_found: <span className="text-zinc-300">Not found</span>,
     unavailable: <span className="text-xs text-zinc-400">Price not available</span>,
   }[status] ?? formatPrice(price, currency);
+  const highlight = active ? 'bg-amber-400/10' : '';
   return (
-    <tr className={active ? 'bg-amber-400/10' : ''}>
-      <th scope="row" className="p-0 text-left">
-        <button
-          type="button"
-          aria-current={active || undefined}
-          onClick={() => onSelect(symbol)}
-          className={`min-h-10 w-full rounded-md whitespace-nowrap px-1 text-left text-sm font-semibold text-zinc-100 hover:text-amber-300 ${FOCUS}`}
-        >
-          {symbol}
-        </button>
-      </th>
-      <td className={`${CELL} ${priceColumn(compact)} whitespace-nowrap text-zinc-100`}>{shownPrice}</td>
-      <td className={`${CELL} whitespace-nowrap leading-tight`}>
-        <span className={`block text-zinc-100 ${priceAbove(compact)}`}>{shownPrice}</span>
-        {status === 'ok' ? <span className={`font-medium ${directionColor(changePercent)}`}>{formatChange(changePercent)}</span> : null}
-        {status === 'not_found' ? <button type="button" aria-label={`Find the right ticker for ${symbol}`} onClick={() => onFind(symbol)} className={BUTTON}>Find</button> : null}
-      </td>
-      {scanned ? (
-        <td className={`${CELL} leading-tight`}>
-          {score == null ? null : <span className={`block font-medium ${directionColor(scoreText === 'Neutral' ? 0 : score)}`}>{formatSigned(score)}</span>}
-          <span className="block text-xs text-zinc-400">{scoreText}</span>
+    <>
+      <tr className={highlight}>
+        <th scope="row" className="p-0 text-left">
+          <button
+            type="button"
+            aria-current={active || undefined}
+            onClick={() => onSelect(symbol)}
+            className={`min-h-10 w-full rounded-md whitespace-nowrap px-1 text-left text-sm font-semibold text-zinc-100 hover:text-amber-300 ${FOCUS}`}
+          >
+            {symbol}
+          </button>
+        </th>
+        <td className={`${CELL} ${priceColumn(compact)} whitespace-nowrap text-zinc-100`}>{shownPrice}</td>
+        <td className={`${CELL} whitespace-nowrap leading-tight`}>
+          <span className={`block text-zinc-100 ${priceAbove(compact)}`}>{shownPrice}</span>
+          {status === 'ok' ? <span className={`font-medium ${directionColor(changePercent)}`}>{formatChange(changePercent)}</span> : null}
+          {status === 'not_found' ? <button type="button" aria-label={`Find the right ticker for ${symbol}`} onClick={() => onFind(symbol)} className={BUTTON}>Find</button> : null}
         </td>
+        {scanned ? (
+          <td className={`${CELL} leading-tight`}>
+            {score == null ? null : <span className={`block font-medium ${directionColor(scoreText === 'Neutral' ? 0 : score)}`}>{formatSigned(score)}</span>}
+            <span className="block text-xs text-zinc-400">{scoreText}</span>
+          </td>
+        ) : null}
+        {scanned && !compact ? (
+          <td className={`${CELL} hidden leading-tight text-zinc-100 sm:table-cell`}>{range}</td>
+        ) : null}
+        {compact ? null : <td className={CELL}><RemoveButton name={symbol} onRemove={() => onRemove(row)} /></td>}
+      </tr>
+      {/* `scoreText` can already say that there is not enough history. */}
+      {!compact && range && range !== scoreText ? (
+        <tr className={`!border-t-0 sm:hidden ${highlight}`}>
+          <td colSpan={4} className="px-1 pb-2 text-xs text-zinc-300">80% range: {range}</td>
+        </tr>
       ) : null}
-      {scanned && !compact ? (
-        <td className={`${CELL} text-xs leading-tight text-zinc-100 sm:text-sm`}>{range}</td>
-      ) : null}
-      {compact ? null : <td className={CELL}><RemoveButton name={symbol} onRemove={() => onRemove(row)} /></td>}
-    </tr>
+    </>
   );
 }
 
@@ -109,7 +119,7 @@ export default function WatchlistTable({ watchlist, activeSymbol, onSelect, comp
                 <span className={`sr-only ${priceAbove(compact)}`}>Price and</span>
               </SortHeader>
               {scan ? <SortHeader label="Score" name="score" sort={sort} onSort={sortBy} /> : null}
-              {scan && !compact ? <th scope="col" className="pl-2 text-right font-medium sm:pl-4">80% range</th> : null}
+              {scan && !compact ? <th scope="col" className="hidden pl-4 text-right font-medium sm:table-cell">80% range</th> : null}
               {compact ? null : <th scope="col"><span className="sr-only">Remove</span></th>}
             </tr>
           </thead>
