@@ -16,8 +16,8 @@ const quotes = {
 const scan = {
   scannedAt: '2026-12-26T19:06:00.000Z',
   rows: [
-    { symbol: 'AAPL', conviction: { score: 0.4, label: 'Medium Buy', insufficientData: false }, probUp: 0.53, accuracy: 0.45, baselineUpShare: 0.47 },
-    { symbol: 'NEWCO', conviction: { score: 0, label: 'Neutral', insufficientData: true }, probUp: null, accuracy: null },
+    { symbol: 'AAPL', conviction: { score: 0.4, label: 'Medium Buy', insufficientData: false }, forecastRange: { days: 60, lower: 230.75, upper: 286.95, lowerPercent: -10.298, upperPercent: 11.549 } },
+    { symbol: 'NEWCO', conviction: { score: 0, label: 'Neutral', insufficientData: true }, forecastRange: null },
   ],
   notFound: ['FBOOK'],
   skipped: 1,
@@ -50,11 +50,16 @@ describe('watchlist rows', () => {
     expect(rows.FBOOK).toMatchObject({ score: null, scoreText: '' });
   });
 
-  it('give the chance of a rise next to how a simple guess would have done', () => {
+  it('give the 80% range as a loss and a gain from the last price', () => {
     const rows = byName(mergeWatchlist({ saved, quotes, scan }));
-    expect(rows.AAPL.rise).toEqual({ share: 0.53, note: 'Right 45% of the time, always guessing "down" 53%' });
-    expect(rows.NEWCO.rise).toBeNull();
-    expect(mergeWatchlist({ saved, quotes })[0].rise).toBeNull();
+    expect(rows.AAPL.range).toBe('−10.3% to +11.5%');
+    expect(rows.NEWCO.range).toBe('Not enough history');
+    expect([rows['RY.TO'].range, rows.FBOOK.range, mergeWatchlist({ saved, quotes })[0].range]).toEqual(['', '', '']);
+  });
+
+  it('say when a stock has a score and no range, which needs more days', () => {
+    const young = { ...scan, rows: [{ ...scan.rows[0], forecastRange: null }] };
+    expect(byName(mergeWatchlist({ saved, quotes, scan: young })).AAPL).toMatchObject({ score: 0.4, range: 'Not enough history' });
   });
 });
 

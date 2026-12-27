@@ -1,6 +1,5 @@
 import express from 'express';
 import { requireAuth } from '../utils/authMiddleware.js';
-import { directionalForecast } from '../utils/classifier.js';
 import { computeConvictionScore, loadModelHistory } from '../utils/computeSignals.js';
 import { mapWithLimit } from '../utils/mapWithLimit.js';
 import { normalizeSymbol, SymbolNotFoundError } from '../utils/marketData.js';
@@ -63,7 +62,6 @@ router.get('/scan', scanLimiter, async (req, res) => {
       try {
         const history = await loadModelHistory(symbol);
         const conviction = computeConvictionScore(history);
-        const directional = directionalForecast(history, { horizon: 5 });
         const latest = history.at(-1);
         const previous = history.at(-2);
         return {
@@ -75,9 +73,6 @@ router.get('/scan', scanLimiter, async (req, res) => {
           conviction: {
             score: conviction.score, label: conviction.label, insufficientData: Boolean(conviction.insufficientData),
           },
-          probUp: directional?.probUp ?? null,
-          accuracy: directional?.accuracy ?? null,
-          baselineUpShare: directional?.baselineUpShare ?? null,
           forecastRange: forecastRange(history),
         };
       } catch (err) {

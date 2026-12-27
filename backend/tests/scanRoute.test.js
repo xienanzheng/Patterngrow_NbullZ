@@ -60,9 +60,8 @@ describe('GET /api/watchlist/scan', () => {
     expect(fetchYahooHistory.mock.calls).toEqual([['UPUP', '1y', '1d'], ['DOWN', '1y', '1d']]);
     const dashboard = await computeSignals('DOWN', { range: '3mo', interval: '1d' });
     expect(res.body.rows[1].conviction).toMatchObject({ score: dashboard.conviction.score, label: dashboard.conviction.label });
-    // Accuracy means little without the share of days the price rose anyway.
-    const { probUp, accuracy, baselineUpShare } = dashboard.directional;
-    expect(res.body.rows[1]).toMatchObject({ probUp, accuracy, baselineUpShare });
+    // The chance of a rise was right no more often than a guess, so it is not worked out here.
+    expect(Object.keys(res.body.rows[1])).toEqual(['symbol', 'close', 'changePercent', 'conviction', 'forecastRange']);
     // The range is the dashboard's, and its ends are also given in percent from the last price.
     const { value, lower, upper } = dashboard.forecast.at(-1);
     const { forecastRange } = res.body.rows[1];

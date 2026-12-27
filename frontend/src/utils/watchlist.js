@@ -1,17 +1,11 @@
 // What the watchlist shows: the saved tickers joined with their prices and, after a comparison, their scores.
-import { simpleGuess } from './analysisText.js';
-import { formatMoment, formatShare } from './format.js';
+import { formatMoment, formatSigned } from './format.js';
 
 const LIMIT = 60; // tickers the server prices and scores in one go
 
-function rise({ probUp, accuracy, baselineUpShare }) {
-  if (probUp == null) return null;
-  const guess = baselineUpShare == null ? null : simpleGuess(baselineUpShare);
-  return {
-    share: probUp,
-    note: guess && accuracy != null
-      ? `Right ${formatShare(accuracy)} of the time, always guessing "${guess.word}" ${formatShare(guess.share)}` : null,
-  };
+/** "−10.3% to +11.5%". A stock can have a score and no range, which needs more days. */
+function rangeInPercent({ forecastRange: range }) {
+  return range ? `${formatSigned(range.lowerPercent, 1)}% to ${formatSigned(range.upperPercent, 1)}%` : 'Not enough history';
 }
 
 /**
@@ -35,7 +29,7 @@ export function mergeWatchlist({ saved, quotes = null, scan = null }) {
       currency: quote?.currency ?? null,
       score: scored && !withheld ? scored.conviction.score : null,
       scoreText: !scan || notFound ? '' : withheld ? 'Not enough history' : scored?.conviction.label ?? 'Not checked',
-      rise: scored ? rise(scored) : null,
+      range: scored ? rangeInPercent(scored) : '',
     };
   });
 }

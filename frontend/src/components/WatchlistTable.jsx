@@ -1,7 +1,7 @@
 import { Card, RetryButton } from './Card';
 import RemoveButton from './RemoveButton';
 import SymbolSearch from './SymbolSearch';
-import { formatChange, formatPrice, formatShare, formatSigned } from '../utils/format';
+import { formatChange, formatPrice, formatSigned } from '../utils/format';
 import { BUTTON, directionColor, FOCUS, WIDE } from '../utils/ui';
 import { quotesNote, scanNote } from '../utils/watchlist';
 
@@ -25,7 +25,7 @@ const priceColumn = (compact) => (compact ? 'hidden' : 'hidden sm:table-cell');
 const priceAbove = (compact) => (compact ? '' : 'sm:hidden');
 
 function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
-  const { symbol, status, price, changePercent, currency, score, scoreText, rise } = row;
+  const { symbol, status, price, changePercent, currency, score, scoreText, range } = row;
   const shownPrice = {
     loading: <span className="text-zinc-400">Loading…</span>,
     not_found: <span className="text-zinc-300">Not found</span>,
@@ -56,9 +56,7 @@ function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
         </td>
       ) : null}
       {scanned && !compact ? (
-        <td className={`${CELL} hidden leading-tight md:table-cell`}>
-          {rise ? <><span className="block text-zinc-100">{formatShare(rise.share)}</span><span className="block text-xs text-zinc-400">{rise.note}</span></> : null}
-        </td>
+        <td className={`${CELL} leading-tight text-zinc-100`}>{range}</td>
       ) : null}
       {compact ? null : <td className={CELL}><RemoveButton name={symbol} onRemove={() => onRemove(row)} /></td>}
     </tr>
@@ -111,7 +109,7 @@ export default function WatchlistTable({ watchlist, activeSymbol, onSelect, comp
                 <span className={`sr-only ${priceAbove(compact)}`}>Price and</span>
               </SortHeader>
               {scan ? <SortHeader label="Score" name="score" sort={sort} onSort={sortBy} /> : null}
-              {scan && !compact ? <th scope="col" className="hidden pl-4 text-right font-medium md:table-cell">Chance of a rise in 5 days</th> : null}
+              {scan && !compact ? <th scope="col" className="py-1 pl-2 text-right font-medium sm:pl-4">80% range in 60 trading days</th> : null}
               {compact ? null : <th scope="col"><span className="sr-only">Remove</span></th>}
             </tr>
           </thead>
