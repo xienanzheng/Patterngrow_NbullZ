@@ -4,7 +4,7 @@ import { outcomeOf } from '../../utils/trading';
 import { BUTTON, LINK } from '../../utils/ui';
 
 /** What happened to the order that was just confirmed. Only a question of the broker has buttons: nothing here sends an order again. */
-export function OrderOutcome({ order, broker, onAnswer, onDecline }) {
+export function OrderOutcome({ order, broker, busy, onAnswer, onDecline }) {
   const { title, lines } = outcomeOf(order, broker);
   // The buttons go away when one is pressed, and the focus with them.
   const press = (action) => (event) => {
@@ -19,8 +19,8 @@ export function OrderOutcome({ order, broker, onAnswer, onDecline }) {
       </div>
       {order.status === 'question' ? (
         <div className="mt-3 flex flex-wrap gap-3">
-          <button type="button" onClick={press(onDecline)} className={BUTTON}>Do not send</button>
-          <button type="button" onClick={press(onAnswer)} className={BUTTON}>Send anyway</button>
+          <button type="button" aria-disabled={busy} onClick={press(onDecline)} className={BUTTON}>Do not send</button>
+          <button type="button" aria-disabled={busy} onClick={press(onAnswer)} className={BUTTON}>Send anyway</button>
         </div>
       ) : null}
     </Card>

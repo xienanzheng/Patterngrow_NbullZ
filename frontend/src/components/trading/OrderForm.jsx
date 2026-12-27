@@ -96,7 +96,7 @@ export default function OrderForm({ form, onForm, found, account, onAccount, liv
         ) : null}
         {accounts.length && !blocked ? (
           <>
-            <button type="submit" aria-disabled={busy || sending} className={`w-full ${PRIMARY}`}>{busy ? 'Asking the broker…' : sending ? 'Sending…' : 'Review order'}</button>
+            <button type="submit" aria-disabled={busy || sending} className={`w-full ${PRIMARY}`}>{busy ? 'Asking the broker…' : sending ? 'Please wait…' : 'Review order'}</button>
             <p className="text-xs leading-relaxed text-zinc-400">Nothing is sent before you have seen the whole order and confirmed it.</p>
           </>
         ) : null}

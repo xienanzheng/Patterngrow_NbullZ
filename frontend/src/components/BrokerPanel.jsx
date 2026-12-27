@@ -9,7 +9,7 @@ import { EarlierOrders, OrderOutcome } from './trading/OrderOutcome';
 import { useAccountData } from '../hooks/useAccountData';
 import { useOneRequest } from '../hooks/useOneRequest';
 import { answerOrder, confirmOrder, getBrokerAccounts, getBrokerConnections, getOrder, getSiteOrders } from '../services/api';
-import { accountLabel, chooseAccount, followOrder, latestOf, sendOrder } from '../utils/trading';
+import { accountLabel, chooseAccount, declineOrder, followOrder, latestOf, missingOrders, sendOrder } from '../utils/trading';
 
 const FILL_WAIT_MS = 2000; // a practice order is usually filled by then
 const EMPTY = { symbol: null, side: '', quantity: '', type: 'limit', limitPrice: '' }; // no symbol follows the stock on the chart
@@ -22,7 +22,7 @@ const EMPTY = { symbol: null, side: '', quantity: '', type: 'limit', limitPrice:
 export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown }) {
   const { data: setup, error: setupError, reload: loadSetup } = useAccountData(getBrokerConnections, accessToken);
   const { data: found, error: accountsError, reload: loadAccounts } = useAccountData(getBrokerAccounts, accessToken);
-  const { data: site, reload: loadSiteOrders } = useAccountData(getSiteOrders, accessToken);
+  const { data: site, error: siteError, reload: loadSiteOrders } = useAccountData(getSiteOrders, accessToken);
   const [refreshCount, setRefreshCount] = useState(0);
   const [typed, setTyped] = useState(EMPTY);
   const [choice, setChoice] = useState(null); // the account that the reader chose, or null
@@ -48,15 +48,20 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
 
+  /** Shows how an order ended, and loads everything again when it may be filled. */
+  const finish = useCallback((ended) => {
+    setOutcome(ended);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(refresh, FILL_WAIT_MS);
+  }, [refresh]);
+
   /** Shows an order as on its way until `getOutcome` gives how it ended. */
   const follow = useCallback(async (order, getOutcome) => {
     setOutcome({ ...order, status: 'sending', message: null });
     const ended = await getOutcome(order, async () => (await getOrder(order.id, accessToken)).order);
-    setOutcome(ended);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(refresh, FILL_WAIT_MS);
+    finish(ended);
     return ended;
-  }, [accessToken, refresh]);
+  }, [accessToken, finish]);
 
   // After the page was loaded again: an order that is still on its way, or about which the broker has a question.
   const unfinished = site?.orders.find(({ status }) => ['sending', 'question'].includes(status));
@@ -79,7 +84,12 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
     if (ended.status !== 'refused') setTyped(EMPTY); // the same order again has to be typed again
   });
   const answer = () => run(() => follow(last, (order, ask) => sendOrder(order, async () => (await answerOrder(order, accessToken)).order, ask)));
-  const decline = () => run(async () => setOutcome({ ...last, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' }));
+  const decline = () => run(async () => {
+    const order = await declineOrder(last, async () => (await getOrder(last.id, accessToken)).order);
+    if (order.status === 'sending') await follow(order, followOrder);
+    else finish(order);
+  });
+  const missing = missingOrders(setup, siteError);
 
   return (
     <div className="space-y-4">
@@ -94,6 +104,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
       />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
         <div className="space-y-4 lg:col-start-2 lg:row-start-1">
+          {missing ? <p role="alert" className="text-sm text-amber-200">{missing}</p> : null}
           <OrderForm
             form={form}
             onForm={(change) => setTyped({ ...form, ...change })}
@@ -111,6 +122,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
               <OrderOutcome
                 order={last}
                 broker={brokerOf(last)}
+                busy={sending}
                 onAnswer={answer}
                 onDecline={decline}
               />

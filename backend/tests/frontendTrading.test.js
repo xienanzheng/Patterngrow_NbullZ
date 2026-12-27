@@ -4,8 +4,8 @@ import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
 import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboardState.js';
 import {
-  accountLabel, chooseAccount, followOrder, latestOf, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords,
-  timeLeft, whyBlocked,
+  accountLabel, chooseAccount, declineOrder, followOrder, latestOf, missingOrders, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText,
+  statusWords, termsWords, timeLeft, whyBlocked,
 } from '../../frontend/src/utils/trading.js';
 
 const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
@@ -138,6 +138,13 @@ describe('what happened to an order', () => {
     expect(outcome({ status: 'refused', message: 'Not enough cash.' })).toEqual({ title: 'Not placed: Buy 10 AAPL, limit $190.00', lines: ['Not enough cash.'] });
   });
 
+  it('declined, while nobody could say whether another tab has sent it', () => {
+    expect(outcome({ status: 'declined' })).toEqual({
+      title: 'Not sent from this page: Buy 10 AAPL, limit $190.00',
+      lines: ["You chose not to send it here. Whether it was sent from another tab could not be checked, so look in your broker's app before you order again."],
+    });
+  });
+
   it('not known: one sentence, whether the server or this page says so', () => {
     for (const message of [null, new BrokerError('UNKNOWN_OUTCOME').message]) {
       expect(outcome({ status: 'unknown', message })).toEqual({ title: 'Not known: Buy 10 AAPL, limit $190.00', lines: [NOT_KNOWN] });
@@ -237,6 +244,33 @@ describe('sending an order', () => {
   });
 });
 
+describe('declining the question of a broker', () => {
+  const question = { id: 'one', status: 'question', questionId: 'q1', message: 'Sure?' };
+
+  it('says that nothing was ordered when the server still has the same question', async () => {
+    expect(await declineOrder(question, async () => ({ ...question })))
+      .toEqual({ ...question, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' });
+  });
+
+  it.each(['sending', 'sent', 'waiting', 'refused', 'unknown'])('gives the order as the server has it when it is %s, because another tab said yes', async (status) => {
+    const order = { ...question, status, questionId: null, message: null };
+    expect(await declineOrder(question, async () => order)).toBe(order);
+  });
+
+  it('gives the next question, which the reader has not seen', async () => {
+    const next = { ...question, questionId: 'q2', message: 'Really?' };
+    expect(await declineOrder(question, async () => next)).toBe(next);
+  });
+
+  it.each([
+    ['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a 500', () => Promise.reject(Object.assign(new Error('No.'), { status: 500 }))],
+    ['an answer without an order', async () => undefined],
+  ])('does not say that nothing was ordered after %s', async (_what, ask) => {
+    expect(await declineOrder(question, ask)).toEqual({ ...question, status: 'declined', message: null });
+  });
+});
+
 describe('an outcome next to the list of the server', () => {
   const is = (status, questionId = null) => ({ id: 'one', status, questionId });
   const shown = (outcome, listed) => latestOf(outcome, [{ id: 'other', status: 'sent', questionId: null }, listed]);
@@ -245,8 +279,8 @@ describe('an outcome next to the list of the server', () => {
     for (const listed of [is('sent'), is('refused'), is('drafted'), is('question', 'q1')]) expect(shown(is('unknown'), listed)).toBe(listed);
   });
 
-  it('gives way when another tab has sent what was refused here', () => {
-    expect(shown(is('refused', 'q1'), is('sent', 'q1'))).toEqual(is('sent', 'q1'));
+  it('gives way when another tab has sent what was refused or declined here', () => {
+    for (const status of ['refused', 'declined']) expect(shown(is(status, 'q1'), is('sent', 'q1'))).toEqual(is('sent', 'q1'));
   });
 
   it('stays not known while the list still has the question whose answer was lost', () => {
@@ -255,7 +289,7 @@ describe('an outcome next to the list of the server', () => {
   });
 
   it('stays declined, although the server still has the question', () => {
-    expect(shown(is('refused', 'q1'), is('question', 'q1'))).toEqual(is('refused', 'q1'));
+    for (const status of ['refused', 'declined']) expect(shown(is(status, 'q1'), is('question', 'q1'))).toEqual(is(status, 'q1'));
   });
 
   it('stays while the list is older or has nothing to say', () => {
@@ -265,6 +299,19 @@ describe('an outcome next to the list of the server', () => {
     expect(latestOf(is('unknown'), [])).toEqual(is('unknown'));
     expect(latestOf(is('unknown'), undefined)).toEqual(is('unknown'));
     expect(latestOf(null, [is('sent')])).toBeNull();
+  });
+});
+
+describe('the list of orders confirmed on this site', () => {
+  it('is said to be missing when it could not be loaded, because an order may be on its way', () => {
+    expect(missingOrders({ ready: true }, 'Server error.'))
+      .toBe("The orders confirmed on this site could not be loaded, so one that is on its way may be missing here. Look in your broker's app before you order again.");
+  });
+
+  it('is not mentioned when it has loaded, or when connections are not set up', () => {
+    expect(missingOrders({ ready: true }, null)).toBeNull();
+    expect(missingOrders({ ready: false }, 'Broker connections are not set up on this site yet.')).toBeNull();
+    expect(missingOrders(null, 'Server error.')).toBeNull();
   });
 });
 

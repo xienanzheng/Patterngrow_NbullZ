@@ -58,7 +58,7 @@ const DRAFTS = 'Orders & Trades, AI Instructions';
 const NOT_CONFIRMED = "The broker did not confirm this order. It may have been placed, so check the broker's own app."; // the server's general sentence
 const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
 
-/** What happened to an order that the reader confirmed, by its status on this site. */
+/** What happened to an order that the reader confirmed, by its status on this site. Only this page gives `declined`. */
 const OUTCOMES = {
   sending: () => ['Sending', 'Please wait, and do not order again. This page says here how it ended.'],
   sent: ({ message }, broker) => ['Sent', message, `${broker} has the order. Look under Orders on this page to see when it is filled.`],
@@ -69,6 +69,7 @@ const OUTCOMES = {
   },
   question: ({ message }, broker) => [`${broker} has a question`, message, 'Nothing has been sent yet.'],
   refused: ({ message }) => ['Not placed', message],
+  declined: () => ['Not sent from this page', "You chose not to send it here. Whether it was sent from another tab could not be checked, so look in your broker's app before you order again."],
   unknown: ({ message }) => ['Not known', NOT_KNOWN, message === NOT_CONFIRMED ? null : message],
 };
 
@@ -112,14 +113,30 @@ export async function sendOrder(before, send, ask) {
 }
 
 /**
+ * The reader's no to the question of a broker. The server needs no word of it, because it ends a question by itself. But
+ * another tab may have said yes, so this asks how the order stands: it can also be `sending`, or have another question.
+ */
+export async function declineOrder(before, ask) {
+  const order = await ask().catch(() => null);
+  if (!order) return { ...before, status: 'declined', message: null };
+  if (order.status !== 'question' || order.questionId !== before.questionId) return order;
+  return { ...before, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' };
+}
+
+/**
  * The outcome that this page has, or the order as the server lists it when that says more: how a lost order ended, or what
  * another tab did. A question that was answered or declined here is no news, because the list may be from before.
  */
 export function latestOf(outcome, orders) {
   const listed = orders?.find(({ id }) => id === outcome?.id);
-  if (!listed || !['unknown', 'refused'].includes(outcome.status) || listed.status === 'sending') return outcome;
+  if (!listed || !['unknown', 'refused', 'declined'].includes(outcome.status) || listed.status === 'sending') return outcome;
   return listed.status === 'question' && listed.questionId === outcome.questionId ? outcome : listed;
 }
+
+/** What to say when the orders confirmed on this site could not be loaded, or null. Before connections are set up there are none. */
+export const missingOrders = (setup, error) => (setup?.ready && error
+  ? "The orders confirmed on this site could not be loaded, so one that is on its way may be missing here. Look in your broker's app before you order again."
+  : null);
 
 /** The time left to confirm, for example "4:59", or null when it is over. */
 export function timeLeft(expiresAt, now) {
