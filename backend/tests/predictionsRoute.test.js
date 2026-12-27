@@ -63,7 +63,6 @@ function table(name) {
       return where((row) => row[column] === value);
     },
     is: (column, value) => where((row) => row[column] === value),
-    gte: (column, value) => where((row) => row[column] >= value),
     match: (filters) => where((row) => Object.entries(filters).every(([column, value]) => row[column] === value)),
     order: (column, { ascending }) => {
       found.sort((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column]));
@@ -96,6 +95,10 @@ function chart(closes = {}, { to = '2026-12-24', zone = 'America/New_York', open
 }
 const DOWN = () => new Response('private upstream detail', { status: 500 });
 const UNKNOWN = () => new Response('', { status: 404 });
+/** Yahoo is down and Twelve Data answers, which does not say whether there was a split. */
+const twelveDataOnly = async (target) => (new URL(target).hostname === 'api.twelvedata.com'
+  ? Response.json({ meta: { exchange_timezone: 'America/New_York' }, values: ['2026-12-10', '2026-12-17', '2026-12-18'].map((datetime) => ({ datetime, close: '10' })) })
+  : DOWN());
 
 beforeEach(() => {
   // A Saturday. The last session was Thursday the 24th.
@@ -322,17 +325,85 @@ describe('POST /api/predictions/:id/withdraw', () => {
     expect(saves).toEqual([]);
   });
 
+  const notOpen = { error: 'This call is already marked or withdrawn. Reload the page to see it as it is now.' };
+
   it.each([
-    ['is marked', { ...OPEN, outcome: 'wrong', graded_at: '2026-12-25T12:00:00Z' }],
-    ['is withdrawn already', { ...OPEN, withdrawn_at: '2026-12-25T12:00:00Z' }],
-    // Otherwise a page left open would let a reader take back a call that went wrong.
-    ['is due and waits for its result', {}],
+    ['is marked', { outcome: 'wrong', graded_at: '2026-12-18T12:00:00Z' }],
+    ['is withdrawn already', { withdrawn_at: '2026-12-11T12:00:00Z' }],
   ])('refuses a call that %s', async (_label, changes) => {
     tables.user_predictions = [call({ id: 'mine', ...changes })];
     const response = await withdraw('mine');
     expect(response.status).toBe(409);
-    expect(response.body).toEqual({ error: 'This call is no longer open, so it cannot be withdrawn. Reload the page to see it as it is now.' });
-    expect(saves).toEqual([]);
+    expect(response.body).toEqual(notOpen);
+    expect([asked, saves]).toEqual([[], []]);
+  });
+
+  it('marks a call that is due instead, so a wrong one cannot be taken back', async () => {
+    answers.AAPL = () => chart({ '2026-12-17': 95 });
+    tables.user_predictions = [call({ id: 'due' })];
+    expect((await make({ horizonDays: 5 })).body.error).toBe('You already have an open 1 week call on AAPL. Withdraw it first.');
+    const response = await withdraw('due');
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual(notOpen);
+    expect(saves).toEqual([{
+      id: 'due', outcome: 'wrong', actual_price: 95, actual_date: '2026-12-17', change_percent: -5, graded_at: '2026-12-26T12:00:00.000Z',
+    }]);
+    // It is no longer in the way of a new one.
+    expect((await make({ horizonDays: 5 })).status).toBe(201);
+    expect((await load()).rows.map((row) => [row.id, row.status])).toEqual([['new-call', 'open'], ['due', 'wrong']]);
+  });
+
+  it('refuses a call that is due also when its result cannot be saved', async () => {
+    answers.AAPL = () => chart({ '2026-12-17': 95 });
+    tables.user_predictions = [call({ id: 'due' })];
+    failures['update user_predictions'] = { code: '57014', message: 'canceling statement due to statement timeout' };
+    const response = await withdraw('due');
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual(notOpen);
+  });
+
+  it.each([
+    ['AAPL', 'America/New_York', 14.5, '2026-12-24T21:19:00Z', '2026-12-24T21:20:00Z'],
+    // Only New York's hours are known. Another session is over when the day is, here in Tokyo.
+    ['7203.T', 'Asia/Tokyo', 0, '2026-12-24T14:59:00Z', '2026-12-24T15:00:00Z'],
+  ])('on the due day takes a call on %s until the session is over', async (symbol, zone, opensUtc, before, after) => {
+    answers[symbol] = () => chart({ '2026-12-24': 90 }, { zone, opensUtc });
+    for (const [time, status] of [[before, 200], [after, 409]]) {
+      vi.setSystemTime(new Date(time));
+      tables.user_predictions = [call({ id: 'today', symbol, price_date: '2026-12-17', target_date: '2026-12-24' })];
+      expect((await withdraw('today')).status).toBe(status);
+    }
+    expect(saves).toMatchObject([{ withdrawn_at: new Date(before).toISOString() }, { outcome: 'wrong', change_percent: -10 }]);
+  });
+
+  it('takes a due call on a stock that no longer exists, which makes room for another', async () => {
+    answers.GONE = UNKNOWN;
+    tables.user_predictions = [
+      ...Array.from({ length: 99 }, (_, i) => call({ id: `open-${i}`, symbol: `OPEN${i}`, ...OPEN })), call({ id: 'gone', symbol: 'GONE' }),
+    ];
+    expect((await make()).body.error).toBe('You have 100 open calls, and 100 is the most you can have. Withdraw one first.');
+    const response = await withdraw('gone');
+    expect(response.status).toBe(200);
+    expect(response.body.row).toMatchObject({ id: 'gone', status: 'withdrawn', actualPrice: null });
+    expect((await make()).status).toBe(201);
+    // It stays in the record, counted as withdrawn.
+    const { rows, summary } = await load();
+    expect(rows.find((row) => row.id === 'gone').status).toBe('withdrawn');
+    expect(summary).toMatchObject({ open: 100, withdrawn: 1, graded: 0 });
+  });
+
+  it('takes a due call when the prices come without the stock splits, which makes room for a new one', async () => {
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
+    globalThis.fetch.mockImplementation(twelveDataOnly);
+    tables.user_predictions = [call({ id: 'due' })];
+    const refused = await make({ horizonDays: 5 });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: 'You already have an open 1 week call on AAPL. Withdraw it first.' });
+    const response = await withdraw('due');
+    expect(response.status).toBe(200);
+    expect(response.body.row).toMatchObject({ id: 'due', status: 'withdrawn' });
+    expect((await make({ horizonDays: 5 })).status).toBe(201);
   });
 });
 
@@ -425,10 +496,8 @@ describe('GET /api/predictions', () => {
 
   it('waits when the prices come without the stock splits', async () => {
     vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
-    // Yahoo is down and the other provider answers. A tenth of the price may be a split or a fall.
-    globalThis.fetch.mockImplementation(async (target) => (new URL(target).hostname === 'api.twelvedata.com'
-      ? Response.json({ meta: { exchange_timezone: 'America/New_York' }, values: ['2026-12-10', '2026-12-17', '2026-12-18'].map((datetime) => ({ datetime, close: '10' })) })
-      : DOWN()));
+    // A tenth of the price may be a split or a fall.
+    globalThis.fetch.mockImplementation(twelveDataOnly);
     tables.user_predictions = [call({ id: 'due' })];
     expect((await load()).rows[0]).toMatchObject({ status: 'waiting', actualPrice: null });
     expect(saves).toEqual([]);

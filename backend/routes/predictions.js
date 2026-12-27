@@ -27,6 +27,8 @@ const TIME_LIMIT_MS = 20_000;
 
 const calls = () => supabaseAdmin.from('user_predictions');
 const utcDay = (now) => now.toISOString().slice(0, 10);
+// No exchange closes its session before its day has begun in UTC, and all have by the end of it.
+const isDue = (row, now) => !row.withdrawn_at && !row.graded_at && row.target_date <= utcDay(now);
 
 // The site runs before backend/sql/my_page.sql has been run: Postgres and PostgREST each have a code for that.
 const isNotSetUp = (error) => ['42P01', 'PGRST205'].includes(error?.code);
@@ -56,12 +58,22 @@ function toRow(row, isWaiting = false) {
   };
 }
 
-/** The results of one stock's calls, or `null` when its prices or its splits are not known. */
+/**
+ * `[id, what to save]` for each of these calls on one stock that has its result, or `null` when the stock's
+ * prices or its splits are not known.
+ */
 async function gradeSymbol(symbol, rows, now) {
   try {
     // A call waits until its reader comes back, and needs every split since it was made.
     const history = await fetchYahooHistory(symbol, '5y', '1d');
-    return history.splits ? gradePredictions(rows, history, now) : null;
+    if (!history.splits) return null;
+    return gradePredictions(rows, history, now).map((result) => [result.id, {
+      outcome: result.outcome,
+      actual_price: result.actualPrice,
+      actual_date: result.actualDate,
+      change_percent: result.changePercent,
+      graded_at: now.toISOString(),
+    }]);
   } catch (error) {
     console.warn('Prices unavailable for predictions on', symbol, error.message);
     return null;
@@ -90,20 +102,13 @@ router.get('/', async (req, res) => {
     if (error) throw error;
 
     const now = new Date();
-    // No exchange closes its session before this day has begun in UTC, and all have by the end of it.
     const today = utcDay(now);
-    const due = data.filter((row) => !row.withdrawn_at && !row.graded_at && row.target_date <= today);
+    const due = data.filter((row) => isDue(row, now));
     const symbols = [...new Set(due.map((row) => row.symbol))].slice(0, SYMBOL_CAP);
     const results = await mapWithin(TIME_LIMIT_MS, symbols, REQUESTS_AT_ONCE,
       (symbol) => gradeSymbol(symbol, due.filter((row) => row.symbol === symbol), now), () => null);
     const loaded = new Set(symbols.filter((_, i) => results[i]));
-    const graded = new Map(results.flatMap((result) => result ?? []).map((result) => [result.id, {
-      outcome: result.outcome,
-      actual_price: result.actualPrice,
-      actual_date: result.actualDate,
-      change_percent: result.changePercent,
-      graded_at: now.toISOString(),
-    }]));
+    const graded = new Map(results.flatMap((result) => result ?? []));
     // Awaited: on Vercel, what is not awaited can stop with the answer. A result that is not saved is found again.
     await Promise.all([...graded].map(([id, result]) => saveResult(req.user.id, id, result)));
 
@@ -177,23 +182,28 @@ router.post('/', async (req, res) => {
 
 router.post('/:id/withdraw', async (req, res) => {
   try {
-    const now = new Date();
-    const { data, error } = await calls()
-      .update({ withdrawn_at: now.toISOString() })
-      .eq('id', req.params.id)
-      .eq('user_id', req.user.id)
-      .is('withdrawn_at', null)
-      .is('graded_at', null)
-      // A call that is due stays, or a wrong one could be taken back before it is marked.
-      .gte('target_date', utcDay(now))
-      .select();
+    const { data: call, error } = await calls().select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
     if (error) throw error;
-    if (data.length) return res.json({ row: toRow(data[0]) });
+    if (!call) return res.status(404).json({ error: 'This call no longer exists.' });
 
-    const saved = await calls().select('id').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
-    if (saved.error) throw saved.error;
-    if (!saved.data) return res.status(404).json({ error: 'This call no longer exists.' });
-    res.status(409).json({ error: 'This call is no longer open, so it cannot be withdrawn. Reload the page to see it as it is now.' });
+    const now = new Date();
+    // A due call is marked first, or a wrong one could be taken back. One that cannot be marked may go: its stock
+    // may be gone for good, and the call would stay in the way of a new one.
+    const [result] = (isDue(call, now) && await gradeSymbol(call.symbol, [call], now)) || [];
+    if (result) {
+      await saveResult(req.user.id, ...result);
+    } else {
+      const withdrawn = await calls()
+        .update({ withdrawn_at: now.toISOString() })
+        .eq('id', call.id)
+        .eq('user_id', req.user.id)
+        .is('withdrawn_at', null)
+        .is('graded_at', null)
+        .select();
+      if (withdrawn.error) throw withdrawn.error;
+      if (withdrawn.data.length) return res.json({ row: toRow(withdrawn.data[0]) });
+    }
+    res.status(409).json({ error: 'This call is already marked or withdrawn. Reload the page to see it as it is now.' });
   } catch (error) {
     sendSaveError(res, error);
   }
