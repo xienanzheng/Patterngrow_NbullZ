@@ -1,7 +1,8 @@
 # How the forecast was tested
 
 The site's forecast is the last price with a range around it. This page says how that method was chosen, what it scored
-and what the test does not show. The code is in `backend/utils/predictions.js`.
+and what the test does not show. The code is in `backend/utils/predictions.js`. The [up/down model](#the-updown-model) and the
+[signal score](#the-signal-score) were tested on the same stocks.
 
 ## Rules
 
@@ -77,6 +78,44 @@ to nine digits.
 - Only US stocks were tested, always from finished days. Funds, coins, foreign listings and forecasts made during a session
   were not.
 - Prices are adjusted for splits and leave out dividends.
+
+## The up/down model
+
+The site used to show a "chance of a rise" over the next 5 trading days, from `backend/utils/classifier.js`. It was tested as it
+was; nothing was tuned. The rule was written before any result: the chance stays on the page only if, on the second group of
+stocks from January 2022 on, its Brier score is lower than both of these by more than chance:
+
+- always saying 50%;
+- always saying 53%, the share of rises in the first group up to 2021.
+
+The Brier score is the squared distance between the stated chance and what happened (1 for a rise, 0 for none). Lower is better.
+
+| 14,000 forecasts, 3 January 2022 to 11 December 2026 | Brier score | Up/down model against it |
+|---|---|---|
+| Up/down model | 0.277 | |
+| Always 50% | 0.250 | worse by 0.027 (0.022 to 0.033) |
+| Always 53% | 0.251 | worse by 0.026 (0.022 to 0.032) |
+
+It was right 49.0% of the time and always saying "up" was right 49.4%, a difference that chance can explain. When it said 65%
+or more, on average 74%, prices rose 49% of the time. It is therefore gone from the stock page, the scan, the assistant and
+the record. Only Evaluate Models still shows it, as not used, beside how it did on the stock.
+
+## The signal score
+
+The score was also tested as it is, with the default weights, and nothing was tuned. The rule was written before any result: the
+page may suggest that the score says something about later prices only if, after 20 or 60 days, one of these is above zero by
+more than chance:
+
+- the rank correlation between the scores and the later moves of the stocks on one day: 1 if the higher score always rose more, 0
+  if the two have nothing to do with each other;
+- the average later move of the stocks rated Buy less that of the stocks rated Sell on the same day.
+
+| 13,328 scores, 3 January 2022 to 17 September 2026 | After 5 days | After 20 days | After 60 days |
+|---|---|---|---|
+| Rank correlation | 0.007 (−0.013 to 0.034) | 0.005 (−0.014 to 0.028) | −0.003 (−0.023 to 0.021) |
+| Buy less Sell | +0.24% (−0.05 to +0.62) | +0.46% (−0.26 to +1.35) | +0.32% (−0.64 to +1.54) |
+
+All six are within chance. The score describes how the price has moved, and the page says so.
 
 ## Stocks
 
