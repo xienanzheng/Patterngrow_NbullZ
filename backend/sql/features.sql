@@ -82,3 +82,10 @@ create table if not exists public.positions (
 alter table public.positions add column if not exists updated_at timestamptz;
 create index if not exists positions_user_idx on public.positions (user_id);
 alter table public.positions enable row level security;
+
+-- Only the backend uses these tables. Row-level security with no policies hides every row from the public
+-- keys but does not cover TRUNCATE, and a new table no longer gets the backend's grants by itself.
+revoke all on public.forecast_log, public.alerts, public.alert_events, public.broker_connections, public.positions
+  from anon, authenticated;
+grant select, insert, update, delete on public.forecast_log, public.alerts, public.alert_events, public.broker_connections, public.positions
+  to service_role;
