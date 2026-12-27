@@ -6,9 +6,10 @@ import { mapWithin } from '../utils/mapWithLimit.js';
 import { normalizeSymbol } from '../utils/marketData.js';
 import { isStale } from '../utils/modelOutputs.js';
 import { homeStocksLimiter } from '../utils/rateLimits.js';
-import { isNotSetUp, sendServerError } from '../utils/routeErrors.js';
+import { isNotSetUp, sendServerError, warnNotSetUp } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { watchlistSymbols } from '../utils/watchlistRows.js';
+import { within } from '../utils/within.js';
 
 const router = express.Router();
 
@@ -20,11 +21,12 @@ const ALERT_CAP = 20;
 const REQUESTS_AT_ONCE = 6;
 // As on the watchlist: a slow provider must not use up the time of the whole function.
 const TIME_LIMIT_MS = 25_000;
+const QUERY_LIMIT_MS = 5_000;
 
 const daysBefore = (now, days) => new Date(now - days * DAY_MS).toISOString();
 
 async function read(query) {
-  const { data, error } = await query.abortSignal(AbortSignal.timeout(5_000));
+  const { data, error } = await query.abortSignal(AbortSignal.timeout(QUERY_LIMIT_MS));
   if (error) throw error;
   return data;
 }
@@ -38,6 +40,12 @@ async function loadVisit(userId) {
 
 /** Whether the last visit is over: the page has not been opened for 30 minutes, or never. */
 const isOver = (visit, now) => now - new Date(visit.last_seen_at) > VISIT_MS;
+
+async function loadWatchlist(userId) {
+  const list = await within(QUERY_LIMIT_MS, watchlistSymbols(userId), null);
+  if (!list) throw new Error('no answer in time');
+  return list;
+}
 
 async function loadAlerts(userId, since) {
   const rows = await read(supabaseAdmin
@@ -80,7 +88,7 @@ router.get('/', async (req, res) => {
 
     const [visit, { symbols }] = await Promise.all([
       part('visit', loadVisit(userId), NO_VISIT),
-      part('watchlist', watchlistSymbols(userId), { symbols: [] }),
+      part('watchlist', loadWatchlist(userId), { symbols: [] }),
     ]);
     const since = isOver(visit, now) ? visit.last_seen_at : visit.previous_seen_at;
 
@@ -121,6 +129,7 @@ router.post('/seen', async (req, res) => {
     res.status(204).send();
   } catch (error) {
     if (!isNotSetUp(error)) return sendServerError(res, error);
+    warnNotSetUp(req, error);
     res.status(503).json({ error: 'Visits are not set up on this site yet, so this one was not saved.', code: 'NOT_SET_UP' });
   }
 });

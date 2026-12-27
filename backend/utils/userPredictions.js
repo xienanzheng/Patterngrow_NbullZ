@@ -1,6 +1,6 @@
 // A reader's own calls that a stock goes up or down. They are marked by the rules of the saved forecasts.
 
-import { gradeSnapshots } from './accountability.js';
+import { gradeSnapshots, sharesSince, splitDays } from './accountability.js';
 
 /** In trading days: 1 week, 1 month and 3 months. */
 export const HORIZONS = [5, 20, 60];
@@ -15,12 +15,14 @@ export function gradePredictions(rows, history, now) {
     // Only the side counts: a call says nothing about how far the price goes.
     base: row.start_price * (row.direction === 'up' ? 1.01 : 0.99),
   }));
-  return gradeSnapshots(snapshots, history, now).rows.map(({ model, directionHit, lastClose, actual, actualDate }) => ({
+  const splits = splitDays(history.splits, history.at(-1));
+  return gradeSnapshots(snapshots, history, now).rows.map(({ model, directionHit, snapshotDate, lastClose, actual, actualDate }) => ({
     id: model,
     outcome: directionHit == null ? 'unchanged' : directionHit ? 'right' : 'wrong',
-    actualPrice: actual,
+    // In the shares of the call, as its start price is.
+    actualPrice: actual * sharesSince(splits, snapshotDate),
     actualDate,
-    // From the start price in today's shares, so a split is no change.
+    // Both of these are in today's shares, so a split is no change.
     changePercent: ((actual - lastClose) / lastClose) * 100,
   }));
 }

@@ -1,11 +1,13 @@
 import express from 'express';
+import { sharesSince, splitDays } from '../utils/accountability.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { hasClose, sessionDate } from '../utils/backtesting.js';
 import { mapWithin } from '../utils/mapWithLimit.js';
 import { fetchYahooHistory, normalizeSymbol } from '../utils/marketData.js';
 import { getSecondOpinion, isFollowedBy } from '../utils/modelOutputs.js';
 import { predictionsLimiter } from '../utils/rateLimits.js';
-import { isNotSetUp, sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
+import { createRequestCache } from '../utils/requestCache.js';
+import { isNotSetUp, sendMarketDataError, sendServerError, warnNotSetUp } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { LOADABLE_SYMBOL } from '../utils/symbolSearch.js';
 import { addTradingDays, tradingCalendar } from '../utils/tradingDays.js';
@@ -17,6 +19,7 @@ router.use(requireAuth, predictionsLimiter);
 
 const ROW_CAP = 200;
 const OPEN_CAP = 100;
+const PAGE_ROWS = 1000; // the most PostgREST gives in one answer
 const NOTE_LENGTH = 280;
 const HORIZON_NAMES = { 5: '1 week', 20: '1 month', 60: '3 month' };
 
@@ -24,6 +27,10 @@ const HORIZON_NAMES = { 5: '1 week', 20: '1 month', 60: '3 month' };
 const SYMBOL_CAP = 20;
 const REQUESTS_AT_ONCE = 6;
 const TIME_LIMIT_MS = 20_000;
+const CACHE_TTL_MS = 5 * 60_000;
+
+// Five years of a stock are about 300 kB.
+const cached = createRequestCache({ maxEntries: 100 });
 
 const calls = () => supabaseAdmin.from('user_predictions');
 const utcDay = (now) => now.toISOString().slice(0, 10);
@@ -32,6 +39,7 @@ const isDue = (row, now) => !row.withdrawn_at && !row.graded_at && row.target_da
 
 function sendSaveError(res, error) {
   if (!isNotSetUp(error)) return sendServerError(res, error);
+  warnNotSetUp(res.req, error);
   return res.status(503).json({ error: 'Predictions are not set up on this site yet, so nothing was saved.', code: 'NOT_SET_UP' });
 }
 
@@ -55,21 +63,29 @@ function toRow(row, isWaiting = false) {
   };
 }
 
+async function loadPrices(symbol) {
+  // A price that was not final at this moment is not final either when it is read from the cache later on.
+  const now = new Date();
+  // A call waits until its reader comes back, and needs every split since it was made.
+  return { history: await fetchYahooHistory(symbol, '5y', '1d'), now };
+}
+
+const keptPrices = (symbol) => cached(symbol, () => loadPrices(symbol), () => CACHE_TTL_MS);
+
 /**
  * `[id, what to save]` for each of these calls on one stock that has its result, or `null` when the stock's
  * prices or its splits are not known.
  */
-async function gradeSymbol(symbol, rows, now) {
+async function gradeSymbol(symbol, rows, load) {
   try {
-    // A call waits until its reader comes back, and needs every split since it was made.
-    const history = await fetchYahooHistory(symbol, '5y', '1d');
+    const { history, now } = await load(symbol);
     if (!history.splits) return null;
     return gradePredictions(rows, history, now).map((result) => [result.id, {
       outcome: result.outcome,
       actual_price: result.actualPrice,
       actual_date: result.actualDate,
       change_percent: result.changePercent,
-      graded_at: now.toISOString(),
+      graded_at: new Date().toISOString(),
     }]);
   } catch (error) {
     console.warn('Prices unavailable for predictions on', symbol, error.message);
@@ -88,33 +104,61 @@ async function saveResult(userId, id, result) {
   if (error) console.warn('Prediction result not saved:', error.message);
 }
 
+async function read(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data;
+}
+
+/** What the summary needs of every call the user ever made. A new call goes to the end, so it moves no other to another page. */
+async function loadEveryCall(userId) {
+  const rows = [];
+  let page;
+  do {
+    page = await read(calls()
+      .select('id, direction, second_opinion, outcome, withdrawn_at')
+      .eq('user_id', userId)
+      .order('created_at')
+      .order('id')
+      .range(rows.length, rows.length + PAGE_ROWS - 1));
+    rows.push(...page);
+  } while (page.length === PAGE_ROWS);
+  return rows;
+}
+
 router.get('/', async (req, res) => {
   try {
-    const { data, error } = await calls()
-      .select('*')
-      .eq('user_id', req.user.id)
-      .order('created_at', { ascending: false })
-      .limit(ROW_CAP);
-    if (isNotSetUp(error)) return res.json({ rows: [], summary: summarise([]), notSetUp: true });
-    if (error) throw error;
+    const userId = req.user.id;
+    const today = utcDay(new Date());
+    const [newest, due, every] = await Promise.all([
+      read(calls().select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(ROW_CAP)),
+      read(calls().select('*').eq('user_id', userId).is('withdrawn_at', null).is('graded_at', null).lte('target_date', today).limit(OPEN_CAP)),
+      loadEveryCall(userId),
+    ]);
 
-    const now = new Date();
-    const today = utcDay(now);
-    const due = data.filter((row) => isDue(row, now));
-    const symbols = [...new Set(due.map((row) => row.symbol))].slice(0, SYMBOL_CAP);
+    // Starts at any of the stocks, or those without prices could keep their places for good.
+    const dueSymbols = [...new Set(due.map((row) => row.symbol))];
+    const start = Math.floor(Math.random() * dueSymbols.length);
+    const symbols = [...dueSymbols.slice(start), ...dueSymbols.slice(0, start)].slice(0, SYMBOL_CAP);
     const results = await mapWithin(TIME_LIMIT_MS, symbols, REQUESTS_AT_ONCE,
-      (symbol) => gradeSymbol(symbol, due.filter((row) => row.symbol === symbol), now), () => null);
+      (symbol) => gradeSymbol(symbol, due.filter((row) => row.symbol === symbol), keptPrices), () => null);
     const loaded = new Set(symbols.filter((_, i) => results[i]));
     const graded = new Map(results.flatMap((result) => result ?? []));
     // Awaited: on Vercel, what is not awaited can stop with the answer. A result that is not saved is found again.
-    await Promise.all([...graded].map(([id, result]) => saveResult(req.user.id, id, result)));
+    await Promise.all([...graded].map(([id, result]) => saveResult(userId, id, result)));
 
     // On the due day itself the session may still be open, which only its prices tell.
     const isWaiting = (row) => row.target_date < today || (row.target_date === today && !loaded.has(row.symbol));
-    const rows = data.map((row) => toRow({ ...row, ...graded.get(row.id) }, isWaiting(row)));
-    res.json({ rows, summary: summarise(rows) });
+    const withResult = (row) => toRow({ ...row, ...graded.get(row.id) }, isWaiting(row));
+    res.json({
+      rows: newest.map(withResult),
+      summary: summarise(every.map(withResult)),
+      older: Math.max(0, every.length - ROW_CAP),
+    });
   } catch (error) {
-    sendServerError(res, error);
+    if (!isNotSetUp(error)) return sendServerError(res, error);
+    warnNotSetUp(req, error);
+    res.json({ rows: [], summary: summarise([]), notSetUp: true, older: 0 });
   }
 });
 
@@ -156,13 +200,15 @@ router.post('/', async (req, res) => {
     // The browser says what is called. The price and the dates are looked up here, so nobody can call yesterday's move.
     const latest = history.findLast(hasClose);
     const priceDate = sessionDate(latest);
+    // Yahoo restates every price as soon as it lists a split, also one for a day after the last price.
+    const splits = splitDays(history.splits ?? [], latest);
     const { data, error } = await calls().insert({
       user_id: req.user.id,
       symbol,
       direction,
       horizon: horizonDays,
       price_date: priceDate,
-      start_price: latest.close,
+      start_price: latest.close * sharesSince(splits, priceDate),
       target_date: addTradingDays(priceDate, horizonDays, tradingCalendar(history)),
       note: note.trim() || null,
       second_opinion: await secondOpinionFor(req.user.id, symbol, horizonDays),
@@ -180,13 +226,14 @@ router.post('/', async (req, res) => {
 router.post('/:id/withdraw', async (req, res) => {
   try {
     const { data: call, error } = await calls().select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
-    if (error) throw error;
+    // 22P02: the ID is no UUID, so no call has it.
+    if (error && error.code !== '22P02') throw error;
     if (!call) return res.status(404).json({ error: 'This call no longer exists.' });
 
     const now = new Date();
     // A due call is marked first, or a wrong one could be taken back. One that cannot be marked may go: its stock
     // may be gone for good, and the call would stay in the way of a new one.
-    const [result] = (isDue(call, now) && await gradeSymbol(call.symbol, [call], now)) || [];
+    const [result] = (isDue(call, now) && await gradeSymbol(call.symbol, [call], loadPrices)) || [];
     if (result) {
       await saveResult(req.user.id, ...result);
     } else {

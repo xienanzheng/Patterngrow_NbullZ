@@ -140,13 +140,18 @@ describe('settings that follow the account', () => {
     vi.spyOn(supabaseAdmin, 'from').mockImplementation(table);
   });
 
-  const settings = async (test, user = 'user-1') => {
+  const answer = async (test, user = 'user-1') => {
     const { status, body } = await test.set('Authorization', `Bearer ${user}`);
     expect(status).toBe(200);
-    return body.preferences;
+    return body;
   };
-  const load = (user) => settings(request(app).get('/api/user/preferences'), user);
-  const save = (body, user) => settings(request(app).put('/api/user/preferences').send(body), user);
+  const put = (body) => answer(request(app).put('/api/user/preferences').send(body));
+  const load = async (user) => (await answer(request(app).get('/api/user/preferences'), user)).preferences;
+  const save = async (body) => {
+    const { preferences, ...rest } = await put(body);
+    expect(rest).toEqual({}); // nothing was left out
+    return preferences;
+  };
   const NOTHING_SAVED = {
     last_symbol: null, last_range: null, selected_indicators: null, forecast_model: null, initial_capital: null,
     horizon_days: null, second_opinion: null, strategy: null, score_weights: null,
@@ -193,13 +198,20 @@ describe('settings that follow the account', () => {
     }
   });
 
-  it('saves and reads the first settings in a database without the new columns', async () => {
+  it('saves and reads the first settings in a database without the new columns, and says that the others were left out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     columns = FIRST_COLUMNS;
     const first = { last_symbol: 'MSFT', last_range: '6mo', selected_indicators: ['sma'], forecast_model: 'steady', initial_capital: 25_000 };
-    expect(await save({
+    expect(await put({
       lastSymbol: 'MSFT', lastRange: '6mo', selectedIndicators: ['sma'], forecastModel: 'steady', initialCapital: 25_000,
       horizonDays: 5, secondOpinion: true, strategy: 'rsi', scoreWeights: WEIGHTS,
-    })).toEqual(first);
+    })).toEqual({ preferences: first, notSetUp: true });
+    expect(warn.mock.calls).toEqual([
+      ['PUT /api/user/preferences is not set up (PGRST204):', "Could not find a column of 'user_preferences' in the schema cache"],
+    ]);
     expect(await load()).toEqual(first);
+    // Without one of the others nothing is left out.
+    expect(await save({ lastSymbol: 'KO' })).toEqual({ ...first, last_symbol: 'KO' });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

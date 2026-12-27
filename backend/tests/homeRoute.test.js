@@ -6,7 +6,7 @@ import { supabaseAdmin } from '../utils/supabaseClient.js';
 let user; // another one for every test, because requests are limited by account
 let userCount = 0;
 let tables;
-let failures; // 'select alert_events': the error it gives
+let failures; // 'select alert_events': the error it gives, or a promise that the answer waits for
 let selected; // the columns asked for, by table
 let asked; // the tickers asked for, by table
 
@@ -27,9 +27,9 @@ function table(name) {
   let values;
   let owner = null;
   const where = (test) => { found = found.filter(test); return query; };
-  const run = () => {
+  const run = async () => {
     if (ACCOUNT_TABLES.includes(name) && (action === 'upsert' ? values.user_id : owner) !== user) throw new Error(`${action} ${name} for any user`);
-    const error = failures[`${action} ${name}`];
+    const error = await failures[`${action} ${name}`];
     if (error) return { data: null, error };
     if (action === 'upsert') {
       const row = tables[name].find((other) => other.user_id === user);
@@ -234,6 +234,21 @@ describe('GET /api/home when a table cannot be read', () => {
     expect(JSON.stringify(body)).not.toContain('secret-host');
   });
 
+  it('gives up on a watchlist that does not answer within five seconds, and has the rest', async () => {
+    const now = new Date('2026-12-29T17:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now });
+    const reached = Promise.withResolvers();
+    Object.defineProperty(failures, 'select watchlists', { get: () => { reached.resolve(); return new Promise(() => {}); } });
+    let answered = false;
+    const response = load().finally(() => { answered = true; });
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(4_999);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await response).toEqual({ ...WHOLE, saved: {}, missing: ['watchlist'] });
+  });
+
   it('answers when nothing can be read', async () => {
     for (const name of Object.keys(tables)) failures[`select ${name}`] = { message: 'timed out' };
     const { missing, ...rest } = await load();
@@ -307,6 +322,7 @@ describe('POST /api/home/seen', () => {
     const response = await seen();
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: 'Visits are not set up on this site yet, so this one was not saved.', code: 'NOT_SET_UP' });
+    expect(console.warn.mock.calls).toEqual([[`POST /api/home/seen is not set up (${error.code}):`, error.message]]);
   });
 
   it('names no table when the database fails, and saves no guess about the last visit', async () => {
@@ -339,9 +355,9 @@ describe('GET /api/home/stocks', () => {
     });
   });
   const row = (symbol, changes) => ({
-    symbol, status: 'ok', price: 102, changePercent: 2, currency: 'USD', asOf: '2026-12-29T14:30:00.000Z', usualMovePercent: null, ranges: null, ...changes,
+    symbol, status: 'ok', price: 102, changePercent: 2, currency: 'USD', asOf: '2026-12-29T14:30:00.000Z', usualMovePercent: null, ranges: null, splits: [], ...changes,
   });
-  const blank = { price: null, changePercent: null, currency: null, asOf: null };
+  const blank = { price: null, changePercent: null, currency: null, asOf: null, splits: null };
 
   it('has each of the reader\'s own stocks, and a bad one does not hold up the others', async () => {
     follow('HOMEGONE', 'HOMEDOWN', 'BF.B', 'HOMEA');

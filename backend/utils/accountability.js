@@ -59,18 +59,23 @@ function summarise(rows) {
   };
 }
 
+/** Splits as a history lists them, by the exchange's own day. `bar` is any bar of that history, for its time zone. */
+export const splitDays = (splits, bar) => splits.map(({ date, ratio }) => ({ date: sessionDate({ ...bar, date }), ratio }));
+
+/** How many shares of today one share of `day` has become. `splits` are from splitDays. */
+export const sharesSince = (splits, day) => splits.filter(({ date }) => date > day).reduce((product, { ratio }) => product * ratio, 1);
+
 /**
  * Compares saved forecasts, newest first, with what happened. `history` is daily and carries its `splits`.
  * A forecast counts once its target session has closed, and each model once per price date.
  */
 export function gradeSnapshots(snapshots, history, now = new Date()) {
-  const latest = history.at(-1);
   const calendar = tradingCalendar(history);
   const sessions = history.map(sessionDate);
   const closes = new Map(history.filter((bar) => hasClose(bar) && isFinishedSession(bar, now))
     .map((bar) => [sessionDate(bar), Number(bar.close)]));
   const closedDays = [...closes.keys()];
-  const splits = history.splits.map(({ date, ratio }) => ({ day: sessionDate({ ...latest, date }), ratio }));
+  const splits = splitDays(history.splits, history.at(-1));
   const counted = new Set();
   const rows = [];
 
@@ -90,7 +95,7 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
     if (!actualDate) return;
 
     // Yahoo restates every earlier price after a split; what was saved is still in the shares of its day.
-    const ratio = splits.filter(({ day }) => day > priceDate).reduce((product, split) => product * split.ratio, 1);
+    const ratio = sharesSince(splits, priceDate);
     const restated = (value) => (value == null ? null : Number(value) / ratio);
     const [lastClose, base, lower, upper] = [snap.last_close, snap.base, snap.lower, snap.upper].map(restated);
     const actual = closes.get(actualDate);

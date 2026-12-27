@@ -62,10 +62,18 @@ describe('gradePredictions', () => {
     const splits = [{ date: `${day}T14:30:00.000Z`, ratio: 10 }];
     const outcome = (close, direction = 'up') => gradePredictions([call({ start_price: 1200, direction })],
       daily('2026-01-02', '2026-02-27', { '2026-01-12': close }, { splits }), LATER)[0];
-    expect(outcome(126)).toEqual({ id: 'call-1', outcome: 'right', actualPrice: 126, actualDate: '2026-01-12', changePercent: 5 });
+    // In the shares of the call, as its start price: 126 today was 1,260 then.
+    expect(outcome(126)).toEqual({ id: 'call-1', outcome: 'right', actualPrice: 1260, actualDate: '2026-01-12', changePercent: 5 });
     expect(outcome(126, 'down').outcome).toBe('wrong');
     expect(outcome(114)).toMatchObject({ outcome: 'wrong', changePercent: -5 });
     expect(outcome(120)).toMatchObject({ outcome: 'unchanged', changePercent: 0 });
+  });
+
+  it('counts every split since the call, and none before it', () => {
+    const splits = [['2026-01-05', 2], ['2026-01-08', 3], ['2026-02-10', 0.5]].map(([day, ratio]) => ({ date: `${day}T14:30:00.000Z`, ratio }));
+    // 150 of the first day is 100 today: three shares for one, then one for two.
+    const [result] = gradePredictions([call({ start_price: 150 })], daily('2026-01-02', '2026-02-27', { '2026-01-12': 110 }, { splits }), LATER);
+    expect(result).toEqual({ id: 'call-1', outcome: 'right', actualPrice: 165, actualDate: '2026-01-12', changePercent: 10 });
   });
 
   it('counts a call made at a weekend from Friday', () => {

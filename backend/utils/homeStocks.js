@@ -1,3 +1,4 @@
+import { splitDays } from './accountability.js';
 import { loadModelHistory } from './computeSignals.js';
 import { predictFuturePrices } from './predictions.js';
 import { createRequestCache } from './requestCache.js';
@@ -7,7 +8,7 @@ import { HORIZONS } from './userPredictions.js';
 
 const CACHE_TTL_MS = 5 * 60_000;
 const USUAL_DAYS = 60;
-const BLANK = { price: null, changePercent: null, currency: null, asOf: null, usualMovePercent: null, ranges: null };
+const BLANK = { price: null, changePercent: null, currency: null, asOf: null, usualMovePercent: null, ranges: null, splits: null };
 
 const cached = createRequestCache({ maxEntries: 500 });
 
@@ -32,7 +33,7 @@ function forecastRanges(history) {
 async function loadStock(symbol) {
   if (!LOADABLE_SYMBOL.test(symbol)) return { status: 'not_found', ...BLANK };
   try {
-    const { history, changePercent } = await loadModelHistory(symbol);
+    const { history, changePercent, splits } = await loadModelHistory(symbol);
     const latest = history.at(-1);
     return {
       status: 'ok',
@@ -42,6 +43,7 @@ async function loadStock(symbol) {
       asOf: latest.date,
       usualMovePercent: usualMove(history),
       ranges: forecastRanges(history),
+      splits: splits ? splitDays(splits, latest) : null,
     };
   } catch (error) {
     // The provider still knows some delisted tickers. Without a price in a year they are gone all the same.

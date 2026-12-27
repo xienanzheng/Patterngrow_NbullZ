@@ -136,6 +136,8 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 
    Then run `backend/sql/user_preferences.sql` for the dashboard's saved settings (last stock, period, indicators). It changes nothing where that table exists. Without it the dashboard works on its defaults.
 
+   After that, run `backend/sql/my_page.sql` for My page. It is safe to run again. Without it no prediction can be saved. The horizon, the strategy, the score weights and whether the second opinion is shown are not kept in the account, and "Since your last visit" always shows the alerts of the last seven days.
+
 3. **Service key** – store the service-role key in Vercel / backend `.env` only.
 4. **Sign-ups** – with Google sign-in on, anybody can make an account. If the site is only for you, sign in once yourself and then turn off new sign-ups (Authentication, Sign In / Providers, "Allow new users to sign up"). If others may join, set `OWNER_USER_IDS` to your user ID, on the server and as a repository secret. Then Telegram and the [daily job](jobs/daily) follow only your watchlist and alerts. Unset, they follow everybody's.
 
@@ -212,13 +214,13 @@ cd backend
 npm test   # vitest: auth, rate-limited routes, simulation, models, evaluation, classifier
 ```
 
-`tests/setupSql.test.js` runs two of the SQL files in a real Postgres. It is skipped unless `PGLITE` is the path of [PGlite](https://pglite.dev)'s `dist/index.js`, which is not a dependency.
+`tests/setupSql.test.js` runs four of the SQL files in a real Postgres. It is skipped unless `PGLITE` is the path of [PGlite](https://pglite.dev)'s `dist/index.js`, which is not a dependency.
 
 ## Notes
 
 - The Streamlit workspace has been removed. All analytics logic was translated to JavaScript (`backend/utils/computeSignals.js` and friends) and reused by the frontend through REST calls.
 - The frontend retains client-side indicator overlays for responsive charting while the backend handles data retrieval, signal generation, forecasting, Supabase-authenticated watchlist CRUD, and a textual technical summary surfaced on the dashboard.
-- The dashboard includes tabs for market overview, an advanced backtesting lab, and the "Mini NZ Assistant" AI chat (OpenAI/Gemini) powered by the `/api/analytics/chat` endpoint.
+- The dashboard opens on My page: what is new since the last visit, the reader's own stocks, holdings, predictions and preferences, and the markets. The Stock tab shows one stock. Other tabs include an advanced backtesting lab and the "Mini NZ Assistant" AI chat (OpenAI/Gemini) powered by the `/api/analytics/chat` endpoint.
 - `vercel.json` maps `/api/*` requests to the Express backend and serves the Vite build output from `frontend/dist`.
 - **Metadata Explorer**: only the two administrator routes write to `ticker_metadata`; `/insights` shows what Yahoo knows about any other ticker without saving it. `/api/analytics/metadata` returns prototype/periphery scores, region rules, and facet tags (sector, region, market cap bucket, risk bucket, style factors). The tab lists these companies with filters; the scores were typed in by hand and are not shown. No extra env vars are required for this; data is bundled in `backend/utils/metadata.js`.
 

@@ -2,7 +2,7 @@ import express from 'express';
 import { DEFAULT_ENSEMBLE_WEIGHTS, STRATEGIES } from '../utils/backtesting.js';
 import { normalizeSymbol } from '../utils/marketData.js';
 import { FORECAST_MODEL, resolveForecastModel } from '../utils/predictions.js';
-import { sendServerError } from '../utils/routeErrors.js';
+import { isNotSetUp, sendServerError, warnNotSetUp } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { LOADABLE_SYMBOL } from '../utils/symbolSearch.js';
@@ -88,10 +88,14 @@ router.put('/', async (req, res) => {
       .select('*')
       .single();
     let { data, error } = await save({ ...payload, ...added });
-    // PGRST204: this table does not have those columns yet. The other settings are still saved.
-    if (error?.code === 'PGRST204') ({ data, error } = await save(payload));
+    // The table does not have those columns yet. The other settings are still saved.
+    const notSetUp = isNotSetUp(error);
+    if (notSetUp) {
+      warnNotSetUp(req, error);
+      ({ data, error } = await save(payload));
+    }
     if (error) throw error;
-    res.json({ preferences: toPreferences(data) });
+    res.json({ preferences: toPreferences(data), ...(notSetUp && { notSetUp }) });
   } catch (err) {
     sendServerError(res, err);
   }

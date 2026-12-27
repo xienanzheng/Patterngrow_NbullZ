@@ -12,6 +12,17 @@ let asked; // the tickers of the price requests
 let periods; // and the range and interval of each
 let answers; // ticker: what the provider answers, a chart by default
 
+// What is kept for five minutes is kept here for each test by itself, so that all of them can use AAPL.
+vi.mock('../utils/requestCache.js', async (importOriginal) => {
+  const { createRequestCache } = await importOriginal();
+  return {
+    createRequestCache: (options) => {
+      const cached = createRequestCache(options);
+      return (key, ...rest) => cached(`${user} ${key}`, ...rest);
+    },
+  };
+});
+
 const blankCall = {
   user_id: null, symbol: 'AAPL', direction: 'up', horizon: 5, price_date: '2026-12-10', start_price: 100, target_date: '2026-12-17',
   note: null, second_opinion: null, created_at: '2026-12-10T15:00:00+00:00', withdrawn_at: null, outcome: null, actual_price: null,
@@ -21,6 +32,9 @@ const blankCall = {
 const call = (changes) => ({ ...blankCall, user_id: user, ...changes });
 const OPEN = { price_date: '2026-12-24', target_date: '2027-01-04' };
 
+// The most rows PostgREST gives in one answer.
+const ANSWER_CAP = 1000;
+
 /**
  * Answers like the database: filters, sorts, limits and saves, with the rule of one open call per stock and horizon.
  * The service key sees every account, so a query on a table of accounts has to name the user.
@@ -28,8 +42,11 @@ const OPEN = { price_date: '2026-12-24', target_date: '2027-01-04' };
 function table(name) {
   let found = [...tables[name]];
   let action = 'select';
+  let columns = '*';
   let values;
   let owner = null;
+  let [from, to] = [0, Infinity];
+  const orders = [];
   const where = (test) => { found = found.filter(test); return query; };
   const run = () => {
     if (name !== 'model_forecasts' && (action === 'insert' ? values.user_id : owner) !== user) throw new Error(`${action} ${name} for any user`);
@@ -48,14 +65,17 @@ function table(name) {
       found = [{ ...blankCall, id: 'new-call', created_at: '2026-12-26T12:00:00+00:00', ...values }];
       tables[name].push(...found);
     }
-    return { data: structuredClone(found), error: null };
+    found.sort((a, b) => orders.reduce((order, compare) => order || compare(a, b), 0));
+    const names = columns === '*' ? null : columns.split(', ');
+    const rows = found.slice(from, Math.min(to, from + ANSWER_CAP));
+    return { data: structuredClone(names ? rows.map((row) => Object.fromEntries(names.map((column) => [column, row[column]]))) : rows), error: null };
   };
   const first = async () => {
     const { data, error } = run();
     return { data: data?.[0] ?? null, error };
   };
   const query = {
-    select: () => query,
+    select: (list = '*') => { columns = list; return query; },
     insert: (row) => { action = 'insert'; values = row; return query; },
     update: (row) => { action = 'update'; values = row; return query; },
     eq: (column, value) => {
@@ -63,12 +83,14 @@ function table(name) {
       return where((row) => row[column] === value);
     },
     is: (column, value) => where((row) => row[column] === value),
+    lte: (column, value) => where((row) => row[column] <= value),
     match: (filters) => where((row) => Object.entries(filters).every(([column, value]) => row[column] === value)),
-    order: (column, { ascending }) => {
-      found.sort((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column]));
+    order: (column, { ascending = true } = {}) => {
+      orders.push((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column]));
       return query;
     },
-    limit: (count) => { found = found.slice(0, count); return query; },
+    limit: (count) => { to = count; return query; },
+    range: (first, last) => { [from, to] = [first, last + 1]; return query; },
     abortSignal: () => query,
     single: first,
     maybeSingle: first,
@@ -93,6 +115,8 @@ function chart(closes = {}, { to = '2026-12-24', zone = 'America/New_York', open
     }) }] },
   }] } });
 }
+/** What Yahoo lists for a 10 for 1 split at the opening of a day in New York. */
+const tenForOne = (day) => ({ 1: { date: Date.parse(`${day}T14:30:00Z`) / 1000, numerator: 10, denominator: 1 } });
 const DOWN = () => new Response('private upstream detail', { status: 500 });
 const UNKNOWN = () => new Response('', { status: 404 });
 /** Yahoo is down and Twelve Data answers, which does not say whether there was a split. */
@@ -190,6 +214,22 @@ describe('POST /api/predictions', () => {
   it('counts from the last day that has a price', async () => {
     answers.AAPL = () => chart({ '2026-12-23': 271, '2026-12-24': null });
     expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ priceDate: '2026-12-23', startPrice: 271, targetDate: '2026-12-31' });
+  });
+
+  it('saves the start price in the shares of its day when a split is listed for a later one', async () => {
+    // Yahoo restates every price as soon as it lists the split on Monday: this 100 was 1,000 a share on Thursday.
+    const splits = tenForOne('2026-12-28');
+    answers.AAPL = () => chart({}, { splits });
+    expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ priceDate: '2026-12-24', startPrice: 1000, targetDate: '2027-01-04' });
+    vi.setSystemTime(new Date('2027-01-05T12:00:00Z'));
+    answers.AAPL = () => chart({ '2027-01-04': 114 }, { splits, to: '2027-01-04' });
+    expect((await load()).rows[0]).toMatchObject({ status: 'right', startPrice: 1000, actualPrice: 1140, changePercent: expect.closeTo(14, 10) });
+  });
+
+  it('saves the price as it is when the provider does not list splits', async () => {
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
+    globalThis.fetch.mockImplementation(twelveDataOnly);
+    expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ priceDate: '2026-12-18', startPrice: 10 });
   });
 
   it.each([
@@ -317,11 +357,19 @@ describe('POST /api/predictions/:id/withdraw', () => {
 
   it('does not find the call of somebody else', async () => {
     tables.user_predictions = [call({ id: 'theirs', user_id: 'somebody-else', ...OPEN })];
-    for (const id of ['theirs', 'nobodys']) {
+    for (const id of ['theirs', '0a1b2c3d-0000-4000-8000-000000000001']) {
       const response = await withdraw(id);
       expect(response.status).toBe(404);
       expect(response.body).toEqual({ error: 'This call no longer exists.' });
     }
+    expect(saves).toEqual([]);
+  });
+
+  it('does not find a call by an ID that cannot be one', async () => {
+    failures['select user_predictions'] = { code: '22P02', message: 'invalid input syntax for type uuid: "nobodys"' };
+    const response = await withdraw('nobodys');
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'This call no longer exists.' });
     expect(saves).toEqual([]);
   });
 
@@ -376,6 +424,17 @@ describe('POST /api/predictions/:id/withdraw', () => {
     expect(saves).toMatchObject([{ withdrawn_at: new Date(before).toISOString() }, { outcome: 'wrong', change_percent: -10 }]);
   });
 
+  it('goes by the newest prices, not by those kept from loading the page', async () => {
+    vi.setSystemTime(new Date('2026-12-24T21:19:00Z'));
+    answers.AAPL = () => chart({ '2026-12-24': 90 });
+    tables.user_predictions = [call({ id: 'today', price_date: '2026-12-17', target_date: '2026-12-24' })];
+    expect((await load()).rows[0].status).toBe('open');
+    // A minute later the session counts as over, and a wrong call can no longer be taken back.
+    vi.setSystemTime(new Date('2026-12-24T21:20:00Z'));
+    expect((await withdraw('today')).status).toBe(409);
+    expect(saves).toMatchObject([{ id: 'today', outcome: 'wrong', actual_price: 90 }]);
+  });
+
   it('takes a due call on a stock that no longer exists, which makes room for another', async () => {
     answers.GONE = UNKNOWN;
     tables.user_predictions = [
@@ -412,20 +471,49 @@ describe('GET /api/predictions', () => {
     expect(await load()).toEqual({
       rows: [],
       summary: { open: 0, withdrawn: 0, graded: 0, right: 0, secondOpinion: { graded: 0, right: 0 }, alwaysUp: { graded: 0, right: 0 } },
+      older: 0,
     });
   });
 
-  it('gives the newest 200 calls of the reader, newest first', async () => {
-    const made = (i) => new Date(Date.parse('2026-01-01') + i * 3_600_000).toISOString();
-    tables.user_predictions = [
-      ...Array.from({ length: 201 }, (_, i) => call({ id: `call-${i}`, created_at: made(i), withdrawn_at: made(i) })),
-      call({ id: 'theirs', user_id: 'somebody-else' }),
-    ];
-    const { rows, summary } = await load();
+  /** Withdrawn calls, one an hour from the first of January, so older than any other call here. */
+  const withdrawnCalls = (length) => Array.from({ length }, (_, i) => {
+    const made = new Date(Date.parse('2026-01-01') + i * 3_600_000).toISOString();
+    return call({ id: `call-${i}`, created_at: made, withdrawn_at: made });
+  });
+
+  it('gives the newest 200 calls of the reader, newest first, and says how many are older', async () => {
+    tables.user_predictions = [...withdrawnCalls(203), call({ id: 'theirs', user_id: 'somebody-else' })];
+    const { rows, summary, older } = await load();
     expect(rows).toHaveLength(200);
-    expect([rows[0].id, rows.at(-1).id]).toEqual(['call-200', 'call-1']);
-    expect(summary.withdrawn).toBe(200);
+    expect([rows[0].id, rows.at(-1).id]).toEqual(['call-202', 'call-3']);
+    expect([summary.withdrawn, older]).toEqual([203, 3]);
     expect(asked).toEqual([]);
+  });
+
+  it('counts every call the reader ever made in the summary', async () => {
+    const marked = { graded_at: '2025-12-18T12:00:00Z', created_at: '2025-12-10T15:00:00+00:00' };
+    tables.user_predictions = [
+      ...withdrawnCalls(2300),
+      // The oldest three. The price rose, fell and rose.
+      call({ id: 'right', outcome: 'right', second_opinion: 'down', ...marked }),
+      call({ id: 'wrong', outcome: 'wrong', second_opinion: 'down', ...marked }),
+      call({ id: 'down', direction: 'down', outcome: 'wrong', ...marked }),
+    ];
+    const { rows, summary, older } = await load();
+    expect(summary).toEqual({
+      open: 0, withdrawn: 2300, graded: 3, right: 1, secondOpinion: { graded: 2, right: 1 }, alwaysUp: { graded: 3, right: 2 },
+    });
+    expect([rows.length, older]).toEqual([200, 2103]);
+  });
+
+  it('marks a due call behind 200 newer ones', async () => {
+    answers.AAPL = () => chart({ '2026-12-17': 105 });
+    tables.user_predictions = [...withdrawnCalls(200), call({ id: 'due', created_at: '2025-12-31T15:00:00+00:00' })];
+    const { rows, summary, older } = await load();
+    expect(saves).toMatchObject([{ id: 'due', outcome: 'right', actual_price: 105 }]);
+    expect(rows.map(({ id }) => id)).not.toContain('due');
+    expect(summary).toMatchObject({ open: 0, withdrawn: 200, graded: 1, right: 1 });
+    expect(older).toBe(1);
   });
 
   it('marks what is due, saves the result and shows it', async () => {
@@ -450,15 +538,16 @@ describe('GET /api/predictions', () => {
     expect(asked).toEqual(['AAPL']);
 
     // The next time the results are read, and no price is needed.
-    expect(await load()).toEqual({ rows, summary });
+    expect(await load()).toEqual({ rows, summary, older: 0 });
     expect(asked).toEqual(['AAPL']);
   });
 
   it('is not misled by a 10 for 1 split since the call', async () => {
-    const splits = { 1: { date: Date.parse('2026-12-14T14:30:00Z') / 1000, numerator: 10, denominator: 1 } };
-    answers.AAPL = () => chart({ '2026-12-17': 126 }, { splits });
+    answers.AAPL = () => chart({ '2026-12-17': 126 }, { splits: tenForOne('2026-12-14') });
     tables.user_predictions = [call({ id: 'due', start_price: 1200 })];
-    expect((await load()).rows[0]).toMatchObject({ status: 'right', actualPrice: 126, changePercent: 5 });
+    // Both prices are in the shares of the call: 126 today was 1,260 then.
+    expect((await load()).rows[0]).toMatchObject({ status: 'right', startPrice: 1200, actualPrice: 1260, changePercent: 5 });
+    expect(saves).toMatchObject([{ id: 'due', actual_price: 1260, change_percent: 5 }]);
     // A call can wait for years until its reader comes back, and every split since then counts.
     expect(periods).toEqual(['5y 1d']);
   });
@@ -508,6 +597,7 @@ describe('GET /api/predictions', () => {
     vi.setSystemTime(new Date('2026-12-24T16:00:00Z'));
     answers.AAPL = () => chart({ '2026-12-24': 90 });
     expect((await load()).rows[0].status).toBe('open');
+    vi.setSystemTime(new Date('2026-12-24T16:06:00Z'));
     answers.AAPL = DOWN;
     expect((await load()).rows[0].status).toBe('waiting');
     expect(saves).toEqual([]);
@@ -527,12 +617,49 @@ describe('GET /api/predictions', () => {
       call({ id: `week-${i}`, symbol: `MANY${i}` }), call({ id: `month-${i}`, symbol: `MANY${i}`, horizon: 20, price_date: '2026-11-18' }),
     ]).flat();
     const { rows } = await load();
-    expect(asked.toSorted()).toEqual(Array.from({ length: 20 }, (_, i) => `MANY${i}`).toSorted());
-    expect(rows.filter((row) => row.status === 'waiting').map((row) => row.id)).toEqual(['week-20', 'month-20', 'week-21', 'month-21']);
-    expect(rows.filter((row) => row.status === 'unchanged')).toHaveLength(40);
+    expect([asked.length, new Set(asked).size]).toEqual([20, 20]);
+    expect(rows.filter((row) => row.status === 'unchanged').map((row) => row.symbol).toSorted()).toEqual([...asked, ...asked].toSorted());
+    expect(rows.filter((row) => row.status === 'waiting')).toHaveLength(4);
     // The rest gets its turn the next time.
+    expect((await load()).rows.filter((row) => row.status === 'unchanged')).toHaveLength(44);
+    expect([asked.length, new Set(asked).size]).toEqual([22, 22]);
+  });
+
+  it('does not give the 20 places to the same stocks every time', async () => {
+    answers = { ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`GONE${i}`, UNKNOWN])), AAPL: () => chart({ '2026-12-17': 105 }) };
+    tables.user_predictions = Object.keys(answers).map((symbol) => call({ id: symbol, symbol }));
+    // Each load leaves out one of the 21 stocks. That it is AAPL five times is less likely than one in four million.
+    for (let i = 0; i < 5 && !saves.length; i += 1) await load();
+    expect(saves).toMatchObject([{ id: 'AAPL', outcome: 'right' }]);
+  });
+
+  it('asks for the prices of a stock once in five minutes', async () => {
+    // Without a price since the due day the call stays due.
+    answers.AAPL = () => chart({}, { to: '2026-12-15' });
+    tables.user_predictions = [call({ id: 'halted' })];
+    for (let i = 0; i < 10; i += 1) expect((await load()).rows[0].status).toBe('waiting');
+    vi.setSystemTime(new Date('2026-12-26T12:04:59Z'));
     await load();
-    expect(asked.slice(20)).toEqual(['MANY20', 'MANY21']);
+    expect(asked).toEqual(['AAPL']);
+    vi.setSystemTime(new Date('2026-12-26T12:05:01Z'));
+    answers.AAPL = DOWN;
+    await load();
+    // A failure is not kept.
+    answers.AAPL = () => chart({ '2026-12-17': 105 });
+    expect((await load()).rows[0].status).toBe('right');
+    expect(asked).toEqual(['AAPL', 'AAPL', 'AAPL']);
+  });
+
+  it('does not take a price from before the close for the last one, also when it was kept until after', async () => {
+    tables.user_predictions = [call({ id: 'today', price_date: '2026-12-17', target_date: '2026-12-24' })];
+    vi.setSystemTime(new Date('2026-12-24T21:18:00Z'));
+    answers.AAPL = () => chart({ '2026-12-24': 90 });
+    expect((await load()).rows[0].status).toBe('open');
+    answers.AAPL = () => chart({ '2026-12-24': 103 });
+    vi.setSystemTime(new Date('2026-12-24T21:22:00Z'));
+    expect((await load()).rows[0].status).toBe('open');
+    vi.setSystemTime(new Date('2026-12-24T21:24:00Z'));
+    expect((await load()).rows[0]).toMatchObject({ status: 'right', actualPrice: 103 });
   });
 
   it('stops after 20 seconds and answers with what it has', async () => {
@@ -552,17 +679,20 @@ describe('GET /api/predictions', () => {
 });
 
 describe('before backend/sql/my_page.sql has been run', () => {
-  it.each(['42P01', 'PGRST205'])('says that predictions are not set up (%s)', async (code) => {
+  it.each(['42P01', 'PGRST205', '42703', 'PGRST204'])('says that predictions are not set up, and logs it (%s)', async (code) => {
     for (const action of ['select', 'insert', 'update']) failures[`${action} user_predictions`] = { code, message: 'user_predictions is missing' };
     expect(await load()).toEqual({
       rows: [],
       summary: { open: 0, withdrawn: 0, graded: 0, right: 0, secondOpinion: { graded: 0, right: 0 }, alwaysUp: { graded: 0, right: 0 } },
       notSetUp: true,
+      older: 0,
     });
     for (const response of [await make(), await withdraw('mine')]) {
       expect(response.status).toBe(503);
       expect(response.body).toEqual({ error: 'Predictions are not set up on this site yet, so nothing was saved.', code: 'NOT_SET_UP' });
     }
+    expect(console.warn.mock.calls).toEqual(['GET /api/predictions', 'POST /api/predictions', 'POST /api/predictions/:id/withdraw']
+      .map((route) => [`${route} is not set up (${code}):`, 'user_predictions is missing']));
   });
 
   it('does not say so for other trouble with the database', async () => {

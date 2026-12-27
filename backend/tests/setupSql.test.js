@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // These run the SQL files in a real Postgres. PGlite is not a dependency, so they are skipped unless PGLITE
 // is the path of its dist/index.js:  PGLITE=/path/to/pglite/dist/index.js npx vitest run tests/setupSql.test.js
 const { PGLITE } = process.env;
 const sql = (file) => readFileSync(new URL(`../sql/${file}`, import.meta.url), 'utf8');
+
+// Every test starts its own Postgres, which takes longer than the usual five seconds on a busy computer.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 describe.skipIf(!PGLITE)('SQL for an existing database', () => {
   let db;
@@ -115,6 +118,16 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
       expect(await rows('select * from user_preferences')).toEqual([{ ...before, ...added }]);
       expect(await rows('select * from user_predictions')).toEqual([saved]);
       expect(await rules()).toEqual(firstRules);
+    });
+
+    it('has secured the calls when it stops for want of user_preferences', async () => {
+      await db.exec('drop table user_preferences');
+      const statements = sql('my_page.sql').replace(/--.*/g, '').split(';');
+      const run = async () => { for (const statement of statements) await db.exec(statement); };
+      await expect(run()).rejects.toThrow('relation "public.user_preferences" does not exist');
+      expect(await rows(`select relrowsecurity as secured from pg_class where oid = 'user_predictions'::regclass`)).toEqual([{ secured: true }]);
+      expect(await rows(`select grantee::text from information_schema.role_table_grants
+        where table_name = 'user_predictions' and grantee in ('anon', 'authenticated')`)).toEqual([]);
     });
 
     it('takes the new settings, with a horizon of 5, 20 or 60 days', async () => {

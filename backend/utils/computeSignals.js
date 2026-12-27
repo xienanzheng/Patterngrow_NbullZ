@@ -227,7 +227,7 @@ async function loadResearch(symbol, range, interval) {
   if (research.quality.status === 'unavailable') {
     throw new Error('Historical observations have no valid prices.');
   }
-  return research;
+  return { ...research, splits: loaded.splits };
 }
 
 // Finished days in `modelBasis.recentCloses`: more than any second opinion still shown is old, also for crypto,
@@ -238,11 +238,12 @@ const modelBars = (research) => research.series.filter((bar) => bar.close != nul
 
 /**
  * The daily bars behind every score, alert and forecast: one year, only days that have a price. The change of the
- * day comes with them, because it needs the days without one too.
+ * day comes with them, because it needs the days without one too. So do the stock splits, `undefined` when the
+ * provider does not list them.
  */
 export async function loadModelHistory(symbol) {
   const basis = await loadResearch(symbol, MODEL_BASIS.range, MODEL_BASIS.interval);
-  return { history: modelBars(basis), changePercent: dayChange(basis.series).changePercent };
+  return { history: modelBars(basis), changePercent: dayChange(basis.series).changePercent, splits: basis.splits };
 }
 
 // Bars from before the chart, so that the averages have settled by the first one shown.

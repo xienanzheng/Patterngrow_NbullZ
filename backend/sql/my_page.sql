@@ -29,6 +29,13 @@ create unique index if not exists user_predictions_open_idx on public.user_predi
   where withdrawn_at is null and graded_at is null;
 create index if not exists user_predictions_user_idx on public.user_predictions (user_id, created_at desc);
 
+-- Row-level security with no policies blocks the public keys. The grants are spelled out because
+-- Supabase is ending automatic grants on new tables. This comes before the change below, which stops without
+-- user_preferences.
+alter table public.user_predictions enable row level security;
+revoke all on public.user_predictions from anon, authenticated;
+grant select, insert, update, delete on public.user_predictions to service_role;
+
 -- Empty until the reader chooses something or opens My page. second_opinion is whether the TimesFM view is
 -- shown. previous_seen_at is the end of the visit before this one, where "since your last visit" starts.
 alter table public.user_preferences
@@ -38,9 +45,3 @@ alter table public.user_preferences
   add column if not exists score_weights jsonb,
   add column if not exists last_seen_at timestamptz,
   add column if not exists previous_seen_at timestamptz;
-
--- Row-level security with no policies blocks the public keys. The grants are spelled out because
--- Supabase is ending automatic grants on new tables.
-alter table public.user_predictions enable row level security;
-revoke all on public.user_predictions from anon, authenticated;
-grant select, insert, update, delete on public.user_predictions to service_role;

@@ -1,10 +1,17 @@
 # StockDashboard Backend (Streamlit has been deprecated.)
 
-Express-based API that mirrors the analytics previously implemented in Streamlit. The server exposes two route groups:
+Express-based API that mirrors the analytics previously implemented in Streamlit. The server exposes these route groups:
 
 - `GET /api/analytics/*` – market data, signal generation, forecasting, and news headlines (see `routes/analytics.js`).
 - `POST /api/analytics/chat` – lightweight proxy for OpenAI / Gemini used by the Mini NZ Assistant tab.
 - `GET|POST|DELETE /api/watchlist` – authenticated watchlist CRUD via Supabase service role (`routes/watchlist.js`).
+- `GET /api/home` – what is new since the last visit: alerts, and what the daily job saved for the user's own stocks (`routes/home.js`). A part that cannot be read is left out and named in `missing`.
+- `GET /api/home/stocks` – price, usual day, 80% ranges and `splits` of up to 60 stocks on the watchlist, kept for 5 minutes.
+- `POST /api/home/seen` – saves the time of this visit.
+- `GET|POST /api/predictions` and `POST /api/predictions/:id/withdraw` – the user's own calls that a stock goes up or down (`routes/predictions.js`). `GET` marks the calls that are due. It returns the newest 200 as `rows`, how many are left out as `older`, and a `summary` that counts all of them.
+- `GET|PUT /api/user/preferences` – the settings saved to the account (`routes/preferences.js`).
+
+The routes for My page, predictions and preferences need sign-in. Before `sql/my_page.sql` has been run, a call or a visit that cannot be saved is answered with 503 and `code: "NOT_SET_UP"`. `GET /api/predictions`, and `PUT /api/user/preferences` when it had to leave out a new setting, answer with `notSetUp: true`.
 
 ## Scripts
 
