@@ -470,13 +470,16 @@ describe('getSecFundamentals', () => {
       expect(console.warn).toHaveBeenCalledWith('SEC filings unavailable:', logged);
       expect(failed).toMatchObject({ marketCap: null, trailingEps: null, trailingPE: null, totalRevenue: null, netIncome: null, filing: null });
       expect(Object.keys(failed.reasons)).toHaveLength(5);
+      expect(failed.filingsUnavailable).toBe(true);
 
       answers[host] = working;
       const requests = fetchMock.mock.calls.length;
       await expect(get()).resolves.toEqual(failed);
       expect(fetchMock).toHaveBeenCalledTimes(requests);
       vi.advanceTimersByTime(60_000);
-      await expect(get()).resolves.toMatchObject({ marketCap: 9400 });
+      const recovered = await get();
+      expect(recovered).toMatchObject({ marketCap: 9400 });
+      expect(recovered).not.toHaveProperty('filingsUnavailable');
     });
   });
 
@@ -553,6 +556,14 @@ describe('GET /api/analytics/fundamentals', () => {
     expect(result).toMatchObject({ marketCap: null, trailingEps: null, trailingPE: null, totalRevenue: 4700 });
     expect(result.reasons).toHaveProperty('marketCap');
     expect(result.sources).not.toHaveProperty('marketCap');
+  });
+
+  it('marks figures that are blank only because the SEC cannot be read, and no others', async () => {
+    answers['www.sec.gov'] = () => json(tickers(['OTHER']));
+    expect((await fundamentals('EXMP')).fundamentals).not.toHaveProperty('filingsUnavailable');
+    vi.resetModules();
+    answers['www.sec.gov'] = () => new Response('', { status: 503 });
+    expect((await fundamentals('EXMP')).fundamentals).toMatchObject({ marketCap: null, volume: 3000, filing: null, filingsUnavailable: true });
   });
 
   it('leaves the figures as they were, and does not contact the SEC, without SEC_CONTACT', async () => {

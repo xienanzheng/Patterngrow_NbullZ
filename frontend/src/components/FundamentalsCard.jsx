@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Card, Figure, RetryButton } from './Card';
 import { getCompanyDetails, getFundamentals } from '../services/api';
-import { afterFailure, companyView } from '../utils/companyFigures';
+import { afterAnswer, afterFailure, companyView } from '../utils/companyFigures';
 import { formatDay, formatLargeMoney, formatNumber, formatPrice } from '../utils/format';
 import { BUTTON, FOCUS } from '../utils/ui';
 
@@ -76,7 +76,7 @@ export default function FundamentalsCard({ symbol, refresh = 0 }) {
     if (!symbol) return undefined;
     let cancelled = false;
     getFundamentals(symbol)
-      .then((res) => { if (!cancelled) setAnswer({ symbol, request, data: res?.fundamentals ?? null }); })
+      .then((res) => { if (!cancelled) setAnswer((previous) => afterAnswer(previous, { symbol, request }, res?.fundamentals ?? null)); })
       .catch(() => { if (!cancelled) setAnswer((previous) => afterFailure(previous, { symbol, request })); });
     return () => { cancelled = true; };
   }, [symbol, request]);

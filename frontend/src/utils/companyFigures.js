@@ -100,3 +100,9 @@ export function afterFailure(previous, { symbol, request }) {
   const kept = previous?.symbol === symbol && !companyView(previous.data).empty;
   return { symbol, request, data: kept ? previous.data : null, error: true };
 }
+
+/** The answer after a load. While the SEC cannot be read, accounts the same stock already had stay as after a failed load. */
+export function afterAnswer(previous, { symbol, request }, data) {
+  const lost = data?.filingsUnavailable && previous?.symbol === symbol && ACCOUNTS.some((key) => previous.data?.[key] != null);
+  return lost ? afterFailure(previous, { symbol, request }) : { symbol, request, data };
+}

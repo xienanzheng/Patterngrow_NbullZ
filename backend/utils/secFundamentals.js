@@ -210,7 +210,8 @@ const notCovered = (reason) => ({ ...everyFigure(null), filing: null, reasons: e
 /**
  * Figures from a company's own 10-K and 10-Q reports, in US dollars. Expects a normalised symbol, the currency of
  * its price and the splits of the past year. Never rejects. `null` when SEC_CONTACT is unset; otherwise a blank
- * figure has its cause in `reasons`.
+ * figure has its cause in `reasons`. `filingsUnavailable` is there, and true, only when the SEC could not be read:
+ * asking again later can then give the figures.
  */
 export async function getSecFundamentals(symbol, { price, currency, splits }) {
   if (!process.env.SEC_CONTACT?.trim()) return null;
@@ -249,5 +250,6 @@ export async function getSecFundamentals(symbol, { price, currency, splits }) {
     netIncome: problems.netIncome ? null : netIncome.value,
     filing,
     reasons: Object.fromEntries(Object.entries(problems).filter(([, reason]) => reason)),
+    ...(report ? {} : { filingsUnavailable: true }),
   };
 }

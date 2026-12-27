@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { afterFailure, companyView } from '../../frontend/src/utils/companyFigures.js';
+import { afterAnswer, afterFailure, companyView } from '../../frontend/src/utils/companyFigures.js';
 
 // The usual answer: prices from Yahoo, accounts from the company's report.
 const filed = (change = {}) => ({
@@ -106,5 +106,33 @@ describe('company figures that could not be loaded again', () => {
     for (const before of [null, { symbol: 'MSFT', data: filed() }, { symbol: 'AAPL', data: null }, { symbol: 'AAPL', data: { currency: 'USD', reasons: {} } }]) {
       expect(afterFailure(before, failed)).toEqual({ ...failed, data: null, error: true });
     }
+  });
+});
+
+describe('company figures loaded while the SEC cannot be read', () => {
+  const now = { symbol: 'AAPL', request: 'AAPL 1 0' };
+  const reason = 'SEC filings are unavailable right now.';
+  const none = { marketCap: null, trailingPE: null, trailingEps: null, totalRevenue: null, netIncome: null };
+  const blank = filed({ ...none, filing: null, filingsUnavailable: true, reasons: Object.fromEntries(Object.keys(none).map((key) => [key, reason])) });
+  const before = { symbol: 'AAPL', request: 'AAPL 0 0', data: filed() };
+
+  it('do not replace the ones the stock already had', () => {
+    const kept = afterAnswer(before, now, blank);
+    expect(kept).toEqual({ ...now, data: before.data, error: true });
+    expect(afterAnswer(kept, { ...now, request: 'AAPL 1 1' }, blank)).toEqual({ ...now, request: 'AAPL 1 1', data: before.data, error: true });
+    expect(afterAnswer(kept, { ...now, request: 'AAPL 1 2' }, filed({ marketCap: 4e12 }))).toEqual({ ...now, request: 'AAPL 1 2', data: filed({ marketCap: 4e12 }) });
+  });
+
+  it('are shown with the reason when there is nothing of this stock to keep', () => {
+    for (const previous of [null, { symbol: 'MSFT', data: filed() }, { symbol: 'AAPL', data: null }, { symbol: 'AAPL', data: blank }]) {
+      expect(afterAnswer(previous, now, blank)).toEqual({ ...now, data: blank });
+    }
+    expect(companyView(blank).reason).toBe(reason);
+  });
+
+  it('are blank for good when the cause is not a passing one, such as a split', () => {
+    const split = filed({ ...none, reasons: { marketCap: 'The stock has split since these figures were filed.' } });
+    expect(afterAnswer(before, now, split)).toEqual({ ...now, data: split });
+    expect(afterAnswer(before, now, null)).toEqual({ ...now, data: null });
   });
 });
