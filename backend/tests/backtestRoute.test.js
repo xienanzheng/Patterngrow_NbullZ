@@ -25,6 +25,7 @@ vi.mock('../utils/marketData.js', async (importOriginal) => ({
 }));
 
 const app = (await import('../index.js')).default;
+const { SymbolNotFoundError } = await import('../utils/marketData.js');
 // The route allows 10 runs a minute per address, so each run comes from its own.
 let caller = 0;
 const run = (body) => request(app).post('/api/backtests/run').set('X-Forwarded-For', `10.0.0.${(caller += 1)}`).send({
@@ -48,6 +49,16 @@ describe('POST /api/backtests/run', () => {
     expect(res.body.benchmark.metrics.totalReturn).toBeGreaterThan(40);
     expect(res.body.benchmark.trades).toHaveLength(1);
     expect(res.body.benchmark.trades[0].type).toBe('BUY');
+  });
+
+  it('tells an unknown ticker from a silent provider, and passes on no provider text', async () => {
+    fetchYahooHistory.mockRejectedValueOnce(new SymbolNotFoundError('ZZZZQ'));
+    const unknown = await run({ symbol: 'ZZZZQ' });
+    expect([unknown.status, unknown.body.code]).toEqual([404, 'SYMBOL_NOT_FOUND']);
+    fetchYahooHistory.mockRejectedValueOnce(new Error('Market data request failed (HTTP 500).'));
+    const silent = await run();
+    expect(silent.status).toBe(503);
+    expect(silent.body).toEqual({ code: 'PROVIDER_UNAVAILABLE', error: 'Prices are unavailable. Please try again shortly.' });
   });
 
   it('does not report a fake flat benchmark when benchmark data is missing', async () => {

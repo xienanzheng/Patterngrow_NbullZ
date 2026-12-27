@@ -101,8 +101,14 @@ export function afterFailure(previous, { symbol, request }) {
   return { symbol, request, data: kept ? previous.data : null, error: true };
 }
 
-/** The answer after a load. While the SEC cannot be read, accounts the same stock already had stay as after a failed load. */
+/**
+ * The answer after a load. Accounts the same stock already had stay, as after a failed load, while the SEC cannot be
+ * read, and when they came from Yahoo and this time it gave only prices (`partial`).
+ */
 export function afterAnswer(previous, { symbol, request }, data) {
-  const lost = data?.filingsUnavailable && previous?.symbol === symbol && ACCOUNTS.some((key) => previous.data?.[key] != null);
+  const had = (source) => previous?.symbol === symbol
+    && ACCOUNTS.some((key) => previous.data?.[key] != null && (!source || previous.data.sources?.[key] === source));
+  const pricesOnly = data?.partial && ACCOUNTS.every((key) => data[key] == null);
+  const lost = (data?.filingsUnavailable && had()) || (pricesOnly && had('yahoo'));
   return lost ? afterFailure(previous, { symbol, request }) : { symbol, request, data };
 }

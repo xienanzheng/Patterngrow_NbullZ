@@ -11,6 +11,7 @@ import {
 import { maxDrawdownPct } from '../utils/evaluation.js';
 import { fetchYahooHistory } from '../utils/marketData.js';
 import { evaluateLimiter } from '../utils/rateLimits.js';
+import { sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
 
 const router = express.Router();
 
@@ -71,7 +72,7 @@ router.post('/run', evaluateLimiter, async (req, res) => {
     if (!symbol || typeof symbol !== 'string') {
       return res.status(400).json({ error: 'symbol is required' });
     }
-    if (benchmark != null && typeof benchmark !== 'string') {
+    if (typeof benchmark !== 'string') {
       return res.status(400).json({ error: 'benchmark must be a string' });
     }
     const capital = Number(initialCapital);
@@ -94,11 +95,14 @@ router.post('/run', evaluateLimiter, async (req, res) => {
       return res.status(400).json({ error: 'stopLossPct and takeProfitPct must be less than 100' });
     }
 
-    const [target, bench] = (await Promise.all([
-      fetchYahooHistory(symbol.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
-      fetchYahooHistory(benchmark.toUpperCase(), RANGE_TO_LOAD[period], '1d'),
-      // Dated by the exchange's calendar, so the rows of the result agree with its `from` and `to`.
-    ])).map((history) => history.filter(hasClose).map((row) => ({ ...row, date: sessionDate(row), datePrecision: 'date' })));
+    let loaded;
+    try {
+      loaded = await Promise.all([symbol, benchmark].map((ticker) => fetchYahooHistory(ticker.toUpperCase(), RANGE_TO_LOAD[period], '1d')));
+    } catch (error) {
+      return sendMarketDataError(res, error, 'Prices are unavailable. Please try again shortly.');
+    }
+    // Dated by the exchange's calendar, so the rows of the result agree with its `from` and `to`.
+    const [target, bench] = loaded.map((history) => history.filter(hasClose).map((row) => ({ ...row, date: sessionDate(row), datePrecision: 'date' })));
 
     if (!target.length) {
       return res.status(422).json({ error: `No price data found for ${symbol}` });
@@ -141,8 +145,7 @@ router.post('/run', evaluateLimiter, async (req, res) => {
       benchmark: buildResult(benchSim, capital),
     });
   } catch (err) {
-    console.error('backtests/run error:', err);
-    res.status(500).json({ error: err.message });
+    sendServerError(res, err);
   }
 });
 

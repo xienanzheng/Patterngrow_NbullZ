@@ -14,13 +14,16 @@ import { EVALUATED_METHODS, MIN_FORECAST_DAYS } from './predictions.js';
 // The site forecasts from one year of daily bars, so every method gets one here too.
 const YEAR_OF_BARS = 252;
 
+// The route answers with this status and message.
+const tooFewBars = (message) => Object.assign(new Error(message), { status: 422 });
+
 // Rows without a close are dropped here, so no fold ever reads one as a price of $0.
 export function walkForwardSplits(rows, { folds = 4, horizon = 10, minTrain = MIN_FORECAST_DAYS } = {}) {
   const history = rows.filter(hasClose);
   const n = history.length;
   const required = minTrain + folds * horizon;
   if (n < required) {
-    throw new Error(`Need at least ${required} bars for ${folds} folds of horizon ${horizon}; got ${n}.`);
+    throw tooFewBars(`Need at least ${required} bars for ${folds} folds of horizon ${horizon}; got ${n}.`);
   }
   const splits = [];
   for (let k = folds; k >= 1; k -= 1) {
@@ -133,7 +136,7 @@ export function evaluateStrategy(rows, indicator, {
   weights = null,
 } = {}) {
   const history = rows.filter(hasClose);
-  if (history.length < 40) throw new Error('Need at least 40 bars to evaluate a strategy.');
+  if (history.length < 40) throw tooFewBars('Need at least 40 bars to evaluate a strategy.');
   const splitIdx = Math.floor(history.length * trainFraction);
   // Indicators in this codebase are strictly backward-looking, so computing
   // signals over the full series uses no future data at any bar; only the

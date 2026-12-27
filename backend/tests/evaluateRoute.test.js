@@ -37,6 +37,19 @@ describe('GET /api/analytics/evaluate', () => {
     expect(res.status).toBe(400);
   });
 
+  it('tells an unknown ticker, a silent provider and too short a history apart', async () => {
+    const ask = async () => {
+      const { status, body } = await request(app).get('/api/analytics/evaluate?symbol=TEST');
+      return { status, ...body };
+    };
+    fetch.mockResolvedValueOnce(new Response('', { status: 404 }));
+    expect(await ask()).toMatchObject({ status: 404, code: 'SYMBOL_NOT_FOUND', error: expect.stringContaining('No stock found') });
+    fetch.mockResolvedValueOnce(new Response('', { status: 500 }));
+    expect(await ask()).toEqual({ status: 503, code: 'PROVIDER_UNAVAILABLE', error: 'Prices are unavailable. Please try again shortly.' });
+    sent = bars.slice(-50);
+    expect(await ask()).toEqual({ status: 422, error: 'Need at least 166 bars for 4 folds of horizon 10; got 50.' });
+  });
+
   it('returns forecast table, baseline, strategy and directional block', async () => {
     const res = await request(app).get('/api/analytics/evaluate?symbol=TEST&horizon=10&folds=3');
     expect(res.status).toBe(200);

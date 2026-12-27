@@ -109,6 +109,27 @@ describe('company figures that could not be loaded again', () => {
   });
 });
 
+describe('company figures loaded while Yahoo refuses its company endpoint', () => {
+  const now = { symbol: 'TSM', request: 'TSM 1 0' };
+  const accounts = { marketCap: 1, trailingPE: 1, trailingEps: 1, totalRevenue: 1, netIncome: 1 };
+  const all = (value) => Object.fromEntries(Object.keys(accounts).map((key) => [key, value]));
+  const yahoo = { symbol: 'TSM', request: 'TSM 0 0', data: filed({ filing: null, partial: false, sources: all('yahoo') }) };
+  const chartOnly = filed({ ...all(null), filing: null, sources: { volume: 'derived' } });
+
+  it('do not replace the ones Yahoo gave before', () => {
+    expect(afterAnswer(yahoo, now, chartOnly)).toEqual({ ...now, data: yahoo.data, error: true });
+  });
+
+  it('are shown when they have accounts from a report, when Yahoo itself has none, or when there is nothing to keep', () => {
+    const fromReport = filed();
+    const yahooHasNone = filed({ ...all(null), filing: null, partial: false, sources: { volume: 'yahoo' } });
+    for (const data of [fromReport, yahooHasNone]) expect(afterAnswer(yahoo, now, data)).toEqual({ ...now, data });
+    for (const previous of [null, { ...yahoo, symbol: 'MSFT' }, { symbol: 'TSM', data: filed() }]) {
+      expect(afterAnswer(previous, now, chartOnly)).toEqual({ ...now, data: chartOnly });
+    }
+  });
+});
+
 describe('company figures loaded while the SEC cannot be read', () => {
   const now = { symbol: 'AAPL', request: 'AAPL 1 0' };
   const reason = 'SEC filings are unavailable right now.';

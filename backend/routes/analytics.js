@@ -17,7 +17,7 @@ import { getTickerMetadata, listFacetOptions, listMetadata, upsertMetadataRows }
 import { getNewsSentiment, getSecondOpinion } from '../utils/modelOutputs.js';
 import { getNews } from '../utils/news.js';
 import { chatLimiter, evaluateLimiter, publicLimiter } from '../utils/rateLimits.js';
-
+import { sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
 import { getResearchSnapshot, validateResearchQuery } from '../utils/researchService.js';
 import { getProviderStatus } from '../utils/providerStatus.js';
 import { getUserFromRequest } from '../utils/supabaseClient.js';
@@ -42,14 +42,6 @@ function parseWeightsParam(raw) {
 function usesDefaultWeights({ normalizedWeights }) {
   return Object.entries(normalizeEnsembleWeights())
     .every(([key, weight]) => Math.abs(normalizedWeights[key] - weight) < 1e-9);
-}
-
-// Separates a bad request, an unknown ticker and provider trouble. Provider text
-// and URLs never reach the browser.
-function sendMarketDataError(res, error, unavailableMessage) {
-  if (error.status === 400) return res.status(400).json({ error: error.message });
-  if (error.code === 'SYMBOL_NOT_FOUND') return res.status(404).json({ error: error.message, code: error.code });
-  return res.status(503).json({ error: unavailableMessage, code: 'PROVIDER_UNAVAILABLE' });
 }
 
 router.get('/health', (_req, res) => {
@@ -123,7 +115,7 @@ router.get('/metadata', async (req, res) => {
 
     res.json({ rows, facets, count: rows.length, page: pageNum, pageSize: sizeNum });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -137,7 +129,7 @@ router.post('/metadata/manual', requireAuth, requireAdmin, async (req, res) => {
     const inserted = await upsertMetadataRows(rows);
     res.status(201).json({ insertedCount: inserted.length, rows: inserted });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -154,7 +146,7 @@ router.post('/metadata/csv', requireAuth, requireAdmin, async (req, res) => {
     const inserted = await upsertMetadataRows(rows);
     res.status(201).json({ insertedCount: inserted.length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(res, error);
   }
 });
 
@@ -167,7 +159,7 @@ router.get('/quote', async (req, res) => {
     const quote = await fetchQuote(symbol);
     res.json({ symbol, quote });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendMarketDataError(res, error, 'The price is unavailable. Please try again shortly.');
   }
 });
 
@@ -178,7 +170,7 @@ router.get('/fundamentals', async (req, res) => {
     const normalized = normalizeSymbol(symbol);
     res.json({ symbol: normalized, fundamentals: await fetchFundamentals(normalized) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendMarketDataError(res, error, 'Company figures are unavailable. Please try again shortly.');
   }
 });
 
@@ -189,7 +181,7 @@ router.get('/company', async (req, res) => {
     const normalized = normalizeSymbol(symbol);
     res.json({ symbol: normalized, details: await fetchPolygonDetails(normalized) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendMarketDataError(res, error, 'Company details are unavailable. Please try again shortly.');
   }
 });
 
@@ -326,7 +318,7 @@ router.get('/accountability', async (req, res) => {
     }
     res.json({ symbol: normalized, ...gradeSnapshots(snapshots, history) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendMarketDataError(res, error, 'Prices are unavailable, so saved forecasts cannot be checked. Please try again shortly.');
   }
 });
 
@@ -339,7 +331,12 @@ router.get('/evaluate', evaluateLimiter, async (req, res) => {
     const horizon = Math.min(30, Math.max(3, Number(req.query.horizon) || 10));
     const folds = Math.min(8, Math.max(2, Number(req.query.folds) || 4));
     // `max` is loaded as 100 years of these bars; see fetchYahooHistory.
-    const history = (await fetchYahooHistory(symbol, range, interval)).filter(hasClose);
+    let history;
+    try {
+      history = (await fetchYahooHistory(symbol, range, interval)).filter(hasClose);
+    } catch (error) {
+      return sendMarketDataError(res, error, 'Prices are unavailable. Please try again shortly.');
+    }
 
     const forecasts = Object.entries(EVALUATED_METHODS).map(([model, { label }]) => (
       { ...evaluateForecastModel(history, model, { folds, horizon }), label }));
@@ -354,7 +351,8 @@ router.get('/evaluate', evaluateLimiter, async (req, res) => {
 
     res.json({ symbol, range, horizon, folds, forecasts, baseline, strategy, directional });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    if (error.status === 422) return res.status(422).json({ error: error.message }); // too few prices, in numbers
+    sendServerError(res, error);
   }
 });
 

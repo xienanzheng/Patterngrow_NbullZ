@@ -411,7 +411,8 @@ export async function fetchFundamentals(rawSymbol) {
     try {
       const history = await fetchYahooHistory(symbol, '1y', '1d');
       if (history.length) return await chartAndFilingFundamentals(symbol, history);
-    } catch {
+    } catch (historyError) {
+      if (historyError.code === 'SYMBOL_NOT_FOUND') throw historyError;
       // Preserve the more actionable quoteSummary error when both sources fail.
     }
     throw error;
