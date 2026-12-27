@@ -13,8 +13,8 @@ export function withNews(score, sentiment) {
 }
 
 /**
- * What the page says about the news: `{ score, change, headlines }`, or `{ missing }` with the reason,
- * or null when there is nothing to say. `saved` is the answer of /news-sentiment.
+ * What the page says about the news: `{ score, change, headlines }`, or `{ missing }` with the reason, or null
+ * without a score to add it to or an answer yet. `saved` is the answer of /news-sentiment.
  */
 export function newsScoreView(score, saved) {
   if (!Number.isFinite(score) || !saved) return null;
@@ -22,7 +22,8 @@ export function newsScoreView(score, saved) {
   if (status === 'not_enough') return { missing: `No news score: it needs 3 headlines in a week and there ${articleCount === 1 ? 'was 1' : `were ${articleCount}`}.` };
   if (status === 'stale') return { missing: `No news score: the last one is from ${formatDay(asOf)}.` };
   const total = status === 'ok' ? withNews(score, sentiment) : null;
-  if (total == null) return null;
+  // 'missing' also covers a table the server could not read, so this does not say that none was saved.
+  if (total == null) return { missing: 'No news score for this stock right now.' };
   return {
     score: total,
     change: round(total - score),

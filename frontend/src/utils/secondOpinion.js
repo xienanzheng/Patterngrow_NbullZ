@@ -25,24 +25,35 @@ export function saveSecondOpinionShown(shown) {
   }
 }
 
-// The smallest usual split is 3 for 2. Saved prices are not restated after one.
-const MOVED_TOO_FAR = 1.4;
+// Yahoo restates earlier prices when a stock splits; a saved forecast stays in the old shares. So the close of
+// the forecast's own day tells: it is the same price, a few cents of correction aside, unless the stock has split.
+const SAME_PRICE = 1.02;
+// Without that close there is only the newest price. Ordinary moves count too then, so this finds 2 for 1 and
+// larger splits, but not every 3 for 2 and no 5 for 4.
+const NEAR_PRICE = 1.4;
+
+function fitsPrices({ asOf, lastClose: madeAt }, { recentCloses, lastClose } = {}) {
+  const sameDay = recentCloses?.find((day) => day.date === asOf)?.close;
+  const price = sameDay ?? lastClose;
+  return !(price > 0) || Math.max(price / madeAt, madeAt / price) <= (sameDay ? SAME_PRICE : NEAR_PRICE);
+}
 
 /**
  * `{ opinion }` to draw, or `{ missing }` with the reason. `saved` is the answer of /second-opinion, null when the
- * request failed, and `lastClose` the newest daily price, when it is known.
+ * request failed, and `basis` the `modelBasis` of /insights, when it has loaded.
  */
-export function secondOpinionView(symbol, saved, lastClose) {
+export function secondOpinionView(symbol, saved, basis) {
   if (!saved) return { missing: 'The second opinion could not be loaded. Press Refresh to try again.' };
-  const { status, asOf, lastClose: madeAt, points } = saved;
+  const { status, asOf, lastClose, points } = saved;
   if (status === 'stale') return { missing: `The last second opinion is from ${formatDay(asOf)}, too old to show.` };
-  if (status !== 'ok' || !asOf || !(madeAt > 0) || !points?.length) {
-    return { missing: `No second opinion is saved for ${symbol}. TimesFM runs on weekday evenings, for stocks on a watchlist.` };
+  // 'missing' also covers a table the server could not read, so this does not say that none was saved.
+  if (status !== 'ok' || !asOf || !(lastClose > 0) || !points?.length) {
+    return { missing: `There is no second opinion for ${symbol} right now. TimesFM runs on weekday evenings, for stocks on a watchlist.` };
   }
-  if (lastClose > 0 && Math.max(lastClose / madeAt, madeAt / lastClose) > MOVED_TOO_FAR) {
-    return { missing: `The second opinion of ${formatDay(asOf)} is not shown. It was made at a price of ${formatPrice(madeAt)}, and the stock has split or moved sharply since.` };
+  if (!fitsPrices(saved, basis)) {
+    return { missing: `The second opinion of ${formatDay(asOf)} is not shown. It was made at a price of ${formatPrice(lastClose)}, which does not fit the prices here. That happens when a stock splits.` };
   }
-  return { opinion: { asOf, lastClose: madeAt, points } };
+  return { opinion: { asOf, lastClose, points } };
 }
 
 /**

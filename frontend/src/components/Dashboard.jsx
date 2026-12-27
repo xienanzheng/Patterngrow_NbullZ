@@ -289,10 +289,10 @@ export default function Dashboard({ user, session, onSignOut }) {
   );
 
   const second = useSecondOpinion(symbol, { ready, refresh: refreshCount });
-  const lastDailyClose = payload?.modelBasis?.lastClose;
+  const modelBasis = payload?.modelBasis;
   const { opinion = null, missing: opinionMissing } = useMemo(
-    () => (second.loaded ? secondOpinionView(symbol, second.saved, lastDailyClose) : {}),
-    [second.loaded, second.saved, symbol, lastDailyClose],
+    () => (second.loaded ? secondOpinionView(symbol, second.saved, modelBasis) : {}),
+    [second.loaded, second.saved, symbol, modelBasis],
   );
   const chartOpinion = useMemo(() => opinionForInterval(opinion, forecastPoints, shownInterval), [opinion, forecastPoints, shownInterval]);
 

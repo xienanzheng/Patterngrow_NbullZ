@@ -39,9 +39,16 @@ describe('the line under the score', () => {
     expect(newsScoreView(0.23, saved({ status: 'stale' }))).toEqual({ missing: 'No news score: the last one is from Dec 24, 2026.' });
   });
 
-  it('is left out when the daily job has not done the stock, and without a score', () => {
-    expect(newsScoreView(0.23, saved({ status: 'missing', sentiment: null }))).toBeNull();
-    expect(newsScoreView(0.23, null)).toBeNull();
+  // The server also answers 'missing' when it cannot read its table, so the line does not say why.
+  it('says so when there is no news score', () => {
+    const none = { missing: 'No news score for this stock right now.' };
+    expect(newsScoreView(0.23, saved({ status: 'missing', sentiment: null, articleCount: null, asOf: null }))).toEqual(none);
+    expect(newsScoreView(0.23, saved({ sentiment: null }))).toEqual(none);
+  });
+
+  it('is left out while the answer is on its way, and without a score', () => {
+    expect(newsScoreView(0.23, undefined)).toBeNull();
     expect(newsScoreView(null, saved())).toBeNull();
+    expect(newsScoreView(null, saved({ status: 'missing', sentiment: null }))).toBeNull();
   });
 });
