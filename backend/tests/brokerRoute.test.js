@@ -119,3 +119,57 @@ describe('GET /api/broker/portfolio when Alpaca fails (BT-E15)', () => {
     expect(res.body.error).toBe('Alpaca account fetch failed.');
   });
 });
+
+describe('POST /api/broker/order when Alpaca answers', () => {
+  const answers = (status, body) => new Response(body, { status });
+  const place = async (answer) => {
+    authenticate();
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue(connectionQuery({
+      data: { key_id: 'test-id', secret_key: 'test-value', is_paper: true, broker: 'alpaca' }, error: null,
+    }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    return request(app).post('/api/broker/order').set('Authorization', 'Bearer fake-token')
+      .send({ symbol: 'aapl', side: 'buy', qty: 2 });
+  };
+  const UNKNOWN = 'Alpaca did not confirm this order. It may have been placed, so check your recent orders before you send it again.';
+
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('passes on an order it took', async () => {
+    const res = await place(answers(200, '{"id":"o1","status":"accepted"}'));
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ order: { id: 'o1', status: 'accepted' } });
+    const [url, { method, body }] = fetch.mock.calls[0];
+    expect([method, url]).toEqual(['POST', 'https://paper-api.alpaca.markets/v2/orders']);
+    expect(JSON.parse(body)).toEqual({ symbol: 'AAPL', qty: '2', side: 'buy', type: 'market', time_in_force: 'day' });
+  });
+
+  it.each([
+    [403, '{"message":"insufficient buying power"}', 'insufficient buying power'],
+    [422, '{"code":42210000}', 'Order rejected by Alpaca.'],
+    [429, '<html>Too many requests</html>', 'Order rejected by Alpaca.'],
+  ])('calls a %i a refusal', async (status, body, error) => {
+    const res = await place(answers(status, body));
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error });
+  });
+
+  it.each([
+    ['a 500 with a message', 500, '{"message":"internal server error"}'],
+    ['a 504 page from a gateway', 504, '<html>Gateway timeout</html>'],
+    ['a success that is cut off', 200, '{"id":"o1","sta'],
+    ['a success without a body', 200, ''],
+  ])('does not call %s a refusal, because the order may exist', async (_label, status, body) => {
+    const res = await place(answers(status, body));
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: UNKNOWN });
+    expect(fetch).toHaveBeenCalledTimes(1); // never sent a second time
+  });
+
+  it('does not call a lost connection a refusal', async () => {
+    expect((await place(new TypeError('fetch failed'))).status).toBe(500);
+  });
+});

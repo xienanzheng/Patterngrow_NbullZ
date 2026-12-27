@@ -138,8 +138,12 @@ router.post('/order', orderLimiter, async (req, res) => {
         time_in_force: 'day',
       }),
     });
-    const order = await orderRes.json();
-    if (!orderRes.ok) return res.status(400).json({ error: order.message ?? 'Order rejected by Alpaca.' });
+    const order = await orderRes.json().catch(() => null);
+    // Only a 4xx is a refusal. After a 5xx, or a success that cannot be read, the order may exist.
+    if (orderRes.status >= 500 || (orderRes.ok && !order)) {
+      return res.status(502).json({ error: 'Alpaca did not confirm this order. It may have been placed, so check your recent orders before you send it again.' });
+    }
+    if (!orderRes.ok) return res.status(400).json({ error: order?.message ?? 'Order rejected by Alpaca.' });
     res.status(201).json({ order });
   } catch (err) {
     res.status(500).json({ error: err.message });
