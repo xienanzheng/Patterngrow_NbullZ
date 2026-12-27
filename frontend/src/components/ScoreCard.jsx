@@ -83,8 +83,11 @@ export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, 
             <Parts title="Pushed it down" parts={view.down} />
             <Parts title="No effect" parts={view.neutral} />
           </div>
-          <p className="mt-3 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-400">
-            Calculated {formatMoment(calculatedAt)} from one year of daily prices up to {formatDay(pricesTo)}. It describes past prices and is not a probability.
+          <p className="mt-3 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-300">
+            This describes how the price has moved. In our test of 112 stocks since 2022, stocks rated Buy did not reliably do better afterwards than stocks rated Sell.
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            Calculated {formatMoment(calculatedAt)} from one year of daily prices up to {formatDay(pricesTo)}.
           </p>
         </>
       )}
