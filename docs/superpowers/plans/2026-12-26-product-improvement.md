@@ -325,3 +325,20 @@ The gain over the old method is beyond chance for the price and for the range. N
 - [ ] Evaluate Models shows `steady` and "price stays put" as one row, because they are the same number.
 - [ ] If a figure for the range is quoted, it is 79% of prices inside after 60 trading days, 75 to 83% depending on the year.
 - [ ] The folded record header, the assistant's suggested questions and the help text no longer mention Drift, AR, Monte Carlo or a price target. Old rows in the record still show the retired model's readable name.
+
+### A3: Say what the up/down estimate and the score are worth
+
+Both were tested as they are, with the rule written first, on the 112 stocks kept aside, from January 2022 on.
+
+| Tested | Result |
+|---|---|
+| "X% chance of a rise" (5 days), 14,000 forecasts | Right 49.0% of the time; always saying "up" was right 49.4%. When it said about 74%, prices rose 49% of the time. Brier score 0.277, worse than always saying 50% (0.250), beyond chance. |
+| Signal score, 13,328 scores | Rank correlation with the next 60 days -0.003 [-0.023, +0.021]. Buy minus Sell +0.3% [-0.6, +1.5]. Within chance at 5, 20 and 60 days. |
+
+**Files:** `assistantContext.js`, `computeSignals.js`, `accountability.js`, `backend/routes/{analytics,watchlist}.js`, `ForecastCard.jsx`, `ScoreCard.jsx`, `WatchlistTable.jsx`, `AdvancedBacktest.jsx`, text helpers, `docs/forecast-test.md`, README, tests.
+
+- [ ] The chance of a rise is gone from the stock page, the scan, the assistant's context and new rows of the record (`prob_up` stays empty; the column stays). `/insights` and `/scan` no longer calculate or send it. `/evaluate` keeps it.
+- [ ] Evaluate Models shows it under "Up/down model (not used)", with its record on this stock and: "In our test of 112 stocks since 2022 it was right 49% of the time, the same as always guessing up."
+- [ ] ScoreCard has one line: "This describes how the price has moved. In our test of 112 stocks since 2022, stocks rated Buy did not reliably do better afterwards than stocks rated Sell." The assistant is told the same.
+- [ ] `docs/forecast-test.md` gets a short section on each test: the rule, the table above, and that nothing was tuned.
+- [ ] FundamentalsCard: when a reload fails and there are figures for the same symbol, they stay, dimmed, with "Company figures could not be refreshed. These are from the last time it worked." and the Try again button.
