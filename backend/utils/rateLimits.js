@@ -66,6 +66,17 @@ export const quotesLimiter = rateLimit({
   message: { error: 'Watchlist price limit reached (20/minute). Try again later.' },
 });
 
+// GET /home/stocks makes up to 60 Yahoo history requests per call, but what it loads is kept for 5 minutes.
+// Mounted after requireAuth, so req.user is always present.
+export const homeStocksLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.id,
+  message: { error: 'You can load your stocks 20 times a minute. Try again in a minute.' },
+});
+
 // POST /watchlist asks Yahoo for the ticker and saves it.
 export const addLimiter = rateLimit({
   windowMs: 60 * 1000,

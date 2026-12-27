@@ -1,3 +1,9 @@
+/**
+ * The site runs before the newest scripts of backend/sql have been run. Postgres and PostgREST each have a code for a
+ * missing table and one for a missing column.
+ */
+export const isNotSetUp = (error) => ['42P01', 'PGRST205', '42703', 'PGRST204'].includes(error?.code);
+
 /** For a failure here or in the database. What went wrong is for the log only: it can name tables and columns. */
 export function sendServerError(res, error) {
   console.error(`${res.req.method} ${res.req.baseUrl} failed:`, error?.message ?? error);

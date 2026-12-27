@@ -5,7 +5,7 @@ import { mapWithin } from '../utils/mapWithLimit.js';
 import { fetchYahooHistory, normalizeSymbol } from '../utils/marketData.js';
 import { getSecondOpinion, isFollowedBy } from '../utils/modelOutputs.js';
 import { predictionsLimiter } from '../utils/rateLimits.js';
-import { sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
+import { isNotSetUp, sendMarketDataError, sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { LOADABLE_SYMBOL } from '../utils/symbolSearch.js';
 import { addTradingDays, tradingCalendar } from '../utils/tradingDays.js';
@@ -29,9 +29,6 @@ const calls = () => supabaseAdmin.from('user_predictions');
 const utcDay = (now) => now.toISOString().slice(0, 10);
 // No exchange closes its session before its day has begun in UTC, and all have by the end of it.
 const isDue = (row, now) => !row.withdrawn_at && !row.graded_at && row.target_date <= utcDay(now);
-
-// The site runs before backend/sql/my_page.sql has been run: Postgres and PostgREST each have a code for that.
-const isNotSetUp = (error) => ['42P01', 'PGRST205'].includes(error?.code);
 
 function sendSaveError(res, error) {
   if (!isNotSetUp(error)) return sendServerError(res, error);

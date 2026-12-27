@@ -28,7 +28,7 @@ async function newestRow(table, columns, filters) {
 
 // `asOf` is the day of the last price used. The job follows the US calendar for every stock. A sixth session
 // makes it too old; a weekend or holiday after the fifth does not.
-function isStale(asOf, now) {
+export function isStale(asOf, now) {
   const today = sessionDate({ date: now.toISOString(), datePrecision: 'timestamp', exchangeTimezone: 'America/New_York' });
   return addTradingDays(asOf, MAX_AGE_TRADING_DAYS + 1) <= today;
 }

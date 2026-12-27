@@ -8,34 +8,15 @@ import { addLimiter, quotesLimiter, scanLimiter } from '../utils/rateLimits.js';
 import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { getWatchlistQuote, unavailableQuote } from '../utils/watchlistQuotes.js';
+import { savedRows, SYMBOL_CAP, watchlistSymbols } from '../utils/watchlistRows.js';
 
 const router = express.Router();
 
 router.use(requireAuth);
 
-const SYMBOL_CAP = 60;
 const REQUESTS_AT_ONCE = 6;
 // A slow provider must not use up the time of the whole function: what is late is reported as missing.
 const TIME_LIMIT_MS = 25_000;
-
-/** A user's rows, newest first. Tickers saved before they were normalised (BRK.B) read as BRK-B. */
-async function savedRows(userId) {
-  const { data, error } = await supabaseAdmin
-    .from('watchlists')
-    .select('id, symbol, inserted_at')
-    .eq('user_id', userId)
-    .order('inserted_at', { ascending: false })
-    .order('id');
-  if (error) throw error;
-  return (data ?? []).map((row) => ({ ...row, symbol: normalizeSymbol(row.symbol) }));
-}
-
-/** The first tickers of a watchlist, up to the cap, and how many that leaves out. */
-async function watchlistSymbols(userId) {
-  const all = [...new Set((await savedRows(userId)).map((row) => row.symbol))];
-  const symbols = all.slice(0, SYMBOL_CAP);
-  return { symbols, omitted: all.length - symbols.length };
-}
 
 router.get('/quotes', quotesLimiter, async (req, res) => {
   try {
