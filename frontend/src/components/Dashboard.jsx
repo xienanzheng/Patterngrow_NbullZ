@@ -483,10 +483,8 @@ export default function Dashboard({ user, session, onSignOut }) {
                   forecast={payload?.forecast}
                   model={payload?.forecastModel ?? forecastModel}
                   pricesTo={modelDay(payload ?? undefined)}
-                  inputs={payload?.conviction?.inputs}
-                  lastClose={payload?.conviction?.measurements?.close}
+                  inputs={payload?.forecastInputs}
                   currency={currency}
-                  directional={payload?.directional}
                   record={shownRecord}
                   opinion={opinion}
                   loading={waiting}

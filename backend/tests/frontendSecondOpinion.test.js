@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getSecondOpinion } from '../../frontend/src/services/api.js';
 import {
-  loadSecondOpinionShown, opinionForInterval, saveSecondOpinionShown, secondOpinionView,
+  loadSecondOpinionShown, opinionForInterval, saveSecondOpinionShown, SECOND_OPINION_TEST, secondOpinionView,
 } from '../../frontend/src/utils/secondOpinion.js';
 
 const POINTS = Array.from({ length: 60 }, (_, index) => ({
@@ -47,6 +47,10 @@ const prices = (closes = {}, lastClose = 103) => ({
 });
 
 describe('what the page says about the second opinion', () => {
+  it('gives both measured misses', () => {
+    expect(SECOND_OPINION_TEST).toBe('TimesFM, an AI model from Google. In testing it missed by slightly more than the main forecast (12.8% against 12.1% at 60 days).');
+  });
+
   it('is the saved forecast, with the day and price it was made at', () => {
     expect(secondOpinionView('AAPL', saved(), prices())).toEqual({ opinion: { asOf: '2026-12-24', lastClose: 100, points: POINTS } });
     expect(secondOpinionView('AAPL', saved())).toHaveProperty('opinion'); // the prices are still loading
