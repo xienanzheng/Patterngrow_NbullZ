@@ -80,7 +80,7 @@ describe('previewOrder', () => {
     expect(order).toEqual({
       id: expect.stringMatching(UUID), broker: 'fake', accountId: 'acc-1', accountName: 'My account', isPaper: false, symbol: 'AAPL',
       instrument: { symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', currency: 'USD' }, side: 'buy', quantity: 2, type: 'limit', limitPrice: 99.5,
-      price: 100, value: 199, fees: 1, warnings: ['The market is closed.'], status: 'previewed', message: null, brokerOrderId: null, url: null,
+      price: 100, value: 199, fees: 1, warnings: ['The market is closed.'], status: 'previewed', message: null, questionId: null, brokerOrderId: null, url: null,
       expiresAt: at(5 * MINUTE), confirmedAt: null,
     });
     expect(fake.preview).toHaveBeenCalledExactlyOnceWith(
@@ -602,7 +602,7 @@ describe('answerOrder', () => {
 
   it('is about a question that is kept with the order, while what answers it stays on the server', async () => {
     const order = await askedOrder();
-    expect(order).toMatchObject({ status: 'question', message: QUESTION, brokerOrderId: null, url: null });
+    expect(order).toMatchObject({ status: 'question', message: QUESTION, questionId: expect.stringMatching(UUID), brokerOrderId: null, url: null });
     expect(order).not.toHaveProperty('ref');
     expect(await getOrder(USER, order.id)).toEqual(order);
     expect(stored()[0]).toMatchObject({ status: 'question', message: QUESTION, sealed_ref: expect.stringMatching(/^v1\./) });
@@ -611,14 +611,14 @@ describe('answerOrder', () => {
   });
 
   it('sends the yes once, and never places the order again', async () => {
-    const { id } = await askedOrder();
+    const { id, questionId } = await askedOrder();
     vi.setSystemTime(NOW + MINUTE);
-    const order = await answerOrder(USER, id);
-    expect(order).toMatchObject({ id, status: 'sent', brokerOrderId: 'b-2', message: null, confirmedAt: fromDatabase(MINUTE) });
+    const order = await answerOrder(USER, id, questionId);
+    expect(order).toMatchObject({ id, status: 'sent', brokerOrderId: 'b-2', message: null, questionId: null, confirmedAt: fromDatabase(MINUTE) });
     expect(fake.answer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ credentials: { token: 'test-value' }, isPaper: false }), 'acc-1', { quoteId: 'test-ref', confirmId: 'test-ref-2' }, id,
     );
-    expect(await answerOrder(USER, id)).toEqual(order);
+    expect(await answerOrder(USER, id, questionId)).toEqual(order);
     expect(await confirmOrder(USER, id)).toEqual(order);
     expect(fake.answer).toHaveBeenCalledTimes(1);
     expect(fake.place).toHaveBeenCalledTimes(1);
@@ -626,54 +626,81 @@ describe('answerOrder', () => {
   });
 
   it('sends one yes for two presses at the same time', async () => {
-    const { id } = await askedOrder();
-    const answers = await Promise.all([answerOrder(USER, id), answerOrder(USER, id)]);
+    const { id, questionId } = await askedOrder();
+    const answers = await Promise.all([answerOrder(USER, id, questionId), answerOrder(USER, id, questionId)]);
     expect(answers.map(({ status, message }) => [status, message]).toSorted()).toEqual([['sending', null], ['sent', null]]);
     expect(fake.answer).toHaveBeenCalledTimes(1);
   });
 
   it('can lead to a second question, which waits for its own answer', async () => {
-    const { id } = await askedOrder();
+    const { id, questionId } = await askedOrder();
     vi.setSystemTime(NOW + 9 * MINUTE);
     fake.answer.mockResolvedValueOnce(asks('Really?', 'test-ref-3'));
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'question', message: 'Really?' });
+    const second = await answerOrder(USER, id, questionId);
+    expect(second).toMatchObject({ status: 'question', message: 'Really?' });
     vi.setSystemTime(NOW + 18 * MINUTE); // its ten minutes are its own
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent', brokerOrderId: 'b-2', message: null });
+    expect(await answerOrder(USER, id, second.questionId)).toMatchObject({ status: 'sent', brokerOrderId: 'b-2', message: null });
     expect(fake.answer.mock.calls.map(([, , ref]) => ref.confirmId)).toEqual(['test-ref-2', 'test-ref-3']);
     expect(fake.place).toHaveBeenCalledTimes(1);
   });
 
+  it('is a yes to one question only: a second press for the first one shows the second, and sends nothing', async () => {
+    const { id, questionId } = await askedOrder();
+    fake.answer.mockResolvedValueOnce(asks('Really?', 'test-ref-3'));
+    const second = await answerOrder(USER, id, questionId);
+    expect(second).toMatchObject({ status: 'question', message: 'Really?', questionId: expect.stringMatching(UUID) });
+    expect(second.questionId).not.toBe(questionId);
+    expect(await answerOrder(USER, id, questionId)).toEqual(second);
+    expect(fake.answer.mock.calls.map(([, , ref]) => ref.confirmId)).toEqual(['test-ref-2']);
+  });
+
+  it('sends nothing when the second question comes while the first one is being claimed', async () => {
+    const { id, questionId } = await askedOrder();
+    const another = '00000000-0000-4000-8000-000000000002';
+    db.fail = ({ action }) => { if (action === 'update') changeOrders({ message: 'Really?', question_id: another }); return null; };
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'question', message: 'Really?', questionId: another });
+    expect(fake.answer).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, '', 'test', '00000000-0000-4000-8000-000000000002', {}])('sends nothing for a yes to %j, and shows the question', async (other) => {
+    const order = await askedOrder();
+    expect(await answerOrder(USER, order.id, other)).toEqual(order);
+    expect(fake.answer).not.toHaveBeenCalled();
+    expect(db.calls.flatMap(({ filters }) => filters)).not.toContainEqual(['eq', 'question_id', other]); // Postgres would call some of these an error
+    expect(stored()[0]).toMatchObject({ status: 'question' });
+  });
+
   it('comes too late after ten minutes', async () => {
-    const { id } = await askedOrder();
+    const { id, questionId } = await askedOrder();
     vi.setSystemTime(NOW + 10 * MINUTE);
     expect(await getOrder(USER, id)).toMatchObject({ status: 'question' });
     vi.setSystemTime(NOW + 10 * MINUTE + 1);
     const over = { id, status: 'refused', message: NOT_ANSWERED };
     expect(await getOrder(USER, id)).toMatchObject(over);
     expect(await listSiteOrders(USER)).toEqual([expect.objectContaining(over)]);
-    expect(await answerOrder(USER, id)).toMatchObject(over);
+    expect(await answerOrder(USER, id, questionId)).toMatchObject(over);
     expect(await confirmOrder(USER, id)).toMatchObject(over);
     expect(fake.answer).not.toHaveBeenCalled();
   });
 
   it('comes too late when the ten minutes end while it is being claimed', async () => {
-    const { id } = await askedOrder();
+    const { id, questionId } = await askedOrder();
     db.fail = ({ action }) => { if (action === 'update') changeOrders({ updated_at: at(-10 * MINUTE - 1) }); return null; };
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'refused', message: NOT_ANSWERED });
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'refused', message: NOT_ANSWERED });
     expect(fake.answer).not.toHaveBeenCalled();
   });
 
   it('is not for an order without a question', async () => {
-    const { id } = await previewOrder(USER, LIMIT);
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'previewed' });
+    const { id, questionId } = await previewOrder(USER, LIMIT);
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'previewed' });
     await confirmOrder(USER, id);
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent', brokerOrderId: 'b-1' });
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'sent', brokerOrderId: 'b-1' });
     expect(fake.answer).not.toHaveBeenCalled();
   });
 
   it('is only for the user whose order it is', async () => {
-    const { id } = await askedOrder();
-    await expect(answerOrder({ id: 'user-2' }, id)).rejects.toThrow(withCode('NOT_FOUND'));
+    const { id, questionId } = await askedOrder();
+    await expect(answerOrder({ id: 'user-2' }, id, questionId)).rejects.toThrow(withCode('NOT_FOUND'));
     await expect(answerOrder(USER, 'preview')).rejects.toThrow(withCode('NOT_FOUND'));
     expect(fake.answer).not.toHaveBeenCalled();
     expect(stored()[0]).toMatchObject({ status: 'question' });
@@ -691,9 +718,9 @@ describe('answerOrder', () => {
     ['checking took too long', () => fake.listAccounts.mockImplementation(async () => { vi.setSystemTime(NOW + MINUTE + 1); return [account()]; }), TOO_LONG],
     ['the broker cannot be reached', () => fake.listAccounts.mockRejectedValue(new BrokerError('UNREACHABLE')), NOT_REACHED],
   ])('checks everything again: nothing is sent when %s', async (_name, change, message) => {
-    const { id } = await askedOrder(MARKET);
+    const { id, questionId } = await askedOrder(MARKET);
     change();
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'refused', message });
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'refused', message });
     expect(fake.answer).not.toHaveBeenCalled();
     expect(stored()[0]).toMatchObject({ status: 'refused', message });
   });
@@ -701,16 +728,16 @@ describe('answerOrder', () => {
   it('may end in a refusal, or in nobody knowing', async () => {
     const [first, second] = [await askedOrder(), await askedOrder()];
     fake.answer.mockRejectedValueOnce(new BrokerError('REFUSED', 'The question is over.')).mockRejectedValueOnce(new BrokerError('UNKNOWN_OUTCOME'));
-    expect(await answerOrder(USER, first.id)).toMatchObject({ status: 'refused', message: 'The question is over.' });
-    expect(await answerOrder(USER, second.id)).toMatchObject({ status: 'unknown', message: UNKNOWN });
-    expect(await answerOrder(USER, second.id)).toMatchObject({ status: 'unknown' });
+    expect(await answerOrder(USER, first.id, first.questionId)).toMatchObject({ status: 'refused', message: 'The question is over.' });
+    expect(await answerOrder(USER, second.id, second.questionId)).toMatchObject({ status: 'unknown', message: UNKNOWN });
+    expect(await answerOrder(USER, second.id, second.questionId)).toMatchObject({ status: 'unknown' });
     expect(fake.answer).toHaveBeenCalledTimes(2);
   });
 
   it('is not known when the answer has been sending for more than two minutes', async () => {
-    const { id } = await askedOrder();
+    const { id, questionId } = await askedOrder();
     db.fail = ({ action, values }) => (action === 'update' && values.status !== 'sending' ? { code: 'XX000', message: 'database unavailable' } : null);
-    expect(await answerOrder(USER, id)).toMatchObject({ status: 'sent' });
+    expect(await answerOrder(USER, id, questionId)).toMatchObject({ status: 'sent' });
     expect(await getOrder(USER, id)).toMatchObject({ status: 'sending', message: null });
     vi.setSystemTime(NOW + 3 * MINUTE);
     expect(await getOrder(USER, id)).toMatchObject({ status: 'unknown', message: UNKNOWN });

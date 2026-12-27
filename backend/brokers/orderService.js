@@ -65,6 +65,7 @@ function toOrder(row, warnings = []) {
     warnings,
     status,
     message: message ?? null,
+    questionId: status === 'question' ? row.question_id : null,
     brokerOrderId: row.broker_order_id ?? null,
     url: row.url ?? null,
     expiresAt: row.expires_at,
@@ -215,7 +216,9 @@ async function send(userId, row, method) {
   }
   try {
     const { status, brokerOrderId, url, message = null, question, ref } = await sendNow();
-    if (status === 'question') return { status, message: question, sealed_ref: seal(ref, refContext(userId, row.id)) };
+    if (status === 'question') {
+      return { status, message: question, question_id: randomUUID(), sealed_ref: seal(ref, refContext(userId, row.id)) };
+    }
     return { status, broker_order_id: brokerOrderId, url, message };
   } catch (error) {
     logCause(error);
@@ -263,11 +266,15 @@ export async function confirmOrder(user, orderId) {
   return sendClaimed(user.id, claimed, 'place');
 }
 
-/** Sends the reader's yes to the question of the broker. Without an open question, it only tells how the order stands. */
-export async function answerOrder(user, orderId) {
+/**
+ * Sends the reader's yes to the question of the broker. A yes may lead to another question, so it names the one the reader
+ * has seen. When that is not the open one, this only tells how the order stands.
+ */
+export async function answerOrder(user, orderId, questionId) {
   const row = await readRow(user.id, orderId);
-  if (standing(row).status !== 'question') return toOrder(row);
-  const claimed = await claim(user.id, orderId, (rows) => rows.eq('status', 'question').gte('updated_at', isoTime(Date.now() - QUESTION_LIFE)));
+  if (standing(row).status !== 'question' || row.question_id !== questionId) return toOrder(row);
+  const claimed = await claim(user.id, orderId, (rows) => rows
+    .eq('status', 'question').eq('question_id', questionId).gte('updated_at', isoTime(Date.now() - QUESTION_LIFE)));
   return claimed ? sendClaimed(user.id, claimed, 'answer') : getOrder(user, orderId);
 }
 

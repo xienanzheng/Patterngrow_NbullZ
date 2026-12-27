@@ -535,9 +535,11 @@ describe('orders', () => {
     vi.setSystemTime(Date.now() + 2.5 * 60_000);
     const confirmed = await send('post', `/orders/${id}/confirm`);
     expect(confirmed.body.order).toMatchObject({ status: 'question', message: 'Do you want to continue?', brokerOrderId: null });
-    const answered = await send('post', `/orders/${id}/answer`);
+    expect((await send('post', `/orders/${id}/answer`)).body).toEqual(confirmed.body); // a yes to no question in particular
+    const { questionId } = confirmed.body.order;
+    const answered = await send('post', `/orders/${id}/answer`, { questionId });
     expect([answered.status, answered.body.order]).toEqual([200, expect.objectContaining({ id, status: 'sent', message: null, brokerOrderId: 'FH1D5A40DCB7B63000' })]);
-    expect((await send('post', `/orders/${id}/answer`)).body).toEqual(answered.body);
+    expect((await send('post', `/orders/${id}/answer`, { questionId })).body).toEqual(answered.body);
 
     const sent = (path) => fetch.mock.calls.filter(([url, { method }]) => method === 'POST' && new URL(url).pathname.endsWith(path))
       .map(([, { headers, body }]) => [headers.Authorization, path === '/token' ? String(body) : JSON.parse(body)]);

@@ -40,7 +40,8 @@ create table if not exists public.broker_oauth_clients (
 );
 
 -- Every order, stored as a preview before it can be sent. sealed_ref is what the broker needs to place it, or
--- to answer the question in message that it asked first.
+-- to answer the question in message that it asked first. question_id is new for each question, so that a yes to
+-- one is never taken for a yes to the next.
 create table if not exists public.broker_orders (
   id uuid default gen_random_uuid() primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -60,6 +61,7 @@ create table if not exists public.broker_orders (
   sealed_ref text,
   status text not null check (status in ('previewed', 'sending', 'sent', 'waiting', 'question', 'drafted', 'refused', 'unknown')),
   message text,
+  question_id uuid,
   broker_order_id text,
   url text,
   created_at timestamptz not null default now(),

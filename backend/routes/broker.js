@@ -179,7 +179,7 @@ router.post('/orders/:id/confirm', orderLimiter, route(async (req, res) => {
 }));
 
 router.post('/orders/:id/answer', orderLimiter, route(async (req, res) => {
-  res.json({ order: await answerOrder(req.user, req.params.id) });
+  res.json({ order: await answerOrder(req.user, req.params.id, req.body?.questionId) });
 }));
 
 router.get('/orders/:id', route(async (req, res) => {
