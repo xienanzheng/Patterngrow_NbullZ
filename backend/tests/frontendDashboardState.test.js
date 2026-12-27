@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACCOUNT_DEFAULTS,
   buildDashboardUrl,
   changeDashboardUrl,
   DASHBOARD_DEFAULTS,
@@ -10,6 +11,7 @@ import {
   loadProblem,
   loadStrategy,
   matchesMarketCapBucket,
+  mergeAccountSettings,
   mergeInitialState,
   nextTab,
   normalizeTicker,
@@ -172,6 +174,52 @@ describe('initial state', () => {
   });
 });
 
+describe('settings that follow the account', () => {
+  const nothing = { strategy: null, secondOpinion: null }; // what a browser holds before the first choice
+  const weights = { sma: 0, rsi: 50, macd: 50, bollinger: 0, stochastic: 0, adx: 0 };
+  const account = { horizon_days: 5, second_opinion: false, strategy: 'macd', score_weights: weights };
+  const merge = (preferences, browser = nothing) => mergeAccountSettings({ preferences, browser });
+
+  it('are those of the account, also where this browser has others', () => {
+    // Switched off is a choice too.
+    expect(merge(account, { strategy: 'rsi', secondOpinion: true })).toEqual({
+      settings: { horizonDays: 5, secondOpinion: false, strategy: 'macd', scoreWeights: weights }, toGive: {},
+    });
+  });
+
+  it('are those of this browser before the defaults, one by one', () => {
+    expect(merge({ strategy: 'macd' }, { strategy: 'rsi', secondOpinion: true }).settings)
+      .toEqual({ ...ACCOUNT_DEFAULTS, strategy: 'macd', secondOpinion: true });
+    for (const preferences of [null, {}, { horizon_days: null, second_opinion: null, strategy: null, score_weights: null }]) {
+      expect(merge(preferences, { strategy: 'rsi', secondOpinion: false }).settings).toEqual({ ...ACCOUNT_DEFAULTS, strategy: 'rsi' });
+    }
+  });
+
+  it('are the defaults when nobody chose: one month, no second opinion, the moving average, the standard weights', () => {
+    expect(merge(null).settings).toEqual({
+      horizonDays: 20, secondOpinion: false, strategy: 'sma',
+      scoreWeights: { sma: 20, rsi: 20, macd: 20, bollinger: 15, stochastic: 15, adx: 10 },
+    });
+  });
+
+  it('give the account what only this browser has, once', () => {
+    const browser = { strategy: 'rsi', secondOpinion: false };
+    expect(merge(null, browser).toGive).toEqual(browser);
+    expect(merge({ second_opinion: true }, browser).toGive).toEqual({ strategy: 'rsi' });
+    // The next visit, after they were saved.
+    expect(merge({ strategy: 'rsi', second_opinion: false }, browser).toGive).toEqual({});
+  });
+
+  it('never give the account a default as if it were a choice, or it would beat the choice of another browser', () => {
+    expect(merge(null).toGive).toEqual({});
+  });
+
+  it('leave out a saved strategy that is not offered any more', () => {
+    expect(merge({ strategy: 'vwap' }, { ...nothing, strategy: 'rsi' })).toMatchObject({ settings: { strategy: 'rsi' }, toGive: { strategy: 'rsi' } });
+    expect(merge({ strategy: 'vwap' }).settings.strategy).toBe('sma');
+  });
+});
+
 describe('changing the address', () => {
   const saved = { last_symbol: 'TSLA', last_range: '6mo' };
   const query = (url) => url.slice(url.indexOf('?'));
@@ -322,7 +370,7 @@ describe('strategy to simulate', () => {
 
   it('is remembered on its own, apart from the indicators on the chart', () => {
     store();
-    expect(loadStrategy()).toBe('sma');
+    expect(loadStrategy()).toBeNull(); // nothing chosen here, which is not the same as the default
     saveStrategy('ensemble');
     expect(loadStrategy()).toBe('ensemble');
     expect(open('', { selected_indicators: ['rsi'] })).not.toHaveProperty('strategy');
@@ -330,12 +378,12 @@ describe('strategy to simulate', () => {
 
   it('never is one that has no trading rule', () => {
     store('vwap');
-    expect(loadStrategy()).toBe('sma');
+    expect(loadStrategy()).toBeNull();
   });
 
   it('works without storage', () => {
     vi.stubGlobal('localStorage', undefined);
-    expect(loadStrategy()).toBe('sma');
+    expect(loadStrategy()).toBeNull();
     expect(() => saveStrategy('rsi')).not.toThrow();
   });
 

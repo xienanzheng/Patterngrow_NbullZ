@@ -147,6 +147,32 @@ export function mergeInitialState({ url, preferences, defaults }) {
   };
 }
 
+// While neither the account nor this browser has a choice.
+export const ACCOUNT_DEFAULTS = { horizonDays: 20, secondOpinion: false, strategy: STRATEGIES[0].value, scoreWeights: DEFAULT_WEIGHTS };
+
+const isStrategy = (value) => STRATEGIES.some((strategy) => strategy.value === value);
+const known = (values) => Object.fromEntries(Object.entries(values).filter(([, value]) => value != null));
+
+/**
+ * The settings that follow the account. What it has saved beats what this browser remembers, and that beats the
+ * defaults. `toGive` is what only this browser has: once the account has it, it is no longer in here. A default is
+ * never in it, because no reader chose it.
+ */
+export function mergeAccountSettings({ preferences, browser }) {
+  const saved = preferences ?? {};
+  const account = known({
+    horizonDays: saved.horizon_days,
+    secondOpinion: saved.second_opinion,
+    strategy: isStrategy(saved.strategy) ? saved.strategy : null,
+    scoreWeights: saved.score_weights,
+  });
+  const remembered = known(browser);
+  return {
+    settings: { ...ACCOUNT_DEFAULTS, ...remembered, ...account },
+    toGive: Object.fromEntries(Object.entries(remembered).filter(([name]) => !(name in account))),
+  };
+}
+
 // My page has a stock and a period in its address and shows neither, and Back can lead there from another stock.
 // So only what was last `opened` on another tab is loaded, and nothing before that (null).
 export function stockToLoad(opened, { tab, symbol, range }) {
@@ -165,15 +191,16 @@ export function lastLoadedSymbol(result) {
   return normalizeTicker(result?.payload?.symbol) ?? undefined;
 }
 
-// Kept in this browser: the account's saved settings have no field for it.
+// Also kept in this browser, for when the account cannot be read or cannot hold it yet.
 const STRATEGY_KEY = 'pg:strategy:v1';
 
+/** Null when none was chosen in this browser. */
 export function loadStrategy() {
   try {
     const saved = localStorage.getItem(STRATEGY_KEY);
-    return STRATEGIES.some((strategy) => strategy.value === saved) ? saved : STRATEGIES[0].value;
+    return isStrategy(saved) ? saved : null;
   } catch {
-    return STRATEGIES[0].value;
+    return null;
   }
 }
 

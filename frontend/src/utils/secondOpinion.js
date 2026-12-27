@@ -6,14 +6,16 @@ export const SECOND_OPINION_MODEL = 'timesfm-2.5'; // its name in the forecast r
 export const SECOND_OPINION_NAME = 'Second opinion (TimesFM)';
 export const SECOND_OPINION_TEST = 'TimesFM, an AI model from Google. In testing it missed by slightly more than the main forecast (12.8% against 12.1% at 60 days).';
 
-// Kept in this browser: the account's saved settings have no field for it.
+// Also kept in this browser, for when the account cannot be read or cannot hold it yet.
 const SHOWN_KEY = 'pg:second-opinion:v1';
 
+/** Null when nothing was chosen in this browser. */
 export function loadSecondOpinionShown() {
   try {
-    return localStorage.getItem(SHOWN_KEY) === 'on';
+    const saved = localStorage.getItem(SHOWN_KEY);
+    return ['on', 'off'].includes(saved) ? saved === 'on' : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

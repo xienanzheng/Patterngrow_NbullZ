@@ -3,7 +3,8 @@ import { formatChange, formatDay, formatMoment, formatNumber } from './format.js
 import { fitsPrices } from './secondOpinion.js';
 
 export const HORIZON_WORDS = { 5: '1 week', 20: '1 month', 60: '3 months' };
-export const DEFAULT_HORIZON = 20; // for an account that has not saved a choice
+/** For example "3 month call". */
+export const callName = (horizonDays) => `${HORIZON_WORDS[horizonDays].replace('months', 'month')} call`;
 
 const DAY_MS = 86_400_000;
 const MOST_LINES = 5;
@@ -44,7 +45,7 @@ export function attentionList({ stocks, alerts, predictions, today }) {
   const lines = [
     ...alerts.map(({ symbol, triggeredAt }) => ({ symbol, reason: `An alert went off ${formatMoment(triggeredAt)}.` })),
     ...ending.map(({ symbol, horizonDays, targetDate }) => ({
-      symbol, reason: `Your ${HORIZON_WORDS[horizonDays].replace('months', 'month')} call ends ${formatDay(targetDate)}.`,
+      symbol, reason: `Your ${callName(horizonDays)} ends ${formatDay(targetDate)}.`,
     })),
     ...moved.map((stock) => ({ symbol: stock.symbol, reason: moveText(stock, today) })),
     ...stocks.filter(({ status }) => status === 'not_found').map(({ symbol }) => ({ symbol, reason: 'No prices any more.' })),

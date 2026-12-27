@@ -2,11 +2,13 @@ import { useEffect, useRef } from 'react';
 import { Card, RetryButton } from './Card';
 import MarketOverviewPanel from './MarketOverviewPanel';
 import MyStocks from './MyStocks';
+import PredictionsCard from './PredictionsCard';
+import PreferencesCard from './PreferencesCard';
 import { useAccountData } from '../hooks/useAccountData';
-import { getHome, getHomeStocks, getPredictions, markHomeSeen } from '../services/api';
+import { getHome, getHomeStocks, markHomeSeen } from '../services/api';
 import { eventText } from '../utils/alerts';
 import { formatMoment } from '../utils/format';
-import { attentionList, DEFAULT_HORIZON, isNewAccount } from '../utils/home';
+import { attentionList, isNewAccount } from '../utils/home';
 import { BUTTON, FOCUS } from '../utils/ui';
 
 const NONE = [];
@@ -77,11 +79,15 @@ function LookFirst({ lines, loading, lost, onRetry, onSelect }) {
   );
 }
 
-/** The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others. */
-export default function MyPage({ accessToken, watchlist, preferences, onSelect, onOpenTab }) {
+/**
+ * The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others.
+ * `predictions` is what usePredictions gives, and `preferencesProblem` why the account does not keep the preferences.
+ */
+export default function MyPage({
+  accessToken, watchlist, predictions, preferences, preferencesProblem, onPreferences, onOpenSettings, onSelect, onOpenTab,
+}) {
   const home = useAccountData(getHome, accessToken);
   const stocks = useAccountData(getHomeStocks, accessToken);
-  const predictions = useAccountData(getPredictions, accessToken);
 
   // Once for each time the page is opened. Loading again with a renewed token, about once an hour, is no new visit.
   const markedSeen = useRef(false);
@@ -101,7 +107,7 @@ export default function MyPage({ accessToken, watchlist, preferences, onSelect, 
   const lines = attentionList({
     stocks: rows,
     alerts: home.data?.alerts ?? NONE,
-    predictions: predictions.data?.rows ?? NONE,
+    predictions: predictions.rows ?? NONE,
     today: new Date().toLocaleDateString('sv-SE'), // the reader's own day, written YYYY-MM-DD
   });
   const lost = [
@@ -109,11 +115,13 @@ export default function MyPage({ accessToken, watchlist, preferences, onSelect, 
     predictions.error ? 'your calls' : null,
     stocks.error ? 'prices' : rows.some((row) => row.status === 'unavailable') ? 'some prices' : null,
   ].filter(Boolean).join(', ');
-  const parts = [home, predictions, stocks];
+  const calls = { data: predictions.rows && predictions, error: predictions.error, reload: predictions.reload };
+  const parts = [home, calls, stocks];
+  const isNew = isNewAccount({ home: home.data, stocks: stocks.data, predictions: calls.data });
 
   return (
     <div className="space-y-4">
-      {isNewAccount({ home: home.data, stocks: stocks.data, predictions: predictions.data }) ? null : (
+      {isNew ? null : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2 lg:items-start">
           <SinceLastVisit home={home} onOpenTab={onOpenTab} />
           <LookFirst
@@ -128,13 +136,20 @@ export default function MyPage({ accessToken, watchlist, preferences, onSelect, 
       <MyStocks
         stocks={stocks}
         home={home}
-        horizonDays={preferences?.horizon_days ?? DEFAULT_HORIZON}
+        horizonDays={preferences.horizonDays}
+        showSecondOpinion={preferences.secondOpinion}
         message={watchlist.message}
         onAdd={add}
         onSelect={onSelect}
         onOpenTab={onOpenTab}
       />
-      {/* The cards for holdings, predictions and preferences go here. */}
+      {/* The card for holdings goes here. */}
+      {isNew ? null : (
+        <>
+          <PredictionsCard predictions={predictions} stocks={stocks} horizonDays={preferences.horizonDays} onSelect={onSelect} />
+          <PreferencesCard preferences={preferences} problem={preferencesProblem} onChange={onPreferences} onOpenSettings={onOpenSettings} />
+        </>
+      )}
       <MarketOverviewPanel onSelectSymbol={onSelect} />
     </div>
   );

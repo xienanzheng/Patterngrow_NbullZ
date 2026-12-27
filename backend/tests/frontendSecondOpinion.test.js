@@ -19,23 +19,23 @@ describe('the choice to show the second opinion', () => {
     vi.stubGlobal('localStorage', { getItem: (key) => stored.get(key) ?? null, setItem: (key, next) => stored.set(key, next) });
   };
 
-  it('is off until the reader turns it on, and is remembered in this browser', () => {
+  it('is not made until the reader makes it, and is remembered in this browser', () => {
     store();
-    expect(loadSecondOpinionShown()).toBe(false);
+    expect(loadSecondOpinionShown()).toBeNull();
     saveSecondOpinionShown(true);
     expect(loadSecondOpinionShown()).toBe(true);
     saveSecondOpinionShown(false);
     expect(loadSecondOpinionShown()).toBe(false);
   });
 
-  it('is off when something else is stored', () => {
+  it('is not made when something else is stored', () => {
     store('yes');
-    expect(loadSecondOpinionShown()).toBe(false);
+    expect(loadSecondOpinionShown()).toBeNull();
   });
 
   it('works without storage', () => {
     vi.stubGlobal('localStorage', undefined);
-    expect(loadSecondOpinionShown()).toBe(false);
+    expect(loadSecondOpinionShown()).toBeNull();
     expect(() => saveSecondOpinionShown(true)).not.toThrow();
   });
 });

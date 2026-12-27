@@ -15,15 +15,18 @@ function Section({ title, note, children }) {
   );
 }
 
-function Choice({ label, options, value, onChange, note }) {
+/** What the simulated trading follows. */
+export function StrategyChoice({ value, onChange }) {
   const id = useId();
   return (
     <div>
-      <label htmlFor={id} className="mb-1 block text-xs text-zinc-400">{label}</label>
+      <label htmlFor={id} className="mb-1 block text-xs text-zinc-400">Strategy of the simulated trading</label>
       <select id={id} value={value} onChange={(event) => onChange(event.target.value)} aria-describedby={`${id}-note`} className={FIELD}>
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        {STRATEGIES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-      <p id={`${id}-note`} className="mt-1 text-xs leading-relaxed text-zinc-400">{note}</p>
+      <p id={`${id}-note`} className="mt-1 text-xs leading-relaxed text-zinc-400">
+        {STRATEGIES.find((item) => item.value === value).rule} Its signals are the arrows on the chart.
+      </p>
     </div>
   );
 }
@@ -91,8 +94,9 @@ function Weights({ applied, onApply }) {
 /**
  * Settings for the chart, the simulated trading and the score. A modal <dialog>:
  * the browser keeps the focus inside, closes it on Escape and gives the focus back.
+ * `problem` says why the account does not keep them, or is null.
  */
-export default function SettingsDrawer({ open, onClose, settings, onChange, weights, onWeights }) {
+export default function SettingsDrawer({ open, onClose, settings, problem, onChange }) {
   const ref = useRef(null);
   const titleId = useId();
   useEffect(() => {
@@ -100,7 +104,7 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
     if (!open && ref.current.open) ref.current.close();
   }, [open]);
 
-  const { selectedIndicators, strategy, initialCapital } = settings;
+  const { selectedIndicators, strategy, initialCapital, scoreWeights } = settings;
   const full = selectedIndicators.length >= MAX_INDICATORS;
   return (
     <dialog
@@ -116,6 +120,7 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
             <h2 id={titleId} className="text-base font-semibold">Settings</h2>
             <button type="button" onClick={() => ref.current.close()} className={BUTTON}>Close</button>
           </div>
+          <p role="status" className={problem ? 'pb-4 text-xs leading-relaxed text-amber-200' : 'sr-only'}>{problem}</p>
 
           <Section title="Lines on the chart" note={`Up to ${MAX_INDICATORS}. They only change the chart, not the simulated trading.`}>
             {INDICATORS.map(({ value, label }) => {
@@ -138,18 +143,12 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
           </Section>
 
           <Section title="Simulated trading">
-            <Choice
-              label="Strategy"
-              options={STRATEGIES}
-              value={strategy}
-              onChange={(value) => onChange({ strategy: value })}
-              note={`${STRATEGIES.find((item) => item.value === strategy)?.rule} Its signals are the arrows on the chart.`}
-            />
+            <StrategyChoice value={strategy} onChange={(value) => onChange({ strategy: value })} />
             <CapitalField value={initialCapital} onCommit={(amount) => onChange({ initialCapital: amount })} />
           </Section>
 
-          <Section title="Weights of the signal score" note="How much each indicator counts, in the score and in the weighted vote strategy. They are scaled to add up to 100%. Your own weights last until the page is reloaded, and only on this page.">
-            <Weights applied={weights} onApply={onWeights} />
+          <Section title="Weights of the signal score" note="How much each indicator counts, in the score and in the weighted vote strategy. They are scaled to add up to 100%. The watchlist, alerts and daily summary use the standard ones.">
+            <Weights applied={scoreWeights} onApply={(weights) => onChange({ scoreWeights: weights })} />
           </Section>
         </div>
       ) : null}

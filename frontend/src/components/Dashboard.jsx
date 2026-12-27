@@ -1,6 +1,6 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { FoldedCard } from './Card';
+import { Card, FoldedCard } from './Card';
 import ForecastCard from './ForecastCard';
 import FundamentalsCard from './FundamentalsCard';
 import LoadFailure from './LoadFailure';
@@ -10,6 +10,7 @@ import NewsPanel from './NewsPanel';
 import NotFound from './NotFound';
 import OnDemand from './OnDemand';
 import PageHeader from './PageHeader';
+import PredictionForm from './PredictionForm';
 import PriceChart from './PriceChart';
 import PriceHeading from './PriceHeading';
 import RatingAuditPanel from './RatingAuditPanel';
@@ -20,6 +21,7 @@ import SettingsDrawer from './SettingsDrawer';
 import ToggleButton from './ToggleButton';
 import TrackRecordPanel from './TrackRecordPanel';
 import WatchlistTable from './WatchlistTable';
+import { usePredictions } from '../hooks/usePredictions';
 import { useRecents } from '../hooks/useRecents';
 import { useSecondOpinion } from '../hooks/useSecondOpinion';
 import { useUserPreferences } from '../hooks/useUserPreferences';
@@ -34,12 +36,12 @@ import {
   DASHBOARD_DEFAULTS,
   DASHBOARD_PATH,
   DASHBOARD_TABS,
-  DEFAULT_WEIGHTS,
   forecastForInterval,
   intervalForRange,
   lastLoadedSymbol,
   loadProblem,
   loadStrategy,
+  mergeAccountSettings,
   mergeInitialState,
   normalizeTicker,
   parseDashboardUrl,
@@ -52,7 +54,9 @@ import {
 import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
 import { formatChange } from '../utils/format';
 import { newsView } from '../utils/news';
-import { opinionForInterval, SECOND_OPINION_NAME, secondOpinionView } from '../utils/secondOpinion';
+import {
+  loadSecondOpinionShown, opinionForInterval, saveSecondOpinionShown, SECOND_OPINION_NAME, secondOpinionView,
+} from '../utils/secondOpinion';
 import { BUTTON, FOCUS, PANEL } from '../utils/ui';
 
 // Downloaded when they are first shown.
@@ -76,19 +80,32 @@ export default function Dashboard({ user, session, onSignOut }) {
     preferences,
     loading: prefsLoading,
     loaded: prefsLoaded,
+    problem: prefsProblem,
     save: savePreferences,
   } = useUserPreferences(accessToken);
 
   // Tab, symbol and range live in the address bar. The other settings start from
   // the saved preferences; `settingChanges` holds only what was changed on this page.
   const [settingChanges, setSettingChanges] = useState({});
-  const { tab: activeTab, symbol, range, selectedIndicators, initialCapital } = useMemo(
+  const [browser] = useState(() => ({ strategy: loadStrategy(), secondOpinion: loadSecondOpinionShown() }));
+  const account = useMemo(() => mergeAccountSettings({ preferences, browser }), [preferences, browser]);
+  const {
+    tab: activeTab, symbol, range, selectedIndicators, initialCapital,
+    horizonDays, secondOpinion, scoreWeights,
+    strategy, // what the simulated trading follows; the indicators on the chart do not change it
+  } = useMemo(
     () => ({
       ...mergeInitialState({ url: parseDashboardUrl(location.search), preferences, defaults: DASHBOARD_DEFAULTS }),
+      ...account.settings,
       ...settingChanges,
     }),
-    [location.search, preferences, settingChanges],
+    [location.search, preferences, account, settingChanges],
   );
+  const changeSettings = (change) => {
+    if (change.strategy) saveStrategy(change.strategy);
+    if (change.secondOpinion != null) saveSecondOpinionShown(change.secondOpinion);
+    setSettingChanges((prev) => ({ ...prev, ...change }));
+  };
   const chartInterval = intervalForRange(range);
   // Until the saved settings have arrived (or failed to), loading a stock would load the wrong one.
   const ready = !prefsLoading;
@@ -133,15 +150,6 @@ export default function Dashboard({ user, session, onSignOut }) {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false); // on phones; wider screens always show the tools
-  // What the simulated trading follows. The indicators on the chart do not change it.
-  const [strategy, setStrategy] = useState(loadStrategy);
-  const changeSettings = ({ strategy: nextStrategy, ...change }) => {
-    if (nextStrategy) {
-      saveStrategy(nextStrategy);
-      setStrategy(nextStrategy);
-    }
-    if (Object.keys(change).length) setSettingChanges((prev) => ({ ...prev, ...change }));
-  };
   const [showForecast, setShowForecast] = useState(true);
   const [showSignals, setShowSignals] = useState(false);
   const [showHeadlines, setShowHeadlines] = useState(true);
@@ -161,7 +169,6 @@ export default function Dashboard({ user, session, onSignOut }) {
   const [compareSymbol, setCompareSymbol] = useState(null);
   const [compareCount, setCompareCount] = useState(0); // presses of Compare
   const [compareAnswer, setCompareAnswer] = useState(null); // see selectCompareView
-  const [appliedWeights, setAppliedWeights] = useState(DEFAULT_WEIGHTS);
 
   const [openedTabs, setOpenedTabs] = useState([]);
   if (KEPT_TABS.includes(activeTab) && !openedTabs.includes(activeTab)) setOpenedTabs([...openedTabs, activeTab]);
@@ -180,8 +187,8 @@ export default function Dashboard({ user, session, onSignOut }) {
   }, [accessToken]);
 
   const weights = useMemo(
-    () => JSON.stringify(Object.fromEntries(Object.entries(appliedWeights).map(([key, value]) => [key, value / 100]))),
-    [appliedWeights],
+    () => JSON.stringify(Object.fromEntries(Object.entries(scoreWeights).map(([key, value]) => [key, value / 100]))),
+    [scoreWeights],
   );
   const requestKey = JSON.stringify([
     symbol, range, chartInterval, strategy, initialCapital, weights, refreshCount,
@@ -240,8 +247,10 @@ export default function Dashboard({ user, session, onSignOut }) {
   const loadedSymbol = lastLoadedSymbol(insightsResult);
   useEffect(() => {
     if (!shouldSavePreferences({ loaded: prefsLoaded, applied: ready })) return;
-    savePreferences({ lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
-  }, [prefsLoaded, ready, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
+    // Of the settings that follow the account only what it lacks or what was changed on this page: the others can have
+    // been changed in another browser since.
+    savePreferences({ ...account.toGive, ...settingChanges, lastSymbol: loadedSymbol, lastRange: range, selectedIndicators, initialCapital });
+  }, [prefsLoaded, ready, account, settingChanges, loadedSymbol, range, selectedIndicators, initialCapital, savePreferences]);
 
   const loadedName = companyName(insightsResult?.payload) ?? (picked?.symbol === loadedSymbol ? picked?.name : null);
   const recents = useRecents(loadedSymbol, loadedName);
@@ -293,7 +302,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     [payload],
   );
 
-  const second = useSecondOpinion(symbol, { ready: stockReady, refresh: refreshCount, token: accessToken });
+  const second = useSecondOpinion(symbol, { shown: secondOpinion, ready: stockReady, refresh: refreshCount, token: accessToken });
   const modelBasis = payload?.modelBasis;
   const { opinion = null, missing: opinionMissing } = useMemo(
     () => (second.loaded ? secondOpinionView(symbol, second.saved, modelBasis) : {}),
@@ -345,6 +354,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     if (event.detail === 0) event.currentTarget.form.elements['chart-compare'].focus();
   };
 
+  const predictions = usePredictions(accessToken);
   const watchlist = useWatchlist(accessToken);
   const compactWatchlist = (
     <WatchlistTable
@@ -378,7 +388,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         </div>
         <div role="group" aria-label="Show on the chart" className="flex flex-wrap gap-1">
           <ToggleButton pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>80% range</ToggleButton>
-          <ToggleButton pressed={second.shown} onClick={second.toggle}>{SECOND_OPINION_NAME}</ToggleButton>
+          <ToggleButton pressed={secondOpinion} onClick={() => changeSettings({ secondOpinion: !secondOpinion })}>{SECOND_OPINION_NAME}</ToggleButton>
           <ToggleButton pressed={showSignals} onClick={() => setShowSignals((v) => !v)}>Signals</ToggleButton>
           <ToggleButton pressed={showHeadlines} onClick={() => setShowHeadlines((v) => !v)}>Headlines</ToggleButton>
         </div>
@@ -495,6 +505,9 @@ export default function Dashboard({ user, session, onSignOut }) {
                   loading={waiting}
                 />
               </div>
+              <Card title="Your call">
+                <PredictionForm key={symbol} symbol={symbol} horizonDays={horizonDays} predictions={predictions} />
+              </Card>
             </>
           )}
           <NewsPanel key={symbol} symbol={symbol} state={news} onRetry={() => setNewsTries((count) => count + 1)} />
@@ -526,7 +539,19 @@ export default function Dashboard({ user, session, onSignOut }) {
   );
 
   const sections = {
-    home: () => <MyPage accessToken={accessToken} watchlist={watchlist} preferences={preferences} onSelect={showSymbol} onOpenTab={openTab} />,
+    home: () => (
+      <MyPage
+        accessToken={accessToken}
+        watchlist={watchlist}
+        predictions={predictions}
+        preferences={{ horizonDays, secondOpinion, strategy }}
+        preferencesProblem={prefsProblem}
+        onPreferences={changeSettings}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onSelect={showSymbol}
+        onOpenTab={openTab}
+      />
+    ),
     overview: () => overview,
     watchlist: () => <WatchlistTable watchlist={watchlist} activeSymbol={symbol} onSelect={showSymbol} />,
     metadata: () => <MetadataExplorer symbol={symbol} symbolMetadata={payload?.metadata ?? null} accessToken={accessToken} onSelectSymbol={showSymbol} />,
@@ -566,10 +591,9 @@ export default function Dashboard({ user, session, onSignOut }) {
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        settings={{ selectedIndicators, strategy, initialCapital }}
+        settings={{ selectedIndicators, strategy, initialCapital, scoreWeights }}
+        problem={prefsProblem}
         onChange={changeSettings}
-        weights={appliedWeights}
-        onWeights={setAppliedWeights}
       />
       <footer className="mx-auto mt-8 max-w-7xl px-4 text-xs text-zinc-400"><p>Not financial advice.</p></footer>
     </div>
