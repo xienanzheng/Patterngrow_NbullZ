@@ -1,4 +1,4 @@
-import { normalizeResearchSymbol } from './researchWorkspace.js';
+import { normalizeResearchSymbol, workspaceQuery } from './researchWorkspace.js';
 
 export const DASHBOARD_PATH = '/dashboard';
 
@@ -101,6 +101,12 @@ export function changeDashboardUrl(search, change) {
 export function returnUrl(search) {
   const wanted = parseDashboardUrl(search ?? '');
   return Object.values(wanted).some(Boolean) ? buildDashboardUrl(wanted) : DASHBOARD_PATH;
+}
+
+// Market research for the stock and period of a dashboard address. A period it does not have becomes a year.
+export function researchUrl(search) {
+  const { symbol, range } = parseDashboardUrl(search ?? '');
+  return symbol ? `/research?${workspaceQuery({ symbol, range })}` : '/research';
 }
 
 const RETURN_KEY = 'pg:return:v1';

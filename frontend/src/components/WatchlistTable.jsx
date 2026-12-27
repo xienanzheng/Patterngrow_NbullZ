@@ -41,7 +41,7 @@ function Row({ row, compact, scanned, active, onSelect, onFind, onRemove }) {
             type="button"
             aria-current={active || undefined}
             onClick={() => onSelect(symbol)}
-            className={`min-h-10 w-full rounded-md whitespace-nowrap px-1 text-left text-sm font-semibold text-zinc-100 hover:text-amber-300 ${FOCUS}`}
+            className={`min-h-10 w-full rounded-md ${symbol.length > 8 ? 'max-w-24 break-all sm:max-w-none' : 'whitespace-nowrap'} px-1 text-left text-sm font-semibold text-zinc-100 hover:text-amber-300 ${FOCUS}`}
           >
             {symbol}
           </button>

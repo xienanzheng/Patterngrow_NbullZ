@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
-import { rememberReturn, returnUrl } from '../utils/dashboardState';
+import { rememberReturn, researchUrl, returnUrl } from '../utils/dashboardState';
 import { BUTTON, FOCUS } from '../utils/ui';
 
 export default function AuthForm({ user, loading }) {
@@ -66,7 +66,7 @@ export default function AuthForm({ user, loading }) {
           </svg>
           {!supabase ? 'Sign-in unavailable' : signingIn ? 'Redirecting…' : 'Continue with Google'}
         </button>
-        <Link to="/research" className={`mt-3 w-full min-h-11 ${BUTTON}`}>Open market research</Link>
+        <Link to={researchUrl(search)} className={`mt-3 w-full min-h-11 ${BUTTON}`}>Open market research</Link>
         {error ? <p role="alert" className="mt-4 text-sm text-red-300">{error}</p> : null}
       </div>
     </main>

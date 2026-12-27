@@ -149,7 +149,7 @@ export default function Dashboard({ user, session, onSignOut }) {
   const changeDrawings = (lines) => {
     saveDrawings(symbol, lines);
     setDrawings({ symbol, lines });
-    if (lines.length >= MAX_DRAWINGS) setDrawingTool(null);
+    if (lines.length > drawings.lines.length) setDrawingTool(null); // one line for each press of a tool
   };
   const [compareInput, setCompareInput] = useState('');
   const [compareSymbol, setCompareSymbol] = useState(null);
@@ -356,14 +356,14 @@ export default function Dashboard({ user, session, onSignOut }) {
   const refresh = () => setRefreshCount((count) => count + 1);
   const chartNotes = [
     drawings.lines.length >= MAX_DRAWINGS ? `This chart has ${MAX_DRAWINGS} lines, the most it can hold. Delete one to draw another.`
-      : drawingTool === 'horizontal' ? 'Click the chart to place the line.'
-        : drawingTool ? 'Click the chart twice, once for each end of the line.' : '',
+      : drawingTool === 'horizontal' ? 'Click the chart to place the line. Escape cancels.'
+        : drawingTool ? 'Click the chart twice, once for each end of the line. Escape cancels.' : '',
     second.loading ? 'Loading the second opinion…' : opinionMissing,
     compareMessage,
   ].filter(Boolean).join(' ');
 
   const chartCard = (
-    <section aria-label="Price chart" className={PANEL}>
+    <section aria-label="Price chart" onKeyDown={(event) => { if (event.key === 'Escape') setDrawingTool(null); }} className={PANEL}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <div role="group" aria-label="Period" className="-ml-1 flex flex-wrap">
           {CHART_PERIODS.map((period) => (

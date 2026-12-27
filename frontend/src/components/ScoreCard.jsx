@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Card } from './Card';
 import { getNewsSentiment } from '../services/api';
-import { scoreView } from '../utils/analysisText';
+import { hasOwnWeights, scoreView } from '../utils/analysisText';
 import { newsScoreView } from '../utils/newsAdjustment';
 import { directionColor } from '../utils/ui';
 import { formatDay, formatMoment, formatSigned } from '../utils/format';
@@ -86,6 +86,9 @@ export default function ScoreCard({ symbol, conviction, calculatedAt, pricesTo, 
           <p className="mt-3 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-300">
             This describes how the price has moved. In our test of 112 stocks since 2022, stocks rated Buy did not reliably do better afterwards than stocks rated Sell.
           </p>
+          {hasOwnWeights(conviction) ? (
+            <p className="mt-1 text-xs leading-relaxed text-amber-200">With your own weights. The watchlist, alerts and daily summary use the standard ones.</p>
+          ) : null}
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
             Calculated {formatMoment(calculatedAt)} from one year of daily prices up to {formatDay(pricesTo)}.
           </p>

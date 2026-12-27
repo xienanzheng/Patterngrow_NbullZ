@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { RECORDED_MODELS } from '../utils/accountability.js';
+import { normalizeEnsembleWeights } from '../utils/backtesting.js';
 import { computeConvictionScore } from '../utils/computeSignals.js';
 import { EVALUATED_METHODS } from '../utils/predictions.js';
 import {
-  companyName, directionView, modelDay, modelName, pricesFrom, recordCells, recordingText, scoreView, simulationView, trackRecord, whyBlank,
+  companyName, directionView, hasOwnWeights, modelDay, modelName, pricesFrom, recordCells, recordingText, scoreView, simulationView, trackRecord, whyBlank,
 } from '../../frontend/src/utils/analysisText.js';
 
 const conviction = (change = {}) => ({
@@ -26,7 +27,7 @@ describe('signal score in words', () => {
       { key: 'macd', text: 'MACD is above its signal line', amount: 0.2 },
       { key: 'adx', text: 'Strong trend upward (ADX 31.2)', amount: 0.1 },
     ]);
-    expect(down).toEqual([{ key: 'rsi', text: 'RSI is high at 74.4 (over 70)', amount: -0.2 }]);
+    expect(down).toEqual([{ key: 'rsi', text: 'RSI (3-day average) is high at 74.4 (over 70)', amount: -0.2 }]);
     expect(neutral.map((item) => item.text)).toEqual([
       'Price is inside its Bollinger bands', 'Stochastic is mid-range at 55.2 (20 to 80)',
     ]);
@@ -41,7 +42,7 @@ describe('signal score in words', () => {
       },
     }));
     expect(up.map((item) => item.text)).toEqual([
-      'RSI is low at 24.2 (under 30)', 'Price is below its lower Bollinger band', 'Stochastic is low at 8.0 (under 20)',
+      'RSI (3-day average) is low at 24.2 (under 30)', 'Price is below its lower Bollinger band', 'Stochastic is low at 8.0 (under 20)',
     ]);
     expect(down.map((item) => item.text)).toEqual([
       'Price is below its 20-day average', 'MACD is below its signal line', 'Strong trend downward (ADX 40.0)',
@@ -249,5 +250,16 @@ describe('where the figures come from', () => {
     expect(companyName({ symbol: 'AAPL', metadata: null, research })).toBe('Apple');
     expect(companyName({ symbol: 'AAPL', metadata: { name: 'AAPL' }, research })).toBe('Apple');
     expect(companyName(null)).toBeNull();
+  });
+});
+
+describe('the weights of a score', () => {
+  it('are the reader\'s own when they differ from the standard ones after scaling', () => {
+    const own = (weights) => hasOwnWeights({ normalizedWeights: normalizeEnsembleWeights(weights) });
+    expect(own()).toBe(false);
+    expect(own({ sma: 40, rsi: 40, macd: 40, bollinger: 30, stochastic: 30, adx: 20 })).toBe(false);
+    expect(own({ sma: 25, rsi: 15, macd: 20, bollinger: 15, stochastic: 15, adx: 10 })).toBe(true);
+    expect(hasOwnWeights({ insufficientData: true })).toBe(false);
+    expect(hasOwnWeights(null ?? undefined)).toBe(false);
   });
 });

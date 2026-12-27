@@ -472,9 +472,8 @@ describe('text summary of the visible range', () => {
     expect(describeView({ symbol: 'AAPL', interval: '1wk', bars, from: 2, to: 3 })).toMatch(/^AAPL, Jan 7, 2026 to Jan 8, 2026, 2 weekly bars\. .*90\.00 to 110\.00/);
   });
 
-  // For the longest range the provider answers a request for months with quarters.
-  it('does not claim monthly bars', () => {
-    expect(describeView({ symbol: 'AAPL', interval: '1mo', bars, from: 0, to: 3 })).toMatch(/^AAPL, Jan 2026 to Jan 2026, 4 bars\./);
+  it('names monthly bars', () => {
+    expect(describeView({ symbol: 'AAPL', interval: '1mo', bars, from: 0, to: 3 })).toMatch(/^AAPL, Jan 2026 to Jan 2026, 4 monthly bars\./);
   });
 
   it('adds the 80% range where it ends, without a price in its middle, and the compared symbol', () => {

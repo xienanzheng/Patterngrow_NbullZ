@@ -326,8 +326,7 @@ export const rangeText = ({ lower, upper }, currency) => `${formatPrice(lower, c
 export const opinionText = ({ value, lower, upper }, currency) => (
   `${formatPrice(value, currency)}${lower != null && upper != null ? `, 80% range ${rangeText({ lower, upper }, currency)}` : ''}`);
 
-// No name for '1mo': over the longest range the provider sends quarters instead.
-const BAR_NAMES = { '5m': '5-minute ', '15m': '15-minute ', '1d': 'daily ', '1wk': 'weekly ' };
+const BAR_NAMES = { '5m': '5-minute ', '15m': '15-minute ', '1d': 'daily ', '1wk': 'weekly ', '1mo': 'monthly ' };
 
 /** The visible range in words. `from` and `to` are positions on the time axis. */
 export function describeView({ symbol, interval, timeZone, bars, from, to, forecast = [], secondOpinion = [], compare = null }) {

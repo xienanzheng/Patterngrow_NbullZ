@@ -148,7 +148,7 @@ export default function SettingsDrawer({ open, onClose, settings, onChange, weig
             <CapitalField value={initialCapital} onCommit={(amount) => onChange({ initialCapital: amount })} />
           </Section>
 
-          <Section title="Weights of the signal score" note="How much each indicator counts, in the score and in the weighted vote strategy. They are scaled to add up to 100%.">
+          <Section title="Weights of the signal score" note="How much each indicator counts, in the score and in the weighted vote strategy. They are scaled to add up to 100%. Your own weights last until the page is reloaded, and only on this page.">
             <Weights applied={weights} onApply={onWeights} />
           </Section>
         </div>

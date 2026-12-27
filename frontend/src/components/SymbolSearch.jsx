@@ -65,6 +65,11 @@ export default function SymbolSearch({
     };
   }, [query]);
 
+  // Typing then replaces the text it starts with.
+  useEffect(() => {
+    if (initialText) inputRef.current.select();
+  }, [initialText]);
+
   useEffect(() => {
     if (!shortcut) return undefined;
     const focusField = (event) => {
@@ -76,6 +81,13 @@ export default function SymbolSearch({
     document.addEventListener('keydown', focusField);
     return () => document.removeEventListener('keydown', focusField);
   }, [shortcut]);
+
+  const onChange = (event) => {
+    setText(event.target.value.replace(/^\s*\//, '')); // the "/" of the shortcut, pressed again inside the field
+    setActive(-1);
+    setOpen(true);
+    enterPressed.current = false;
+  };
 
   const onKeyDown = (event) => {
     if (event.nativeEvent.isComposing) return;
@@ -128,13 +140,13 @@ export default function SymbolSearch({
         enterKeyHint="go"
         placeholder={placeholder}
         value={text}
-        onChange={(event) => { setText(event.target.value); setActive(-1); setOpen(true); enterPressed.current = false; }}
+        onChange={onChange}
         onFocus={() => setOpen(true)}
         onClick={() => setOpen(true)}
         onKeyDown={onKeyDown}
         className={FIELD}
       />
-      {shortcut && !text ? (
+      {shortcut && !text && !open ? (
         <kbd aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-zinc-700 px-1.5 font-sans text-xs text-zinc-400 sm:block">/</kbd>
       ) : null}
       <div className={`absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900 shadow-xl ${listed || (open && message) ? '' : 'hidden'}`}>

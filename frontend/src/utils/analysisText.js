@@ -1,6 +1,6 @@
 // Turns the server's figures into plain sentences for the dashboard cards.
 import { barTime, formatBarTime } from './chartData.js';
-import { STRATEGIES } from './dashboardState.js';
+import { DEFAULT_WEIGHTS, STRATEGIES } from './dashboardState.js';
 import { formatDay, formatNumber, formatPrice, formatShare, NO_VALUE } from './format.js';
 import { researchSessionDate } from './researchWorkspace.js';
 import { SECOND_OPINION_MODEL } from './secondOpinion.js';
@@ -24,7 +24,7 @@ const compared = (difference, name) => `${{ 1: 'above', 0: 'level with', [-1]: '
 // Each returns null when the score had no measurement to use.
 const REASONS = {
   sma: ({ close, sma20 }) => (close == null || sma20 == null ? null : `Price is ${compared(close / sma20 - 1, 'its 20-day average')}`),
-  rsi: ({ rsiSmoothed3 }) => (rsiSmoothed3 == null ? null : `RSI is ${level(rsiSmoothed3, 30, 70)}`),
+  rsi: ({ rsiSmoothed3 }) => (rsiSmoothed3 == null ? null : `RSI (3-day average) is ${level(rsiSmoothed3, 30, 70)}`),
   macd: ({ macdDivergence }) => (macdDivergence == null ? null : `MACD is ${compared(macdDivergence, 'its signal line')}`),
   bollinger: ({ close, bollingerLower, bollingerUpper }) => {
     if (close == null || bollingerLower == null || bollingerUpper == null) return null;
@@ -63,6 +63,12 @@ export function scoreView(conviction) {
     down: parts.filter((part) => part.amount < 0),
     neutral: parts.filter((part) => !part.amount),
   };
+}
+
+/** Whether the score was made with weights the reader chose. The watchlist, alerts and daily summary use the standard ones. */
+export function hasOwnWeights({ normalizedWeights } = {}) {
+  return Boolean(normalizedWeights) && Object.entries(DEFAULT_WEIGHTS)
+    .some(([key, weight]) => Math.abs((normalizedWeights[key] ?? 0) - weight / 100) > 1e-9);
 }
 
 // ---------------------------------------------------------------------------

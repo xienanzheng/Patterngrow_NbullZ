@@ -15,6 +15,7 @@ import {
   parseCapital,
   parseDashboardUrl,
   rememberReturn,
+  researchUrl,
   returnUrl,
   saveStrategy,
   selectCompareView,
@@ -225,6 +226,12 @@ describe('returning from sign-in', () => {
   it('takes nothing else along', () => {
     expect(returnUrl('?symbol=NVDA&code=abc&next=https://example.com')).toBe('/dashboard?symbol=NVDA');
     for (const search of ['', null, '?symbol=not a ticker', '?next=//example.com']) expect(returnUrl(search)).toBe('/dashboard');
+  });
+
+  it('keeps the stock for somebody who goes on without signing in', () => {
+    expect(researchUrl('?tab=alerts&symbol=NVDA&range=6mo')).toBe('/research?symbol=NVDA&benchmark=SPY&range=6mo&view=price');
+    expect(researchUrl('?symbol=NVDA&range=5y')).toBe('/research?symbol=NVDA&benchmark=SPY&range=1y&view=price'); // no such period there
+    expect(researchUrl('')).toBe('/research');
   });
 
   it('is kept while Google has the page, and used once', () => {

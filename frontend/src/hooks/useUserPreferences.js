@@ -10,6 +10,7 @@ const LOAD_TIMEOUT_MS = 8000;
 export function useUserPreferences(accessToken) {
   const [state, setState] = useState({ preferences: null, loading: true, loaded: false });
   const timerRef = useRef(null);
+  const savedRef = useRef(null); // the settings of the last request, so the same ones are not sent again
   const tokenRef = useRef(accessToken);
   const signedIn = Boolean(accessToken);
 
@@ -45,9 +46,12 @@ export function useUserPreferences(accessToken) {
   const save = useCallback((prefs) => {
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
-      if (!tokenRef.current) return;
+      const text = JSON.stringify(prefs);
+      if (!tokenRef.current || text === savedRef.current) return;
+      savedRef.current = text;
       updatePreferences(prefs, tokenRef.current).catch(() => {
         // best-effort — silent failure
+        savedRef.current = null;
       });
     }, SAVE_DELAY_MS);
   }, []);
