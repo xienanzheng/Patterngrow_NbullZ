@@ -30,7 +30,7 @@ function priceInMajorUnit(symbol, quote) {
 const HUNDREDTHS = { GBP: 'pence', ZAR: 'cents', ILS: 'agorot' };
 function costNotice(costBasis, price, quote) {
   const major = majorCurrency(quote?.currency);
-  if (!major || !(price > 0) || costBasis / price < 20) return null;
+  if (!major || !(price > 0) || !(costBasis / price >= 20)) return null;
   return `This cost may be in ${HUNDREDTHS[major]}. The price here is in ${major}. If so, press Edit and divide the cost by 100.`;
 }
 
