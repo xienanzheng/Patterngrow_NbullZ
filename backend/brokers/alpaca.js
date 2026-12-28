@@ -111,8 +111,9 @@ async function refuseBorrowing(ctx, order, price) {
     const waiting = await costOfOpenPurchases(ctx);
     const account = await ask(ctx, `${api(ctx)}/v2/account`);
     const [cash, withoutLoan] = [account.cash, account.non_marginable_buying_power].map(number);
-    // Alpaca may have taken the open purchases off the second figure already. To count them twice is meant: the smaller result is the safe one.
-    problem = checkCash(order, price, cash === null || withoutLoan === null ? null : Math.min(cash, withoutLoan), { waiting });
+    // Alpaca has taken the open purchases off the second figure already. checkCash takes them off both, so they are put back there first.
+    const available = cash === null || withoutLoan === null ? null : Math.min(cash, withoutLoan + waiting);
+    problem = checkCash(order, price, available, { waiting });
   }
   if (problem) throw new BrokerError('REFUSED', problem);
   return priceOfShares;

@@ -633,6 +633,8 @@ describe('checkFunds', () => {
 
   const leg = (action, change) => ({ leg_id: null, instrument: { kind: 'stock', id: 'i-1', symbol: 'AAPL', raw_symbol: 'AAPL' }, action, ...change });
   const waiting = (...orders) => { answers[ORDERS] = json({ results: orders }); };
+  // It is 15:00. What was filled at 14:30 is in the figures of this moment, and not in those of the morning.
+  const [NOW, MORNING, FILLED] = ['2026-12-28T15:00:00.000Z', '2026-12-28T11:00:00.000Z', '2026-12-28T14:30:00.000Z'];
   const FINAL = ['EXECUTED', 'CANCELED', 'REJECTED', 'FAILED', 'EXPIRED', 'REPLACED'];
   const NOT_FINAL = [
     'NONE', 'PENDING', 'ACCEPTED', 'QUEUED', 'TRIGGERED', 'ACTIVATED', 'PENDING_RISK_REVIEW', 'CONTINGENT_ORDER', 'PARTIAL', 'PARTIALLY_EXECUTED', 'AWAITING_USER_APPROVAL',
@@ -640,12 +642,13 @@ describe('checkFunds', () => {
   ];
 
   describe('of a sale next to other orders', () => {
-    const AFTER_SALES = 'This order sells more AAPL than this account holds after the sales that are still open. This site sells no borrowed shares.';
+    const AFTER_SALES = 'This order sells more AAPL than this account holds after the sales that are still open or not counted yet. This site sells no borrowed shares.';
     const TOO_MANY = 'This order sells more AAPL than this account holds. This site sells no borrowed shares.';
     const NOT_SAID = 'The broker did not say how much AAPL this account holds, so this order cannot be sent.';
-    const sale = (change) => order({ total_quantity: '10', filled_quantity: '0', legs: [leg('SELL')], ...change });
+    const sale = (change) => order({ total_quantity: '10', filled_quantity: '0', time_executed: FILLED, legs: [leg('SELL')], ...change });
     const sell = (quantity) => check({ side: 'sell', quantity });
-    beforeEach(() => { answers[POSITIONS] = json({ results: [position({ units: '10' })] }); });
+    const holdTen = (as_of) => { answers[POSITIONS] = json({ results: [position({ units: '10' })], data_freshness: { as_of } }); };
+    beforeEach(() => holdTen(NOW));
 
     it.each([
       ['none', [], 10], ['a waiting sale of ten', [sale()], 0], ['one of which four are filled', [sale({ filled_quantity: '4' })], 4],
@@ -680,14 +683,51 @@ describe('checkFunds', () => {
       waiting(sale(change));
       expect(await failure(sell(1))).toEqual(withCode('REFUSED', NOT_SAID));
     });
+
+    const filled = (change) => sale({ status: 'EXECUTED', filled_quantity: '10', open_quantity: '0', ...change });
+    it.each([
+      ['was filled', {}, 0], ['is partly filled', { status: 'PARTIALLY_EXECUTED', filled_quantity: '4' }, 0],
+      ['was partly filled before the rest was cancelled', { status: 'PARTIAL_CANCELED', filled_quantity: '4', canceled_quantity: '6' }, 6],
+      ['was partly filled before it expired', { status: 'EXPIRED', filled_quantity: '4' }, 6], ['was filled, without saying how much', { filled_quantity: null }, 0],
+      ['was filled earlier', { time_executed: '2026-12-28T10:59:59.999Z' }, 10], ['was filled earlier and changed since', { time_executed: '2026-12-28T10:59:00Z', time_updated: FILLED }, 10],
+      ['was filled at that very moment', { time_executed: MORNING }, 10],
+      ['says only when it last changed', { time_executed: null, time_updated: FILLED }, 0], ['last changed earlier', { time_executed: null, time_updated: '2026-12-28T10:59:00Z' }, 10],
+      ['says only that it was placed earlier, which is not when it was filled', { time_executed: null, time_placed: '2026-12-28T10:59:00Z' }, 0],
+      ['has no time at all', { time_executed: null, time_placed: null }, 0],
+      ['was of another stock', { legs: [leg('SELL', { instrument: named('SPY', 'etf') })] }, 10], ['was a purchase', { legs: [leg('BUY')] }, 10],
+    ])('counts what was filled after the holdings were read: a sale that %s', async (_name, change, left) => {
+      holdTen(MORNING);
+      waiting(filled(change));
+      if (left) await sell(left);
+      expect(await failure(sell(left + 1))).toEqual(withCode('REFUSED', left === 10 ? TOO_MANY : AFTER_SALES));
+    });
+
+    it.each([undefined, null, 'soon'])('sells nothing beside a filled sale when the holdings were read at %j', async (as_of) => {
+      holdTen(as_of);
+      waiting(filled({ total_quantity: '1', filled_quantity: '1' }));
+      expect(await failure(sell(1))).toEqual(withCode('REFUSED', NOT_SAID));
+      waiting(filled({ legs: [leg('SELL', { instrument: named('SPY', 'etf') })] }), sale({ status: 'CANCELED' }));
+      await sell(10);
+    });
+
+    it('sells nothing beside a filled order of several parts, which does not say how many shares it took', async () => {
+      const parts = [leg('SELL'), leg('BUY_TO_CLOSE', { instrument: { kind: 'option', symbol: 'AAPL  270115C00200000' } })];
+      waiting(filled({ total_quantity: '1', filled_quantity: '1', legs: parts }));
+      await sell(10);
+      holdTen(MORNING);
+      expect(await failure(sell(1))).toEqual(withCode('REFUSED', NOT_SAID));
+      waiting(filled({ status: 'CANCELED', filled_quantity: '0', legs: parts }));
+      await sell(10);
+    });
   });
 
   describe('of a purchase next to other orders', () => {
-    const purchase = (change) => order({ order_type: { kind: 'limit', limit_price: '100' }, filled_quantity: '0', legs: [leg('BUY')], ...change });
+    const purchase = (change) => order({ order_type: { kind: 'limit', limit_price: '100' }, filled_quantity: '0', execution_price: '99', time_executed: FILLED, legs: [leg('BUY')], ...change });
     const BORROWED = 'This site sends no orders with borrowed money.';
     const NOT_KNOWN = 'Another purchase is still open at Webull, and its cost is not known yet. Nothing was sent. Please review the order again when it has filled.';
     const leaves = (remaining_cash) => { answers[IMPACT] = json(impact({ remaining_cash })); };
-    const have = (amount) => { answers[BALANCES] = json({ ...BALANCE, cash: [{ currency: 'USD', amount }] }); };
+    const have = (amount, as_of = NOW) => { answers[BALANCES] = json({ ...BALANCE, cash: [{ currency: 'USD', amount }], data_freshness: { as_of } }); };
+    const LEFT = (amount) => `This order costs more than this account has in cash, which is ${amount} after the purchases that are still open or not counted yet. ${BORROWED}`;
 
     const BESIDE = [
       ['a purchase of ten at $100', 1000, [purchase()]], ['one of which four are filled', 600, [purchase({ filled_quantity: '4', status: 'PARTIALLY_EXECUTED' })]],
@@ -710,12 +750,53 @@ describe('checkFunds', () => {
       have(String(300.5 + cost)); // this order is 2 at $150.25
       await check();
       have(String(300.49 + cost));
-      expect(await failure(check())).toEqual(withCode('REFUSED',
-        `This order costs more than this account has in cash, which is $300.49 after the purchases that are still open. ${BORROWED}`));
+      expect(await failure(check())).toEqual(withCode('REFUSED', LEFT('$300.49')));
+    });
+
+    const filled = (change) => purchase({ status: 'EXECUTED', filled_quantity: '10', open_quantity: '0', ...change });
+    it.each([
+      ['was filled at $99', 990, [filled()]], ['is partly filled', 996, [filled({ status: 'PARTIALLY_EXECUTED', filled_quantity: '4' })]], // 4 at $99 and 6 at $100
+      ['was a market order, of which the rest was cancelled', 396, [filled({ status: 'PARTIAL_CANCELED', order_type: { kind: 'market' }, filled_quantity: '4', canceled_quantity: '6' })]],
+      ['says only when it last changed', 990, [filled({ time_executed: null, time_updated: FILLED })]], ['has no time at all', 990, [filled({ time_executed: null, time_placed: null })]],
+      ['was filled, beside one that is waiting', 1990, [filled(), purchase()]],
+    ])('takes off what was paid after the cash was read: a purchase that %s', async (_name, cost, orders) => {
+      waiting(...orders);
+      leaves(null);
+      have(String(300.5 + cost), MORNING);
+      await check();
+      have(String(300.49 + cost), MORNING);
+      expect(await failure(check())).toEqual(withCode('REFUSED', LEFT('$300.49')));
+    });
+
+    it('buys nothing with the $1,000 of the morning that is spent', async () => {
+      waiting(filled({ execution_price: '100' }));
+      leaves(null);
+      have('1000', MORNING);
+      expect(await failure(check())).toEqual(withCode('REFUSED', LEFT('$0.00')));
     });
 
     it.each([
-      ['a sale', purchase({ legs: [leg('SELL')] })], ['a filled one', purchase({ status: 'EXECUTED', order_type: { kind: 'market' } })],
+      ['a purchase before the cash was read', filled({ time_executed: '2026-12-28T10:59:59.999Z', execution_price: null })], ['a filled sale', filled({ legs: [leg('SELL')] })],
+      ['one of which nothing was filled', filled({ status: 'CANCELED', filled_quantity: null, execution_price: null })],
+    ])('takes nothing off for %s', async (_name, one) => {
+      waiting(one);
+      leaves(null);
+      have('300.5', MORNING);
+      await check();
+    });
+
+    it.each([
+      ['at no known price', { execution_price: null }, MORNING], ['of an option', { legs: [leg('BUY_TO_OPEN', { instrument: { kind: 'option', symbol: 'AAPL  270115C00200000' } })] }, MORNING],
+      ['of several parts', { legs: [leg('SELL_TO_OPEN'), leg('BUY_TO_OPEN')] }, MORNING], ['when nobody knows from when the cash is', {}, null],
+    ])('buys nothing beside a filled purchase %s', async (_name, change, as_of) => {
+      waiting(filled(change));
+      leaves(null);
+      have('100000', as_of);
+      expect(await failure(check())).toEqual(withCode('REFUSED', 'The broker did not say how much cash this account has, so this order cannot be sent.'));
+    });
+
+    it.each([
+      ['a sale', purchase({ legs: [leg('SELL')] })], ['a filled one', purchase({ status: 'EXECUTED', order_type: { kind: 'market' }, filled_quantity: '10' })],
       ['a market order of which the rest was cancelled', purchase({ status: 'PARTIAL_CANCELED', order_type: { kind: 'market' }, filled_quantity: '4', canceled_quantity: '6' })],
     ])('has nothing against %s', async (_name, one) => {
       waiting(one);

@@ -346,6 +346,14 @@ describe('preview and latestPrice', () => {
       });
 
       it.each([
+        ['has taken off what Alpaca lets the account spend without a loan', '400', 400], ['has not taken off there', '1000', 400], ['has taken off there, beside money that is not settled', '300', 300],
+      ])('takes an open purchase off once, which Alpaca %s', async (_name, withoutLoan, left) => {
+        answers = { ...cash('1000', withoutLoan), [OPEN_ORDERS]: json([open({ qty: '6' })]) }; // $600
+        await check({ ...order, quantity: 1, limitPrice: left });
+        expect(await failure(check({ ...order, quantity: 1, limitPrice: left + 0.01 }))).toEqual(withCode('REFUSED', LEFT(`$${left}.00`)));
+      });
+
+      it.each([
         ['is not there in time', timeout, 'UNREACHABLE'], ['is a 503', json({}, 503), 'UNREACHABLE'], ['is a 429', json({}, 429), 'RATE_LIMITED'], ['has another shape', json({ orders: [] }), 'UNREACHABLE'],
       ])('buys nothing when the list of open orders %s', async (_name, answer, code) => {
         answers = { ...cash('5000'), [OPEN_ORDERS]: answer };

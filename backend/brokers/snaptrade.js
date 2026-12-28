@@ -33,6 +33,7 @@ const STATUSES = {
 // SnapTrade calls an order finished with one of these. With any other word it may still be filled.
 const FINAL = ['EXECUTED', 'CANCELED', 'REJECTED', 'FAILED', 'EXPIRED', 'REPLACED'];
 const SHARES = ['stock', 'etf', 'adr']; // the kinds that are counted and priced in shares
+const OTHERS = 'still open or not counted yet'; // the other orders that count. SnapTrade may have read the account before some were filled.
 
 const inNewYork = (options) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', ...options });
 const [clock, calendar] = [inNewYork({ timeStyle: 'short' }), inNewYork({ dateStyle: 'medium' })];
@@ -67,9 +68,12 @@ function forget(ctx, accountId) {
   readings.set(key, (readings.get(key) ?? 0) + 1);
 }
 
+/** When SnapTrade read this at the broker, or NaN when it does not say. */
+const readAt = ({ data_freshness: freshness }) => Date.parse(freshness?.as_of);
+
 /** A warning when SnapTrade read this over an hour ago, or null. */
-function ageWarning({ data_freshness: freshness }) {
-  const time = Date.parse(freshness?.as_of);
+function ageWarning(answer) {
+  const time = readAt(answer);
   if (!(Date.now() - time > HOUR)) return null;
   const day = calendar.format(time);
   const on = day === calendar.format(Date.now()) ? '' : ` on ${day}`;
@@ -123,14 +127,28 @@ async function recentOrders(ctx, accountId) {
   return list(results);
 }
 
-/** The orders that may still be filled. `left` is how many shares that would be at most, or null when that is not known. */
-async function waitingOrders(ctx, accountId) {
-  return (await recentOrders(ctx, accountId)).filter(({ status }) => !FINAL.includes(status)).map((order) => {
+/** What the recent orders take: `filled` shares, and up to `left` more. Null when that is not known. */
+async function otherOrders(ctx, accountId) {
+  return (await recentOrders(ctx, accountId)).map((order) => {
+    const { status, order_type: type } = order;
     const legs = order.legs?.length ? order.legs : [{}];
-    const [total, filled, canceled] = [order.total_quantity, order.filled_quantity, order.canceled_quantity].map(number);
+    const [total, reported, canceled] = [order.total_quantity, order.filled_quantity, order.canceled_quantity].map(number);
+    const filled = reported ?? (status === 'EXECUTED' ? total : 0);
+    const left = total === null ? null : Math.max(total - filled - canceled, 0);
     // An order of several parts says how often it is done, not how many shares it takes.
-    return { legs, left: total === null || legs.length > 1 ? null : total - filled - canceled, limit: number(order.order_type?.limit_price) };
-  }).filter(({ left }) => left === null || left > 0);
+    const inShares = (times) => (times && legs.length > 1 ? null : times);
+    return {
+      legs, filled: inShares(filled), left: FINAL.includes(status) ? 0 : inShares(left), limit: number(type?.limit_price), paid: number(order.execution_price),
+      // Not the time it was placed: it may have been filled hours after that.
+      filledAt: Date.parse(order.time_executed ?? order.time_updated),
+    };
+  });
+}
+
+/** How many filled shares of an order may be missing in what SnapTrade read at `asOf`. Null when that is not known. */
+function filledSince({ filled, filledAt }, asOf) {
+  if (filled === 0 || filledAt <= asOf) return 0;
+  return asOf ? filled : null;
 }
 
 // An order that does not say what it is counts as a sale of any stock, and as a purchase.
@@ -138,8 +156,11 @@ const sells = ({ legs }, symbol) => legs.some(({ instrument, action }) => (
   !/^BUY/.test(action) && (!instrument?.symbol || fromBroker(instrument.symbol) === symbol)));
 const buys = ({ legs }) => legs.some(({ action }) => !/^SELL/.test(action));
 
-/** What a waiting purchase may cost, or null when nobody knows. An option costs a hundred times its price, so that is null too. */
-const costOf = ({ legs: [{ instrument }], left, limit }) => (left && limit && SHARES.includes(instrument?.kind) ? left * limit : null);
+/** What `shares` of a purchase cost at `price`, or null when nobody knows. An option costs a hundred times its price, so that is null too. */
+function costOf({ legs: [{ instrument }] }, shares, price) {
+  if (shares === 0) return 0;
+  return shares && price && SHARES.includes(instrument?.kind) ? shares * price : null;
+}
 
 /** SnapTrade's name for the broker of an account. */
 async function brokerOf(ctx, accountId) {
@@ -149,22 +170,28 @@ async function brokerOf(ctx, accountId) {
   return cleanText(connection?.brokerage?.display_name) || 'your broker';
 }
 
-/** `waiting` is how many of the shares other sales may take. Gives a warning when the holdings were read long ago, or null. */
-async function requireShares(ctx, accountId, order, waiting = 0) {
+/** `sales` are the others that may take of the same shares. Gives a warning when the holdings were read long ago, or null. */
+async function requireShares(ctx, accountId, order, sales = []) {
   const holdings = await read(ctx, accountId, 'positions/all');
+  const taken = sum(sales.flatMap((sale) => [sale.left, filledSince(sale, readAt(holdings))]));
   // Other kinds can have the same ticker, such as a contract on the price of the stock.
   const held = sum(list(holdings.results)
     .filter(({ instrument }) => SHARES.includes(instrument?.kind) && fromBroker(instrument.symbol) === order.symbol)
     .map((position) => number(position.units)));
-  const problem = checkHeld(order, held, held === null || waiting === null ? null : held - waiting);
+  const problem = checkHeld(order, held, held === null || taken === null ? null : held - taken, OTHERS);
   if (problem) throw new BrokerError('REFUSED', problem);
   return ageWarning(holdings);
 }
 
-/** For when checkOrder does not know how much cash would be left. `counted` is for checkCash. Gives a warning like requireShares. */
-async function requireCash(ctx, accountId, order, price, counted) {
+/**
+ * For when checkOrder does not know how much cash would be left. Gives a warning like requireShares.
+ * `purchases` are the others in this account, and `waiting` is what those that are still open may cost.
+ */
+async function requireCash(ctx, accountId, order, price, { purchases = [], waiting = 0, fees = 0 } = {}) {
   const balances = await read(ctx, accountId, 'balances/v2');
-  const problem = checkCash(order, price, amountIn('USD', balances.cash), counted);
+  const spent = sum(purchases.map((purchase) => costOf(purchase, filledSince(purchase, readAt(balances)), purchase.paid)));
+  const cash = spent === null ? null : amountIn('USD', balances.cash);
+  const problem = checkCash(order, price, cash, { waiting: waiting + spent, others: OTHERS, fees });
   if (problem) throw new BrokerError('REFUSED', problem);
   return ageWarning(balances);
 }
@@ -355,15 +382,16 @@ export default {
   async checkFunds(ctx, accountId, order, { price, fees, ref }) {
     forget(ctx, accountId); // what the preview read may be a minute old
     // Before the holdings and the cash, so that an order that is filled in between counts twice and is not left out.
-    const waiting = await waitingOrders(ctx, accountId);
+    const others = await otherOrders(ctx, accountId);
     if (order.side === 'sell') {
-      await requireShares(ctx, accountId, order, sum(waiting.filter((one) => sells(one, order.symbol)).map(({ left }) => left)));
+      await requireShares(ctx, accountId, order, others.filter((one) => sells(one, order.symbol)));
       return;
     }
-    const cost = sum(waiting.filter(buys).map(costOf));
-    if (cost === null) throw new BrokerError('REFUSED', openPurchaseProblem(await brokerOf(ctx, accountId)));
-    const { fees: feeNow, cashLeft } = await checkOrder(ctx, toBody(accountId, order, ref.universalSymbolId), cost);
-    if (cashLeft === null) await requireCash(ctx, accountId, order, price, { waiting: cost, fees: feeNow ?? fees ?? 0 });
+    const purchases = others.filter(buys);
+    const waiting = sum(purchases.map((one) => costOf(one, one.left, one.limit)));
+    if (waiting === null) throw new BrokerError('REFUSED', openPurchaseProblem(await brokerOf(ctx, accountId)));
+    const { fees: feeNow, cashLeft } = await checkOrder(ctx, toBody(accountId, order, ref.universalSymbolId), waiting);
+    if (cashLeft === null) await requireCash(ctx, accountId, order, price, { purchases, waiting, fees: feeNow ?? fees ?? 0 });
   },
 
   async latestPrice(ctx, accountId, { ref }) {

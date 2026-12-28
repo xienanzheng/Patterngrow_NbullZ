@@ -75,20 +75,20 @@ export function orderValue({ side, quantity, type, limitPrice }, price) {
 /**
  * Why a sale would need borrowed shares, or null. A broker lends shares and money to a margin account, so an adapter
  * asks this before a real sale, and checkCash before a real purchase. `held` and `cash` are null when the broker does not say.
- * `left` is what is held and not in a sale that is still open, or null when that is not known.
+ * `left` is what is held and not in another sale, or null when that is not known. `others` says which sales those are.
  */
-export function checkHeld({ symbol, quantity }, held, left = held) {
+export function checkHeld({ symbol, quantity }, held, left = held, others = 'still open') {
   if (left === null) return `The broker did not say how much ${symbol} this account holds, so this order cannot be sent.`;
   if (!isOver(quantity, left)) return null;
-  const after = left === held ? '' : ' after the sales that are still open';
+  const after = left === held ? '' : ` after the sales that are ${others}`;
   return `This order sells more ${symbol} than this account holds${after}. This site sells no borrowed shares.`;
 }
 
-/** `waiting` is what the purchases that are still open may cost, and `fees` what the broker takes for this one. */
-export function checkCash(order, price, cash, { waiting = 0, fees = 0 } = {}) {
+/** `waiting` is what other purchases may cost, `others` says which those are, and `fees` is what the broker takes for this one. */
+export function checkCash(order, price, cash, { waiting = 0, others = 'still open', fees = 0 } = {}) {
   if (cash === null) return 'The broker did not say how much cash this account has, so this order cannot be sent.';
   if (!isOver(orderValue(order, price) + fees, cash - waiting)) return null;
-  const after = waiting ? ' after the purchases that are still open' : '';
+  const after = waiting ? ` after the purchases that are ${others}` : '';
   return `This order${fees ? ' with its fee' : ''} costs more than this account has in cash, which is ${money(cash - waiting)}${after}. This site sends no orders with borrowed money.`;
 }
 
