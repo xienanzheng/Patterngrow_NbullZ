@@ -200,10 +200,12 @@ export const GUIDES = [
       { id: 'webull', label: 'Webull', broker: 'webull' },
       { id: 'other', label: 'Another broker', broker: 'other' },
     ],
+    // A `shared` part is the same for every broker, so it is done once.
     parts: [
       {
         title: 'Open a SnapTrade account',
         optional: false,
+        shared: true,
         steps: [
           step("Open SnapTrade's sign-up page, choose Personal and press Continue. The other choice, Commercial, is for apps that other people use.", 'https://dashboard.snaptrade.com/signup'),
           step('Fill in the form with your email address, your full name and a new password. If it also asks how you will use SnapTrade and how you heard of it, pick any answers that fit.'),
@@ -218,6 +220,7 @@ export const GUIDES = [
       {
         title: 'Make your key',
         optional: false,
+        shared: true,
         steps: [
           step("Open SnapTrade's API Keys page and, when it asks, turn on two-factor authentication with the authenticator app on your phone. From then on, signing in takes a code from your phone as well as your password.", SNAPTRADE_KEYS),
           step('Save the recovery codes that SnapTrade gives you in a safe place. They let you in if you lose your phone.'),
@@ -227,6 +230,7 @@ export const GUIDES = [
       {
         title: 'Connect SnapTrade here',
         optional: false,
+        shared: true,
         ends: 'connect',
         steps: [
           step('In the form below, press Read the terms and read them. Tick the box above that link only if you agree. The boxes for the key open then.'),
@@ -920,6 +924,15 @@ export function stepsFor({ parts }, ...chosen) {
     .filter(({ steps }) => steps.length)
     .map((part) => ({ ...part, steps: part.steps.map((one) => ({ ...one, number: (number += 1) })) }));
 }
+
+/**
+ * The name under which the tick of a step is kept. Another assistant has steps of its own, and the ones at the broker have to
+ * be done again for it. Only a shared part counts whatever is chosen.
+ */
+export const tickOf = ({ shared }, { id }, choice) => (shared || !choice ? id : `${choice} ${id}`);
+
+/** What a guide gives. What an assistant does happens elsewhere, so that is said with it. */
+export const givesOf = ({ way, gives }) => (way === 'assistant' ? `${gives} This site is not part of it and sees none of it.` : gives);
 
 export function checkedWords({ checkedOn }) {
   const day = new Date(checkedOn).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });

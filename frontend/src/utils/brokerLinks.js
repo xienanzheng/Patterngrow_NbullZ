@@ -13,6 +13,8 @@ const BROKERS = [
   { broker: 'Public', url: ({ lower }) => `https://public.com/stocks/${lower}` },
 ];
 
+const WITHOUT_LINK = ['Webull', 'Interactive Brokers']; // brokers that the page asks for by name
+
 /** Many of these look like the ticker of a share, so only the name tells. A partnership such as ET has units that are shares. */
 const isWarrantRightOrUnit = (symbol, name) => /\bwarrants?\b/i.test(name)
   || (symbol.endsWith('R') && /\brights?\b/i.test(name))
@@ -27,6 +29,24 @@ export function brokerLinks(symbol, name) {
   const ticker = symbol.replace('-', '.');
   const ways = { ticker, lower: ticker.toLowerCase(), plain: symbol.replace('-', '') };
   return BROKERS.map(({ broker, written = '.', url }) => ({ broker, ticker: symbol.replace('-', written), url: url(ways) }));
+}
+
+/** What the reader gets from this site for the own app of a broker, by the `name` of that broker. */
+export function ownAppWords(name) {
+  if (WITHOUT_LINK.includes(name)) {
+    return {
+      gives: `This site has no link to a stock at ${name}. It gives you the order as text to copy. You place the order there, and this site sees nothing of it.`,
+      cost: 'Nothing for the text. The usual fees of your broker apply.',
+      who: 'Everybody.',
+      button: 'Go to the order text',
+    };
+  }
+  return {
+    gives: 'Opens a stock at your broker and copies the order as text. You place the order there, and this site sees nothing of it.',
+    cost: 'Nothing for the links. The usual fees of your broker apply.',
+    who: 'Everybody. If there is no link for your broker, copy the order as text.',
+    button: 'Go to the links',
+  };
 }
 
 /** The order in words, for the reader to copy into another app. `ticker` is as that app writes it. */

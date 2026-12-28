@@ -4,8 +4,9 @@ import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
 import snaptrade from '../brokers/snaptrade.js';
 import {
-  checkedWords, GUIDES, guidesFor, loadOpenGuide, loadProgress, meantFor, saveOpenGuide, saveProgress, stepsFor, whyNoSignIn,
+  checkedWords, givesOf, GUIDES, guidesFor, loadOpenGuide, loadProgress, meantFor, saveOpenGuide, saveProgress, stepsFor, tickOf, whyNoSignIn,
 } from '../../frontend/src/utils/brokerGuides.js';
+import { goToSignIn, goToSnapTrade } from '../../frontend/src/utils/brokerPages.js';
 
 const HOSTS = [
   'claude.ai', 'claude.com', 'chatgpt.com', 'openai.com', 'robinhood.com', 'agent.robinhood.com', 'www.interactivebrokers.com',
@@ -130,6 +131,69 @@ describe('the steps for one choice', () => {
     expect(inApp('desktop')).toMatch(/^Open Portfolio in IBKR Desktop/);
     expect(inApp('website')).toMatch(/^Press Menu at the top left/);
     expect(inApp('workstation')).toMatch(/^In the layout called Mosaic/);
+  });
+});
+
+describe('the tick of a step', () => {
+  const ticksOf = (id, choice) => stepsFor(guideOf(id), choice).map((part) => [part.title, part.steps.map((one) => tickOf(part, one, choice))]);
+
+  it('counts for every broker at SnapTrade, up to the part Go to your broker', () => {
+    const [moomoos, webulls] = ['moomoo', 'webull'].map((choice) => ticksOf('snaptrade-site', choice));
+    const place = moomoos.findIndex(([title]) => title === 'Go to your broker');
+    expect(place).toBe(3);
+    expect(moomoos.slice(0, place)).toEqual(webulls.slice(0, place));
+    expect(moomoos[2]).toEqual(['Connect SnapTrade here', ['2.0', '2.1', '2.2', '2.3']]);
+    expect(moomoos[place]).toEqual(['Go to your broker', ['moomoo 3.0', 'moomoo 3.1']]);
+    expect(webulls[place]).toEqual(['Go to your broker', ['webull 3.0', 'webull 3.1']]);
+  });
+
+  it('counts for one assistant only, because each has steps of its own', () => {
+    const ticks = (choice) => ticksOf('moomoo-assistant', choice).flatMap(([, all]) => all);
+    expect(ticks('claude').every((tick) => tick.startsWith('claude '))).toBe(true);
+    expect(ticks('claude').filter((tick) => ticks('chatgpt').includes(tick))).toEqual([]);
+  });
+
+  it('has only the place of the step in a guide that asks nothing', () => {
+    expect(ticksOf('alpaca-site', null)[0][1][0]).toBe('0.0');
+  });
+});
+
+describe('what a guide gives', () => {
+  it('says of an assistant that this site is not part of it', () => {
+    expect(givesOf({ way: 'assistant', gives: 'It reads.' })).toBe('It reads. This site is not part of it and sees none of it.');
+    expect(givesOf({ way: 'site', gives: 'It shows.' })).toBe('It shows.');
+  });
+});
+
+describe('the way to a page of a broker', () => {
+  let assign;
+  let fetchMock;
+  const answer = (status, body) => { fetchMock.mockResolvedValue(new Response(JSON.stringify(body), { status })); };
+  beforeEach(() => {
+    [assign, fetchMock] = [vi.fn(), vi.fn()];
+    vi.stubGlobal('window', { location: { assign } });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks for the address at SnapTrade and goes there', async () => {
+    answer(200, { url: 'https://app.snaptrade.com/one' });
+    await goToSnapTrade('connection-1', 'made-up');
+    expect(fetchMock.mock.calls).toEqual([['/api/broker/connections/snaptrade/portal', expect.objectContaining({ method: 'POST', body: '{"reconnect":"connection-1"}' })]]);
+    expect(assign.mock.calls).toEqual([['https://app.snaptrade.com/one']]);
+  });
+
+  it('asks for the address of a sign-in and goes there', async () => {
+    answer(200, { url: 'https://open.moomoo.com/one' });
+    await goToSignIn('moomoo', 'made-up');
+    expect(fetchMock.mock.calls).toEqual([['/api/broker/connections/moomoo/start', expect.objectContaining({ method: 'POST' })]]);
+    expect(assign.mock.calls).toEqual([['https://open.moomoo.com/one']]);
+  });
+
+  it('stays here when there is no address', async () => {
+    answer(502, { error: 'SnapTrade did not give a page to open. Please try again.' });
+    await expect(goToSnapTrade(null, 'made-up')).rejects.toThrow('SnapTrade did not give a page to open. Please try again.');
+    expect(assign).not.toHaveBeenCalled();
   });
 });
 

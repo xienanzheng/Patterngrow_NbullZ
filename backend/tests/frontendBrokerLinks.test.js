@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { brokerLinks, orderText } from '../../frontend/src/utils/brokerLinks.js';
+import { guidesFor } from '../../frontend/src/utils/brokerGuides.js';
+import { brokerLinks, orderText, ownAppWords } from '../../frontend/src/utils/brokerLinks.js';
 
 describe('links to the page of a stock at the reader\'s own broker', () => {
   it('are the addresses that were checked for AAPL', () => {
@@ -57,6 +58,32 @@ describe('links to the page of a stock at the reader\'s own broker', () => {
     ['AAPL', null],
   ])('stay for %s, called %s', (symbol, name) => {
     expect(brokerLinks(symbol, name)).toHaveLength(6);
+  });
+});
+
+describe('the card about the own app of a broker', () => {
+  const names = guidesFor({ realAccounts: true, connections: [] }).filter(({ broker }) => broker !== 'none').map(({ name }) => name);
+
+  it.each(['Webull', 'Interactive Brokers'])('says that there is no link to a stock at %s, and offers the order as text', (name) => {
+    expect(names).toContain(name);
+    expect(brokerLinks('AAPL', 'Apple Inc.').map(({ broker }) => broker)).not.toContain(name);
+    expect(ownAppWords(name)).toEqual({
+      gives: `This site has no link to a stock at ${name}. It gives you the order as text to copy. You place the order there, and this site sees nothing of it.`,
+      cost: 'Nothing for the text. The usual fees of your broker apply.',
+      who: 'Everybody.',
+      button: 'Go to the order text',
+    });
+  });
+
+  it('offers a link and the text at the brokers with a link, and leaves it open for another one', () => {
+    for (const name of names.filter((one) => !['Webull', 'Interactive Brokers'].includes(one))) {
+      expect(ownAppWords(name)).toEqual({
+        gives: 'Opens a stock at your broker and copies the order as text. You place the order there, and this site sees nothing of it.',
+        cost: 'Nothing for the links. The usual fees of your broker apply.',
+        who: 'Everybody. If there is no link for your broker, copy the order as text.',
+        button: 'Go to the links',
+      });
+    }
   });
 });
 

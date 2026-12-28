@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { checkedWords, loadProgress, meantFor, saveProgress, stepsFor } from '../../utils/brokerGuides';
+import { checkedWords, givesOf, loadProgress, meantFor, saveProgress, stepsFor, tickOf } from '../../utils/brokerGuides';
 import { BUTTON, FOCUS } from '../../utils/ui';
 import Choices from './Choices';
 
@@ -60,10 +60,10 @@ function Step({ step: { number, text, link }, isDone, onTick }) {
 }
 
 /**
- * One guide, from what is needed to how to disconnect. `ends` holds what a part of the steps ends in on this page: the form
- * or button that connects, and the button for a brokerage at SnapTrade.
+ * One guide, from what is needed to how to disconnect. `hint` says where to begin, or is null. `ends` holds what a part of the
+ * steps ends in on this page: the form or button that connects, and the button for a brokerage at SnapTrade.
  */
-export default function ConnectGuide({ guide, ends }) {
+export default function ConnectGuide({ guide, hint, ends }) {
   const [progress, setProgress] = useState(() => loadProgress(guide));
   // The steps ask the reader to open the guide in a second tab, and the browser only tells the other tabs of a change.
   useEffect(() => {
@@ -80,29 +80,33 @@ export default function ConnectGuide({ guide, ends }) {
   const { choices } = guide;
   const isAsked = choices.length > 1;
   const choice = (isAsked ? choices.find(({ id }) => id === progress.choice) : choices[0])?.id ?? null;
-  // Another assistant has steps of its own, and the ones at the broker have to be done again for it.
-  const tickOf = ({ id }) => [choice, id].filter(Boolean).join(' ');
-  const tick = (step) => {
-    const one = tickOf(step);
+  const tick = (one) => {
     const { done } = progress;
     change({ done: done.includes(one) ? done.filter((other) => other !== one) : [...done, one] });
   };
 
-  const contentOf = ({ choices: apps, steps, ends: end }) => (
-    <>
-      {apps ? <Question name="guide-app" choices={apps} value={progress.app} onChange={(app) => change({ app })} /> : null}
-      {!apps || apps.some(({ id }) => id === progress.app) ? (
-        <ol className="mt-1">
-          {steps.map((step) => <Step key={step.id} step={step} isDone={progress.done.includes(tickOf(step))} onTick={() => tick(step)} />)}
-        </ol>
-      ) : null}
-      {end ? <div className="mt-3 rounded-md border border-zinc-700 p-4">{ends[end]}</div> : null}
-    </>
-  );
+  const contentOf = (part) => {
+    const { choices: apps, steps, ends: end } = part;
+    return (
+      <>
+        {apps ? <Question name="guide-app" choices={apps} value={progress.app} onChange={(app) => change({ app })} /> : null}
+        {!apps || apps.some(({ id }) => id === progress.app) ? (
+          <ol className="mt-1">
+            {steps.map((step) => {
+              const name = tickOf(part, step, choice);
+              return <Step key={step.id} step={step} isDone={progress.done.includes(name)} onTick={() => tick(name)} />;
+            })}
+          </ol>
+        ) : null}
+        {end ? <div className="mt-3 rounded-md border border-zinc-700 p-4">{ends[end]}</div> : null}
+      </>
+    );
+  };
 
   return (
     <div className="max-w-3xl space-y-5">
-      <p className={TEXT}>{guide.gives}{guide.way === 'assistant' ? ' This site is not part of it and sees none of it.' : ''}</p>
+      <p className={TEXT}>{givesOf(guide)}</p>
+      {hint ? <p className="text-sm leading-relaxed text-zinc-100">{hint}</p> : null}
       <Points title="Before you connect" points={guide.safety} className="rounded-md border border-amber-400/40 bg-amber-400/5 p-4" />
       <Points title="What you need" points={guide.before} />
       <dl className="grid gap-4 sm:grid-cols-2">

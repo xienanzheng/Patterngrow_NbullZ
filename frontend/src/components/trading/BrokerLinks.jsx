@@ -65,6 +65,13 @@ export default function BrokerLinks({ form }) {
               <button type="button" aria-label={`Copy order text for ${broker}`} onClick={() => copy(ticker)} className={`shrink-0 ${BUTTON}`}>Copy order text</button>
             </li>
           ))}
+          <li className="flex items-center justify-between gap-3 border-t border-zinc-800 py-2">
+            <span className="min-w-0 text-sm text-zinc-200">
+              Webull, Interactive Brokers and others
+              <span className="block text-xs text-zinc-400">No link, only the order as text</span>
+            </span>
+            <button type="button" aria-label="Copy order text for another broker" onClick={() => copy(symbol.replace('-', '.'))} className={`shrink-0 ${BUTTON}`}>Copy order text</button>
+          </li>
         </ul>
       ) : <p className="mt-3 text-sm text-zinc-300">{symbol ? `There are no links for ${symbol}. They are for US stocks and funds, not for warrants, rights or units.` : 'Enter a ticker above to see the links.'}</p>}
       <p role="status" className={message ? 'mt-3 select-text break-words text-sm text-zinc-100' : 'sr-only'}>{message}</p>

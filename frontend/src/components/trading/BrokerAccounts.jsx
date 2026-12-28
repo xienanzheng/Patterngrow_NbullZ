@@ -4,8 +4,9 @@ import RemoveButton from '../RemoveButton';
 import ConnectBroker from './ConnectBroker';
 import { useOneRequest } from '../../hooks/useOneRequest';
 import { useOpenGuide } from '../../hooks/useOpenGuide';
-import { disconnectBroker, getBrokerPortal } from '../../services/api';
+import { disconnectBroker } from '../../services/api';
 import { whyNoSignIn } from '../../utils/brokerGuides';
+import { goToSnapTrade } from '../../utils/brokerPages';
 import { loadProblem } from '../../utils/dashboardState';
 import { formatMoment, formatPrice } from '../../utils/format';
 import { accountLabel, moneyWords, signInText } from '../../utils/trading';
@@ -122,8 +123,7 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
   const openPortal = (reconnect) => run(async () => {
     setMessage(null);
     try {
-      const { url } = await getBrokerPortal('snaptrade', reconnect, accessToken);
-      window.location.assign(url);
+      await goToSnapTrade(reconnect, accessToken);
     } catch (err) {
       setMessage({ text: loadProblem(err) });
     }

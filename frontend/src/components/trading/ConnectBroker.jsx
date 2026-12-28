@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useOneRequest } from '../../hooks/useOneRequest';
-import { connectBroker, getBrokerPortal, startBrokerSignIn } from '../../services/api';
-import { guidesFor } from '../../utils/brokerGuides';
+import { connectBroker } from '../../services/api';
+import { givesOf, guidesFor } from '../../utils/brokerGuides';
+import { ownAppWords } from '../../utils/brokerLinks';
+import { goToSignIn, goToSnapTrade } from '../../utils/brokerPages';
 import { buildDashboardUrl, loadProblem } from '../../utils/dashboardState';
 import { BUTTON, FIELD, FOCUS, LINK, PRIMARY } from '../../utils/ui';
 import Choices from './Choices';
@@ -79,15 +81,14 @@ function KeysForm({ broker, inGuide, accessToken, onConnected }) {
   );
 }
 
-/** Asks for the address of a page at the broker and goes there. That page takes the place of this one. */
-function GoButton({ getAddress, children }) {
+/** `onGo` leaves for a page of the broker. */
+function GoButton({ onGo, children }) {
   const [problem, setProblem] = useState('');
   const [busy, run] = useOneRequest();
   const go = () => run(async () => {
     setProblem('');
     try {
-      const { url } = await getAddress();
-      window.location.assign(url);
+      await onGo();
     } catch (err) {
       setProblem(loadProblem(err));
     }
@@ -105,7 +106,7 @@ function SignInForm({ broker: { id, name, beforeSignIn }, inGuide, accessToken }
     <div className="space-y-3">
       <p className="text-sm text-zinc-300">You sign in on the page of {name} and come back here. This site never sees your password there, and stores the access you give it, sealed, until you disconnect.</p>
       {inGuide ? <SecondTab /> : <p className="text-sm text-amber-200">{beforeSignIn}</p>}
-      <GoButton getAddress={() => startBrokerSignIn(id, accessToken)}>Continue to {name}</GoButton>
+      <GoButton onGo={() => goToSignIn(id, accessToken)}>Continue to {name}</GoButton>
     </div>
   );
 }
@@ -146,7 +147,7 @@ function AddBrokerage({ isConnected, accessToken }) {
   return (
     <div className="space-y-3">
       <SecondTab />
-      {isConnected ? <GoButton getAddress={() => getBrokerPortal('snaptrade', null, accessToken)}>Add a brokerage</GoButton>
+      {isConnected ? <GoButton onGo={() => goToSnapTrade(null, accessToken)}>Add a brokerage</GoButton>
         : <p className="text-sm text-zinc-300">The button Add a brokerage comes here when SnapTrade is connected, in the part above.</p>}
     </div>
   );
@@ -174,7 +175,8 @@ const LABELS = { site: 'On this site', assistant: 'With your own AI assistant' }
 const showLinks = () => document.getElementById('own-app').querySelector('h2').focus();
 
 /** The ways to connect one broker, side by side. A closed one says why, and has no button. */
-function Ways({ broker, options, onOpen }) {
+function Ways({ broker, name, options, onOpen }) {
+  const { button, ...ownApp } = ownAppWords(name);
   return (
     <ul className="mt-4 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
       {options.map(({ guide, state, reason }) => (
@@ -182,7 +184,7 @@ function Ways({ broker, options, onOpen }) {
           key={guide.id}
           label={LABELS[guide.way]}
           title={guide.title}
-          gives={guide.way === 'assistant' ? `${guide.gives} This site is not part of it and sees none of it.` : guide.gives}
+          gives={givesOf(guide)}
           cost={guide.cost}
           who={guide.who}
           reason={reason}
@@ -194,14 +196,8 @@ function Ways({ broker, options, onOpen }) {
         </Way>
       ))}
       {broker === 'none' ? null : (
-        <Way
-          label="In your broker's own app"
-          title="Order there yourself"
-          gives="Opens a stock at your broker and copies the order as text. You place the order there, and this site sees nothing of it."
-          cost="Nothing for the links. The usual fees of your broker apply."
-          who="Everybody. If there is no link for your broker, copy the order as text."
-        >
-          <div className="mt-auto pt-3"><button type="button" onClick={showLinks} className={BUTTON}>Go to the links</button></div>
+        <Way label="In your broker's own app" title="Order there yourself" {...ownApp}>
+          <div className="mt-auto pt-3"><button type="button" onClick={showLinks} className={BUTTON}>{button}</button></div>
         </Way>
       )}
     </ul>
@@ -254,6 +250,7 @@ export default function ConnectBroker({ setup, again, guide, onOpenGuide, onChoi
         <ConnectGuide
           key={open.guide.id}
           guide={open.guide}
+          hint={isConnected && open.guide.broker === 'snaptrade' ? open.reason : null}
           ends={{
             connect: <ConnectHere broker={brokerOf(open.guide.broker)} isConnected={isConnected} accessToken={accessToken} onRefresh={onRefresh} />,
             brokerage: <AddBrokerage isConnected={isConnected} accessToken={accessToken} />,
@@ -271,7 +268,7 @@ export default function ConnectBroker({ setup, again, guide, onOpenGuide, onChoi
             onChange={setAnswer}
             columns="grid-cols-2 sm:grid-cols-3"
           />
-          {ways ? <Ways broker={ways.broker} options={ways.options} onOpen={onOpenGuide} /> : null}
+          {ways ? <Ways broker={ways.broker} name={ways.name} options={ways.options} onOpen={onOpenGuide} /> : null}
         </>
       )}
     </div>
