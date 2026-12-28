@@ -9,10 +9,11 @@ import Choices from './Choices';
 
 const LABEL = 'block text-xs text-zinc-400';
 const keyOf = ({ broker, id }) => `${broker} ${id}`;
+const nameOf = (account) => `${moneyWords(account.isPaper)}: ${accountLabel(account)}`;
 
 const SIDES = [{ value: 'buy', label: 'Buy' }, { value: 'sell', label: 'Sell' }];
 const TYPES = [
-  { value: 'limit', label: 'Limit', note: 'You set the worst price you accept. If the market does not reach it today, nothing is traded.' },
+  { value: 'limit', label: 'Limit', note: 'You set the worst price you accept. If the market does not reach it, nothing is traded.' },
   { value: 'market', label: 'Market', note: 'You take the next price there is. It can differ from the last one you saw.' },
 ];
 
@@ -48,17 +49,21 @@ export default function OrderForm({ form, onForm, found, account, onAccount, liv
     <Card title="Order">
       <form onSubmit={review} className="space-y-3">
         {accounts.length ? (
-          <label className={LABEL}>
-            Account
-            <select
-              value={account ? keyOf(account) : ''}
-              onChange={(event) => onAccount(accounts.find((one) => keyOf(one) === event.target.value))}
-              className={`mt-1 ${FIELD}`}
-            >
-              {account ? null : <option value="">Choose an account</option>}
-              {accounts.map((one) => <option key={keyOf(one)} value={keyOf(one)}>{moneyWords(one.isPaper)}: {accountLabel(one)}</option>)}
-            </select>
-          </label>
+          <div>
+            <label className={LABEL}>
+              Account
+              <select
+                value={account ? keyOf(account) : ''}
+                onChange={(event) => onAccount(accounts.find((one) => keyOf(one) === event.target.value))}
+                className={`mt-1 ${FIELD}`}
+              >
+                {account ? null : <option value="">Choose an account</option>}
+                {accounts.map((one) => <option key={keyOf(one)} value={keyOf(one)}>{nameOf(one)}</option>)}
+              </select>
+            </label>
+            {/* The box cuts a long name at its end, where the digits are. */}
+            {account ? <p className="mt-1 text-sm text-zinc-300 [overflow-wrap:anywhere]">{nameOf(account)}</p> : null}
+          </div>
         ) : <p className="text-sm text-zinc-300">{found ? 'Without a connected account you can still fill this in, and copy it for your own app below.' : 'Your accounts are not loaded yet. You can fill this in already.'}</p>}
         <label className={LABEL}>
           Ticker
@@ -71,7 +76,7 @@ export default function OrderForm({ form, onForm, found, account, onAccount, liv
           <input type="text" inputMode="numeric" autoComplete="off" {...field('quantity')} className={`mt-1 ${FIELD}`} />
         </label>
         <Choices legend="Kind of order" name="order-type" options={TYPES} value={form.type} onChange={(type) => onForm({ type })} />
-        <p className="text-xs leading-relaxed text-zinc-400">{TYPES.find(({ value }) => value === form.type).note} Every order is for today only, in regular hours.</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{TYPES.find(({ value }) => value === form.type).note} Every order is for one trading day, in regular hours.</p>
         {form.type === 'limit' ? (
           <label className={LABEL}>
             Limit price for one share, in US dollars

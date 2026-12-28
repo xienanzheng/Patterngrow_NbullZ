@@ -38,7 +38,7 @@ function Review({ order, accountName, sending, titleId, cancelRef, onCancel, onC
         <Figure label="Buy or sell" value={sideWords(side)} />
         <Figure label="Shares" value={formatNumber(quantity, 9)} />
         <Figure wide label="Stock or fund" value={order.symbol} note={[instrument.name, instrument.exchange].filter(Boolean).join(', ') || 'The broker gave no name for it.'} />
-        <Figure label="Kind of order" value={type === 'limit' ? `Limit, ${dollars(limitPrice)}` : 'Market'} note="For today only" />
+        <Figure label="Kind of order" value={type === 'limit' ? `Limit, ${dollars(limitPrice)}` : 'Market'} note="For one trading day" />
         <Figure label="Last price" value={dollars(price)} />
         <Figure label="Value" value={dollars(value)} note={valueNote(order)} />
         <Figure label="Fees" value={fees == null ? 'Not available' : dollars(fees)} />

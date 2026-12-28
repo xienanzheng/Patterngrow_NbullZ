@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrokerError } from '../brokers/errors.js';
 import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
+import { declineQuestion } from '../../frontend/src/services/api.js';
 import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboardState.js';
+import { formatMoment } from '../../frontend/src/utils/format.js';
 import { oneAtATime } from '../../frontend/src/utils/oneRequest.js';
 import {
-  accountLabel, cancelProblem, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders, moneyWords,
-  orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft, whyBlocked,
+  accountLabel, cancelledText, cancelProblem, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders,
+  moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft, unfinishedOrder, whyBlocked,
 } from '../../frontend/src/utils/trading.js';
 
 const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
@@ -134,6 +136,11 @@ describe('the status of an order at the broker', () => {
     expect(statusWords({ status: 'partly filled', quantity: 10, filledQuantity: 3, averagePrice: 190.1 })).toBe('Partly filled, 3 of 10 at 190.10');
     expect(statusWords({ status: 'cancelled', quantity: 10, filledQuantity: 3, averagePrice: null })).toBe('Cancelled, after 3 of 10 were filled');
   });
+
+  it('gives the price in a currency where that is known', () => {
+    expect(statusWords({ status: 'filled', quantity: 10, filledQuantity: 10, averagePrice: 190.1 }, 'USD')).toBe('Filled at $190.10');
+    expect(statusWords({ status: 'partly filled', quantity: 10, filledQuantity: 3, averagePrice: 190.1 }, 'USD')).toBe('Partly filled, 3 of 10 at $190.10');
+  });
 });
 
 describe('what happened to an order', () => {
@@ -179,10 +186,13 @@ describe('what happened to an order', () => {
   });
 
   it('a question of the broker', () => {
-    expect(outcome({ status: 'question', message: 'This price is far from the market. Go on?' })).toEqual({
-      title: 'moomoo has a question: Buy 10 AAPL, limit $190.00',
-      lines: ['This price is far from the market. Go on?', 'Nothing has been sent yet.'],
-    });
+    const confirmedAt = '2026-12-28T15:00:00.000Z';
+    for (const [isPaper, money] of [[false, 'Real money'], [true, 'Practice money']]) {
+      expect(outcome({ status: 'question', message: 'This price is far from the market. Go on?', confirmedAt, isPaper })).toEqual({
+        title: 'moomoo has a question: Buy 10 AAPL, limit $190.00',
+        lines: ['This price is far from the market. Go on?', `Asked ${formatMoment(confirmedAt)}. ${money}.`, 'Nothing has been sent yet.'],
+      });
+    }
   });
 
   it('not placed, with the reason', () => {
@@ -269,10 +279,29 @@ describe('sending an order', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('is not known when the server has only the preview, because the order may still be on its way there', async () => {
-    const { order, seconds } = await wait(sendOrder(preview, lost, async () => preview));
-    expect(order).toEqual(is('unknown'));
-    expect(seconds).toBe(120);
+  const NOT_IN_TIME = 'This order did not reach the site in time, so nothing was sent.';
+  /** The server while nobody has claimed the preview, which is over after `seconds`. It rounds the seconds left down. */
+  const unclaimed = (seconds) => {
+    const end = Date.now() + seconds * 1000;
+    return async () => is('previewed', { secondsLeft: Math.max(0, Math.floor((end - Date.now()) / 1000)) });
+  };
+
+  it('is not known when the server has only the preview and does not say how long it lasts, because the order may still be on its way there', async () => {
+    expect(await wait(sendOrder(preview, lost, async () => preview))).toEqual({ order: is('unknown'), seconds: 120 });
+  });
+
+  it.each([[200.5, 204], [299.5, 303]])('is not placed once the preview is over after %d seconds and nobody has claimed it', async (over, known) => {
+    expect(await wait(sendOrder(preview, lost, unclaimed(over)))).toEqual({ order: is('refused', { message: NOT_IN_TIME }), seconds: known });
+  });
+
+  it('is not known while the preview has time left, and is not asked about for ever', async () => {
+    expect(await wait(sendOrder(preview, lost, async () => is('previewed', { secondsLeft: 100 })))).toEqual({ order: is('unknown'), seconds: 309 });
+  });
+
+  // No second left can still be part of one, and the order can be claimed in it.
+  it('is followed further when it was claimed at the last moment', async () => {
+    const ask = vi.fn().mockResolvedValueOnce(is('previewed', { secondsLeft: 0 })).mockResolvedValueOnce(is('sending')).mockResolvedValue(is('sent'));
+    expect(await wait(sendOrder(preview, lost, ask))).toEqual({ order: is('sent'), seconds: 9 });
   });
 
   it('gives a second question back, and answers it with nothing', async () => {
@@ -297,28 +326,65 @@ describe('sending an order', () => {
 
 describe('declining the question of a broker', () => {
   const question = { id: 'one', status: 'question', questionId: 'q1', message: 'Sure?' };
+  const told = { ...question, status: 'refused', questionId: null, message: 'You chose not to send it, so nothing was ordered.' };
+  const failed = (status) => () => Promise.reject(Object.assign(new Error('No.'), { status }));
+  const never = () => { throw new Error('This was not to be asked.'); };
 
-  it('says that nothing was ordered when the server still has the same question', async () => {
-    expect(await declineOrder(question, async () => ({ ...question })))
-      .toEqual({ ...question, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' });
+  it('tells the server, and gives the order as it then stands', async () => {
+    expect(await declineOrder(question, async () => told, never)).toBe(told);
+    // Another tab said yes before, or the broker has asked something else since.
+    for (const order of [{ ...told, status: 'sending' }, { ...told, status: 'sent' }, { ...question, questionId: 'q2', message: 'Really?' }]) {
+      expect(await declineOrder(question, async () => order, never)).toBe(order);
+    }
   });
 
-  it.each(['sending', 'sent', 'waiting', 'refused', 'unknown'])('gives the order as the server has it when it is %s, because another tab said yes', async (status) => {
-    const order = { ...question, status, questionId: null, message: null };
-    expect(await declineOrder(question, async () => order)).toBe(order);
+  it('is one request, with the question that was declined', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ order: told }), { status: 200 })));
+    expect(await declineQuestion(question, 'made-up')).toEqual({ order: told });
+    const [[url, { method, body, headers }]] = fetch.mock.calls;
+    vi.unstubAllGlobals();
+    expect([method, url, JSON.parse(body), headers.Authorization]).toEqual(['POST', '/api/broker/orders/one/decline', { questionId: 'q1' }, 'Bearer made-up']);
   });
 
-  it('gives the next question, which the reader has not seen', async () => {
-    const next = { ...question, questionId: 'q2', message: 'Really?' };
-    expect(await declineOrder(question, async () => next)).toBe(next);
+  describe.each([
+    ['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))], ['a 429', failed(429)],
+  ])('when the server did not hear it, after %s', (_what, decline) => {
+    it('says that nothing was ordered when the server still has the same question', async () => {
+      expect(await declineOrder(question, decline, async () => ({ ...question })))
+        .toEqual({ ...question, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' });
+    });
+
+    it.each(['sending', 'sent', 'waiting', 'refused', 'unknown'])('gives the order as the server has it when it is %s, because another tab said yes', async (status) => {
+      const order = { ...question, status, questionId: null, message: null };
+      expect(await declineOrder(question, decline, async () => order)).toBe(order);
+    });
+
+    it('gives the next question, which the reader has not seen', async () => {
+      const next = { ...question, questionId: 'q2', message: 'Really?' };
+      expect(await declineOrder(question, decline, async () => next)).toBe(next);
+    });
+
+    it.each([
+      ['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))], ['a 500', failed(500)], ['an answer without an order', async () => undefined],
+    ])('does not say that nothing was ordered when asking ends with %s', async (_end, ask) => {
+      expect(await declineOrder(question, decline, ask)).toEqual({ ...question, status: 'declined', message: null });
+    });
+  });
+});
+
+describe('the order at the top after the page was loaded again', () => {
+  const is = (id, status) => ({ id, status });
+
+  it('is one that is still on its way, or the newest one when the broker has a question about it', () => {
+    expect(unfinishedOrder([is('two', 'sent'), is('one', 'sending')])).toEqual(is('one', 'sending'));
+    expect(unfinishedOrder([is('two', 'question'), is('one', 'sent')])).toEqual(is('two', 'question'));
+    expect(unfinishedOrder([is('two', 'sent'), is('one', 'refused')])).toBeUndefined();
+    expect(unfinishedOrder(undefined)).toBeUndefined();
   });
 
-  it.each([
-    ['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))],
-    ['a 500', () => Promise.reject(Object.assign(new Error('No.'), { status: 500 }))],
-    ['an answer without an order', async () => undefined],
-  ])('does not say that nothing was ordered after %s', async (_what, ask) => {
-    expect(await declineOrder(question, ask)).toEqual({ ...question, status: 'declined', message: null });
+  it('is never an older question: its yes would send the same order a second time', () => {
+    expect(unfinishedOrder([is('two', 'sent'), is('one', 'question')])).toBeUndefined();
+    expect(unfinishedOrder([is('three', 'question'), is('two', 'sent'), is('one', 'question')])).toEqual(is('three', 'question'));
   });
 });
 
@@ -350,6 +416,26 @@ describe('an outcome next to the list of the server', () => {
     expect(latestOf(is('unknown'), [])).toEqual(is('unknown'));
     expect(latestOf(is('unknown'), undefined)).toEqual(is('unknown'));
     expect(latestOf(null, [is('sent')])).toBeNull();
+  });
+});
+
+describe('a question in a list from before its answer', () => {
+  const at = (status, questionId, confirmedAt) => ({ id: 'one', status, questionId, confirmedAt });
+  const [asked, later] = ['2026-12-28T15:00:00.000Z', '2026-12-28T15:01:00.000Z'];
+  const question = at('question', 'q1', asked);
+
+  // The server names no question with an order that has none open.
+  it('does not come back after a no that the server has taken, or a yes that it refused', () => {
+    for (const refused of [at('refused', null, asked), at('refused', null, later)]) {
+      expect(latestOf(refused, [question])).toBe(refused);
+      expect(earlierOrders([question], null, [refused])).toEqual([refused]);
+    }
+  });
+
+  it('is another one when the order was confirmed again since', () => {
+    const next = at('question', 'q2', later);
+    expect(latestOf(at('refused', null, asked), [next])).toBe(next);
+    expect(latestOf(at('refused', null, null), [question])).toBe(question); // a preview that was never confirmed here
   });
 });
 
@@ -406,6 +492,15 @@ describe('the orders before the last one', () => {
 
 describe('cancelling an order', () => {
   const order = { side: 'buy', quantity: 2, symbol: 'MSFT' };
+
+  it('is asked of the broker, whose list then says how it went', () => {
+    for (const broker of ['alpaca', 'snaptrade', 'moomoo']) {
+      expect(cancelledText(order, broker)).toBe('The broker was asked to cancel Buy 2 MSFT. It is cancelled when the list says so.');
+    }
+    // This list holds only the drafts that still wait.
+    expect(cancelledText(order, 'ibkr')).toBe('Interactive Brokers was asked to delete the draft "Buy 2 MSFT". It is deleted when it is gone from the list.');
+  });
+
   const NOT_KNOWN_CANCEL = 'It is not known whether "Buy 2 MSFT" was cancelled. Look at the list below or in your broker\'s app.';
 
   it.each([400, 401, 404, 409, 422, 429])('has not worked after a clear no (%i), and the reason is said', (status) => {
@@ -470,6 +565,15 @@ describe('accounts', () => {
     expect(accountLabel(paper)).toBe('Alpaca, Practice account, ending in 1234');
     expect(accountLabel(real)).toBe('moomoo account');
     expect(accountLabel({ name: null, institution: null, lastDigits: null })).toBe('Account without a name');
+  });
+
+  it('have their last digits once, also when the name ends with them', () => {
+    const label = (name) => accountLabel({ institution: 'moomoo', name, lastDigits: '1234' });
+    expect(label('Cash Account (1234)')).toBe('moomoo, Cash Account (1234)');
+    expect(label('Cash Account 1234')).toBe('moomoo, Cash Account 1234');
+    expect(label('Cash Account (9234)')).toBe('moomoo, Cash Account (9234), ending in 1234');
+    expect(label('1234 savings')).toBe('moomoo, 1234 savings, ending in 1234');
+    expect(label(null)).toBe('moomoo, ending in 1234');
   });
 
   it('are chosen by the reader, unless there is only one', () => {

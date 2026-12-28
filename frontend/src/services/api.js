@@ -353,6 +353,13 @@ export function answerOrder({ id, questionId }, token) {
   });
 }
 
+/** The no to that question. No broker is asked, so this is as quick as reading an order. */
+export function declineQuestion({ id, questionId }, token) {
+  return request(`/api/broker/orders/${encodeURIComponent(id)}/decline`, {
+    method: 'POST', body: { questionId }, token, signal: AbortSignal.timeout(10_000),
+  });
+}
+
 export function getOrder(id, token) {
   return request(`/api/broker/orders/${encodeURIComponent(id)}`, { token, signal: AbortSignal.timeout(10_000) });
 }

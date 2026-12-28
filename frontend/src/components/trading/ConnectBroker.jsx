@@ -16,8 +16,8 @@ const KEYS_FROM = {
 
 const CHECK = 'flex items-start gap-3 py-2 text-sm text-zinc-200';
 
-/** `inGuide` leaves out what the steps above it have said. */
-function KeysForm({ broker, inGuide, accessToken, onConnected }) {
+/** `inGuide` leaves out what the steps above it have said, and `isConnected` is whether keys of this broker are saved already. */
+function KeysForm({ broker, inGuide, isConnected, accessToken, onConnected }) {
   const { id, name, fields, terms, paperOnly } = broker;
   const [typed, setTyped] = useState({});
   const [agreed, setAgreed] = useState(false);
@@ -72,6 +72,7 @@ function KeysForm({ broker, inGuide, accessToken, onConnected }) {
         {id === 'alpaca' ? (
           <p className="text-sm text-zinc-300">
             {paperOnly ? 'Use the keys of a paper account. Keys of a real account are not accepted here.' : 'This site finds out by itself whether the keys are for practice money or real money, and shows it with the account.'}
+            {isConnected ? ' This site keeps one Alpaca account at a time. New keys take the place of the one that is connected now.' : null}
           </p>
         ) : null}
         <button type="submit" aria-disabled={busy} className={PRIMARY}>{busy ? 'Connecting…' : terms ? 'Agree and Continue' : 'Connect'}</button>
@@ -130,8 +131,8 @@ function ConnectHere({ broker, isConnected, accessToken, onRefresh }) {
     setTimes(times + 1);
     onRefresh();
   };
-  const form = <Form broker={broker} inGuide accessToken={accessToken} onConnected={connected} />;
   const isHere = isConnected || times > 0;
+  const form = <Form broker={broker} inGuide isConnected={isHere} accessToken={accessToken} onConnected={connected} />;
   return (
     <>
       <p ref={status} role="status" tabIndex={-1} className={isHere ? `text-sm font-medium text-zinc-100 ${FOCUS}` : 'sr-only'}>
@@ -243,7 +244,7 @@ export default function ConnectBroker({ setup, again, guide, onOpenGuide, onChoi
         <h3 ref={heading} tabIndex={-1} className={`scroll-mt-28 text-sm font-semibold text-zinc-100 ${FOCUS}`}>{title}</h3>
         <div className="flex gap-2">
           {open || signInAgain ? <button type="button" onClick={onChoices} className={BUTTON}>All choices</button> : null}
-          {open ? null : <button type="button" onClick={onClose} className={BUTTON}>Close</button>}
+          <button type="button" onClick={onClose} className={BUTTON}>Close</button>
         </div>
       </div>
       {open ? (
@@ -257,7 +258,7 @@ export default function ConnectBroker({ setup, again, guide, onOpenGuide, onChoi
           }}
         />
       ) : null}
-      {signInAgain ? <AgainForm key={signInAgain.id} broker={signInAgain} accessToken={accessToken} onConnected={onConnected} /> : null}
+      {signInAgain ? <AgainForm key={signInAgain.id} broker={signInAgain} isConnected accessToken={accessToken} onConnected={onConnected} /> : null}
       {open || signInAgain ? null : (
         <>
           <Choices
