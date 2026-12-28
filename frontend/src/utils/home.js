@@ -106,7 +106,8 @@ const notInTotal = (count, one, many) => (count
 
 /**
  * What the reader holds, from what getHoldings gives: at the connected brokers, or as typed on the Portfolio tab. The total
- * is of the real accounts in US dollars, or of the practice accounts when there is nothing else. `notes` say what is missing.
+ * is of the real accounts in US dollars, or of the practice accounts when there is nothing else. `notes` say what is missing
+ * or may be wrong.
  */
 export function holdingsView({ broker, typed }) {
   const isConnected = hasBroker(broker);
@@ -119,6 +120,8 @@ export function holdingsView({ broker, typed }) {
   const inDollars = counted.filter(({ currency }) => currency === 'USD');
   const priced = inDollars.filter(({ value }) => value != null);
   const { omitted, problems } = broker;
+  // The Portfolio tab has the whole notice under each of them: a split since they were typed, or a cost in pence.
+  const doubtful = isConnected ? [] : [...new Set(typed.rows.filter((row) => row.splitNotice || row.costNotice).map(({ symbol }) => symbol))];
   return {
     source: isConnected ? 'broker' : all.length ? 'typed' : 'none',
     total: priced.length ? priced.reduce((sum, { value }) => sum + value, 0) : null,
@@ -127,6 +130,7 @@ export function holdingsView({ broker, typed }) {
     notes: [
       ...problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`),
       practice.length ? (real.length ? 'Practice accounts are listed last and are not in the total.' : 'This is practice money.') : null,
+      doubtful.length ? `The shares or cost you typed for ${doubtful.join(', ')} may be wrong, and so may the figures here. Open portfolio to check.` : null,
       notInTotal(counted.length - inDollars.length, 'is not given in US dollars', 'are not given in US dollars'),
       notInTotal(inDollars.length - priced.length, 'has no price right now', 'have no price right now'),
       omitted ? `${omitted} other ${omitted === 1 ? 'holding is' : 'holdings are'} not shown here, so this is not everything in your accounts.` : null,

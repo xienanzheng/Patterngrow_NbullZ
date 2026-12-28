@@ -250,7 +250,8 @@ const held = (accountId, symbol, change) => ({
 const atBrokers = (positions, change) => ({ accounts: ACCOUNTS, positions, omitted: 0, problems: [], asOf: '2026-12-23T21:00:00.000Z', ...change });
 const NO_BROKER = atBrokers([], { accounts: [] });
 const typedRow = (symbol, change) => ({
-  id: `${symbol} 1`, symbol, shares: 2, costBasis: 150, openedAt: null, currency: 'USD', price: 200, notFound: false, cost: 300, value: 400, pnl: 100, pnlPct: 33.3, ...change,
+  id: `${symbol} 1`, symbol, shares: 2, costBasis: 150, openedAt: null, currency: 'USD', price: 200, notFound: false, cost: 300, value: 400, pnl: 100, pnlPct: 33.3,
+  splitNotice: null, costNotice: null, ...change,
 });
 const NOTHING_TYPED = { rows: [], summary: {} };
 const row = (symbol, change) => ({ symbol, name: null, quantity: 10, value: 1000, gain: 100, currency: 'USD', isPaper: false, ...change });
@@ -359,6 +360,25 @@ describe('your holdings', () => {
       ],
       notes: ['1 holding is not given in US dollars, so it is not in the total.', '1 holding has no price right now, so it is not in the total.'],
     });
+  });
+
+  // Two purchases of one stock are one row here, so it is named once.
+  it('say whose typed shares or cost may be wrong', () => {
+    const split = {
+      shares: 10, value: 1200, pnl: -10800,
+      splitNotice: 'Split listed after you saved this: 10 for 1 on 2024-06-10. Check your shares and cost per share.',
+    };
+    const pence = {
+      shares: 1000, value: 750, pnl: -69250, currency: 'GBP',
+      costNotice: 'This cost may be in pence. The price here is in GBP. If so, press Edit and divide the cost by 100.',
+    };
+    const notes = (...rows) => holdingsView({ broker: NO_BROKER, typed: { rows } }).notes;
+    expect(notes(typedRow('AAPL'), typedRow('NVDA', split), typedRow('NVDA', split)))
+      .toEqual(['The shares or cost you typed for NVDA may be wrong, and so may the figures here. Open portfolio to check.']);
+    expect(notes(typedRow('NVDA', split), typedRow('VOD.L', pence))).toEqual([
+      'The shares or cost you typed for NVDA, VOD.L may be wrong, and so may the figures here. Open portfolio to check.',
+      '1 holding is not given in US dollars, so it is not in the total.',
+    ]);
   });
 
   it('are nothing at all without a broker and without a typed one', () => {
