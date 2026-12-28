@@ -35,10 +35,14 @@ export function olderText(older) {
   return `${older} older ${older === 1 ? 'call is' : 'calls are'} counted in the record and not listed here.`;
 }
 
+const callText = ({ direction, horizonDays }) => `${direction === 'up' ? 'Up' : 'Down'} over ${HORIZON_WORDS[horizonDays]}`;
+
 /** What was called. The row has no currency of its own, so it gets one as `currency` where that is known. */
-export function predictionText({ direction, horizonDays, startPrice, targetDate, currency }) {
-  return `${direction === 'up' ? 'Up' : 'Down'} over ${HORIZON_WORDS[horizonDays]} from ${formatPrice(startPrice, currency)}, due ${formatDay(targetDate)}`;
-}
+export const predictionText = ({ startPrice, targetDate, currency, ...call }) => (
+  `${callText(call)} from ${formatPrice(startPrice, currency)}, due ${formatDay(targetDate)}`);
+
+/** Says that a call was saved. Its price is in the list, where the currency is known. */
+export const savedText = ({ symbol, targetDate, ...call }) => `Saved ${symbol}: ${callText(call)}, due ${formatDay(targetDate)}.`;
 
 const RESULTS = {
   right: ({ changePercent, actualDate }) => `Right: ${formatChange(changePercent)} by ${formatDay(actualDate)}.`,

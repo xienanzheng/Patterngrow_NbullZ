@@ -76,9 +76,22 @@ function LookFirst({ lines, loading, problem, onRetry, onSelect }) {
   );
 }
 
+/** Whether the browser tab of this site is the one in front. */
+function useInFront() {
+  const [inFront, setInFront] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const look = () => setInFront(document.visibilityState === 'visible');
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  return inFront;
+}
+
 /**
  * The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others. Only
- * the stocks wait for the watchlist, until it has arrived or failed. The server gives up on it after five seconds.
+ * what is about the saved stocks waits for the watchlist, until it has arrived or failed. The server gives up on it after
+ * five seconds.
  * It stays in place behind another section: `shown` is whether it is open now, and each opening loads it again.
  * `predictions` is what usePredictions gives. `preferencesProblem` says why the account does not keep the preferences,
  * and `preferencesKept` is true once it is known to.
@@ -86,19 +99,22 @@ function LookFirst({ lines, loading, problem, onRetry, onSelect }) {
 export default function MyPage({
   shown, accessToken, watchlist, predictions, preferences, preferencesProblem, preferencesKept, onPreferences, onOpenSettings, onSelect, onOpenTab,
 }) {
-  const home = useAccountData(getHome, accessToken, shown);
-  // This waits for the watchlist, because the first answer would look like a change of it and load the stocks twice.
+  // Both wait for the watchlist, because the first answer would look like a change of it and load them twice.
   const listed = Boolean(watchlist.rows || watchlist.error);
-  const stocks = useAccountData(getHomeStocks, accessToken, shown && listed, `${symbolsOf(watchlist.rows)} ${watchlist.unread}`);
+  const saved = `${symbolsOf(watchlist.rows)} ${watchlist.unread}`;
+  // Nobody sees the alerts in a browser tab that is not in front, so they are not asked for there, and no visit counts.
+  const seen = useInFront() && shown;
+  const home = useAccountData(getHome, accessToken, seen && listed, saved);
+  const stocks = useAccountData(getHomeStocks, accessToken, shown && listed, saved);
   const { reload: reloadCalls } = predictions;
 
   const visit = useRef({ before: null, seen: false });
   useEffect(() => {
-    const { seen } = visit.current;
-    visit.current = visitAfter(visit.current, { shown, data: home.data });
-    if (seen || !visit.current.seen) return;
+    const wasCounted = visit.current.seen;
+    visit.current = visitAfter(visit.current, { shown: seen, data: home.data });
+    if (wasCounted || !visit.current.seen) return;
     markHomeSeen(accessToken).catch(() => {}); // the next visit then starts from an older one, which hides nothing
-  }, [shown, home.data, accessToken]);
+  }, [seen, home.data, accessToken]);
 
   // The dashboard has loaded the calls already. Coming back reads them again.
   const wasHidden = useRef(false);
@@ -106,12 +122,6 @@ export default function MyPage({
     if (shown && wasHidden.current) reloadCalls();
     wasHidden.current = !shown;
   }, [shown, reloadCalls]);
-
-  const add = async (symbol) => {
-    const message = await watchlist.add(symbol);
-    home.reload(); // for what is saved for it
-    return message;
-  };
 
   const lines = attentionList({
     stocks: stocks.data?.rows ?? NONE,
@@ -146,11 +156,11 @@ export default function MyPage({
         horizonDays={preferences.horizonDays}
         showSecondOpinion={preferences.secondOpinion}
         message={watchlist.message}
-        onAdd={add}
+        onAdd={watchlist.add}
         onSelect={onSelect}
         onOpenTab={onOpenTab}
       />
-      <HoldingsCard shown={shown} accessToken={accessToken} watchlist={watchlist} onAdd={add} onSelect={onSelect} onOpenTab={onOpenTab} />
+      <HoldingsCard shown={shown} accessToken={accessToken} watchlist={watchlist} onInUse={setInUse} onSelect={onSelect} onOpenTab={onOpenTab} />
       {inUse ? (
         <>
           <PredictionsCard shown={shown} predictions={predictions} stocks={stocks} horizonDays={preferences.horizonDays} onSelect={onSelect} />

@@ -84,10 +84,11 @@ const BROKERS = { alpaca: 'Alpaca', snaptrade: 'SnapTrade', moomoo: 'moomoo', ib
 
 /**
  * Whether the positions typed on the Portfolio tab count, by the answer of /api/broker/holdings: while every connected account
- * is a practice one, or there is none. A broker with a problem and no account here may have a real one.
+ * is a practice one, or there is none. A broker with a problem and no account here may have a real one, unless the server
+ * knows that it is for practice.
  */
 export const countsTyped = ({ accounts, problems }) => accounts.every(({ isPaper }) => isPaper)
-  && problems.every(({ broker }) => accounts.some((account) => account.broker === broker));
+  && problems.every(({ broker, isPaper }) => isPaper === true || accounts.some((account) => account.broker === broker));
 
 /**
  * Whether two holdings can be added up. Not over two currencies, and not practice money with real money. Without a ticker
@@ -112,13 +113,16 @@ function addUp(holdings) {
 const notInTotal = (count, one, many) => (count
   ? `${count} ${count === 1 ? `holding ${one}, so it is` : `holdings ${many}, so they are`} not in the total.` : null);
 
+const NO_BROKER = { accounts: [], positions: [], omitted: 0, problems: [] };
+
 /**
  * What the reader holds, from what getHoldings gives: at the connected brokers, or as typed on the Portfolio tab. Practice
  * money comes last. The total is of the others in US dollars, or of the practice accounts when there is nothing else. `notes`
- * say what is missing or may be wrong.
+ * say what is missing or may be wrong. `typedNote` says that typed positions do not count beside a real account, or is null.
  */
-export function holdingsView({ broker, typed }) {
-  const typedRows = countsTyped(broker) ? typed.rows : [];
+export function holdingsView({ broker: atBrokers, typed, failure }) {
+  const broker = atBrokers ?? NO_BROKER;
+  const typedRows = countsTyped(broker) ? typed?.rows ?? [] : [];
   const accountOf = (position) => broker.accounts.find((account) => account.broker === position.broker && account.id === position.accountId);
   const holdings = [
     ...typedRows.map(({ symbol, shares, value, pnl, currency }) => ({ symbol, name: null, quantity: shares, value, gain: pnl, currency, isPaper: false })),
@@ -132,6 +136,7 @@ export function holdingsView({ broker, typed }) {
   // Without a value, although another account has one for the same stock.
   const partly = inDollars.filter((row) => row.value == null && holdings.some((holding) => isSame(holding, row) && holding.value != null));
   const { accounts, omitted, problems } = broker;
+  const hasReal = accounts.some(({ isPaper }) => !isPaper) || problems.some(({ isPaper }) => isPaper === false);
   // The Portfolio tab has the whole notice under each of them: a split since they were typed, or a cost in pence.
   const doubtful = [...new Set(typedRows.filter((row) => row.splitNotice || row.costNotice).map(({ symbol }) => symbol))];
   return {
@@ -140,7 +145,9 @@ export function holdingsView({ broker, typed }) {
     currency: 'USD',
     rows: [...real, ...practice],
     notes: [
-      ...problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`),
+      failure ? `${atBrokers ? 'Positions typed on the Portfolio tab could not be loaded, so any that you have are missing here.'
+        : 'What you hold at a connected broker could not be checked, so this is only what you typed on the Portfolio tab.'} ${failure}` : null,
+      ...new Set(problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`)), // one for each kind of money
       practice.length ? (real.length ? 'Practice accounts are listed last and are not in the total.' : 'This is practice money.') : null,
       doubtful.length ? `The shares or cost you typed for ${doubtful.join(', ')} may be wrong, and so may the figures here. Open portfolio to check.` : null,
       notInTotal(counted.length - inDollars.length, 'is not given in US dollars', 'are not given in US dollars'),
@@ -148,6 +155,7 @@ export function holdingsView({ broker, typed }) {
       notInTotal(inDollars.length - priced.length - partly.length, 'has no price right now', 'have no price right now'),
       omitted ? `${omitted} other ${omitted === 1 ? 'holding is' : 'holdings are'} not shown here, so this is not everything in your accounts.` : null,
     ].filter(Boolean),
+    typedNote: hasReal ? 'Positions typed on the Portfolio tab are not counted here while a real account is connected.' : null,
   };
 }
 

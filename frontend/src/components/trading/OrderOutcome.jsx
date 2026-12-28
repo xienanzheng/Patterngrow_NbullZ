@@ -1,6 +1,6 @@
 import { Card } from '../Card';
 import { formatMoment } from '../../utils/format';
-import { orderWords, outcomeOf } from '../../utils/trading';
+import { moneyWords, orderWords, outcomeOf } from '../../utils/trading';
 import { BUTTON, LINK } from '../../utils/ui';
 
 function OrderLink({ order, broker }) {
@@ -32,21 +32,26 @@ export function OrderOutcome({ order, broker, busy, onAnswer, onDecline }) {
 }
 
 const SHOWN = 10;
-const NOT_FINISHED = ['waiting', 'drafted']; // the reader has to go to the broker for these
+const NOT_FINISHED = ['waiting', 'drafted', 'question']; // the last line of their outcome says what is left to do, or that nothing was sent
 
 /** The orders that were confirmed on this site before, with those that never reached a broker or are not known. */
 export function EarlierOrders({ orders, brokerOf }) {
   return (
     <Card title="Confirmed on this site">
       <ul className="divide-y divide-zinc-800">
-        {orders.slice(0, SHOWN).map((order) => (
-          <li key={order.id} className="py-2 text-sm">
-            <p className="text-zinc-100">{outcomeOf(order, brokerOf(order)).title}</p>
-            {order.message ? <p className="mt-0.5 text-zinc-300">{order.message}</p> : null}
-            {order.url && NOT_FINISHED.includes(order.status) ? <p className="py-2"><OrderLink order={order} broker={brokerOf(order)} /></p> : null}
-            <p className="mt-0.5 text-xs text-zinc-400">{formatMoment(order.confirmedAt)}, {brokerOf(order)}</p>
-          </li>
-        ))}
+        {orders.slice(0, SHOWN).map((order) => {
+          const { title, lines } = outcomeOf(order, brokerOf(order));
+          const isOpen = NOT_FINISHED.includes(order.status);
+          return (
+            <li key={order.id} className="py-2 text-sm">
+              <p className="text-zinc-100">{title}</p>
+              {order.message ? <p className="mt-0.5 text-zinc-300">{order.message}</p> : null}
+              {isOpen ? <p className="mt-0.5 text-zinc-300">{lines.at(-1)}</p> : null}
+              {order.url && isOpen ? <p className="py-2"><OrderLink order={order} broker={brokerOf(order)} /></p> : null}
+              <p className="mt-0.5 text-xs text-zinc-400">{formatMoment(order.confirmedAt)}, {brokerOf(order)}, {moneyWords(order.isPaper)}</p>
+            </li>
+          );
+        })}
       </ul>
       {orders.length > SHOWN ? <p className="mt-2 text-xs text-zinc-400">These are the last {SHOWN}.</p> : null}
     </Card>

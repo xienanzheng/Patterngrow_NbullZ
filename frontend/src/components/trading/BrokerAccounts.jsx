@@ -12,6 +12,7 @@ import { formatMoment, formatPrice } from '../../utils/format';
 import { accountLabel, moneyWords, signInText } from '../../utils/trading';
 import { BUTTON, FOCUS, LINK, PRIMARY } from '../../utils/ui';
 
+const OPEN_ORDERS_STAY = 'Orders that are still open stay at the broker. Cancel them in its app.';
 const amount = (value, currency) => (value == null ? 'Not available' : formatPrice(value, currency));
 
 function Account({ account, onRepair }) {
@@ -133,7 +134,7 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
     try {
       await disconnectBroker(connection.broker, accessToken);
       const after = brokerOf(connection.broker)?.afterDisconnect;
-      setMessage({ text: [`${nameOf(connection)} is disconnected.`, after?.text].filter(Boolean).join(' '), url: after?.url });
+      setMessage({ text: [`${nameOf(connection)} is disconnected.`, OPEN_ORDERS_STAY, after?.text].filter(Boolean).join(' '), url: after?.url });
       if (connecting?.again === connection.broker) setConnecting(null);
     } catch (err) {
       setMessage({ text: `${nameOf(connection)} may still be connected. ${loadProblem(err)}` });

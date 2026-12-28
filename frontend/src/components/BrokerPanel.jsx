@@ -8,9 +8,9 @@ import OrderForm from './trading/OrderForm';
 import { EarlierOrders, OrderOutcome } from './trading/OrderOutcome';
 import { useAccountData } from '../hooks/useAccountData';
 import { useOneRequest } from '../hooks/useOneRequest';
-import { answerOrder, confirmOrder, getBrokerAccounts, getBrokerConnections, getOrder, getSiteOrders } from '../services/api';
+import { answerOrder, confirmOrder, declineQuestion, getBrokerAccounts, getBrokerConnections, getOrder, getSiteOrders } from '../services/api';
 import {
-  accountLabel, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders, sendOrder,
+  accountLabel, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders, sendOrder, unfinishedOrder,
 } from '../utils/trading';
 
 const FILL_WAIT_MS = 2000; // a practice order is usually filled by then
@@ -65,10 +65,10 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
     return ended;
   }, [accessToken, finish]);
 
-  // After the page was loaded again: an order that is still on its way, or about which the broker has a question. Later on it
-  // can be the last order, when another tab has confirmed it since.
+  // After the page was loaded again this is what is still open. Later on it can be the last order, when another tab has
+  // confirmed it since.
   const last = latestOf(outcome, site?.orders);
-  const unfinished = last ?? site?.orders.find(({ status }) => ['sending', 'question'].includes(status));
+  const unfinished = last ?? unfinishedOrder(site?.orders);
   useEffect(() => {
     if (sending || !unfinished || unfinished === outcome) return;
     if (unfinished.status === 'sending') run(() => follow(unfinished, followOrder));
@@ -89,7 +89,9 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
   });
   const answer = () => run(() => follow(last, (order, ask) => sendOrder(order, async () => (await answerOrder(order, accessToken)).order, ask)));
   const decline = () => run(async () => {
-    const order = await declineOrder(last, async () => (await getOrder(last.id, accessToken)).order);
+    const order = await declineOrder(
+      last, async () => (await declineQuestion(last, accessToken)).order, async () => (await getOrder(last.id, accessToken)).order,
+    );
     if (order.status === 'sending') {
       await follow(order, followOrder);
       return;

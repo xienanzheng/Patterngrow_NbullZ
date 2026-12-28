@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { nextTab } from '../utils/dashboardState';
 import { FOCUS } from '../utils/ui';
 
 export const TAB = `flex min-h-10 shrink-0 items-center border-b-2 px-2.5 text-sm transition focus-visible:-outline-offset-2 ${FOCUS}`;
 export const PLAIN_TAB = 'border-transparent text-zinc-300 hover:text-zinc-50';
+
+// While more follow on the right, the row fades out there. The scroll padding keeps a link that gets the focus out of the fade.
+const FADE = 'scroll-pr-12 [mask-image:linear-gradient(to_left,transparent,black_3rem)]';
 
 /**
  * The sections of a page. On a phone the row scrolls sideways and keeps the open section in view.
@@ -11,23 +14,37 @@ export const PLAIN_TAB = 'border-transparent text-zinc-300 hover:text-zinc-50';
  */
 export default function SectionTabs({ tabs, active, onChange, children }) {
   const rowRef = useRef(null);
-  useEffect(() => {
+  /** Brings a tab to the middle of the row, and gives it. */
+  const center = (id) => {
     const row = rowRef.current;
-    const tab = document.getElementById(`tab-${active}`);
+    const tab = document.getElementById(`tab-${id}`);
     // Moves the row only. scrollIntoView could move the page as well.
     row.scrollTo({ left: tab.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2 });
-  }, [active]);
+    return tab;
+  };
+  useEffect(() => { center(active); }, [active]);
+
+  const [hasMore, setHasMore] = useState(false);
+  const look = () => {
+    const row = rowRef.current;
+    setHasMore(row.scrollLeft + row.clientWidth < row.scrollWidth - 1);
+  };
+  useEffect(() => {
+    look();
+    window.addEventListener('resize', look);
+    return () => window.removeEventListener('resize', look);
+  }, []);
 
   // Arrow keys move along the row; Enter or Space opens the section, because opening one can load data.
   const onKeyDown = (event) => {
     const target = nextTab(tabs, event.target.id.slice('tab-'.length), event.key);
     if (!target) return;
     event.preventDefault();
-    document.getElementById(`tab-${target}`).focus();
+    center(target).focus();
   };
 
   return (
-    <div ref={rowRef} className="relative mx-auto flex max-w-7xl gap-1 overflow-x-auto px-3">
+    <div ref={rowRef} onScroll={look} className={`relative mx-auto flex max-w-7xl gap-1 overflow-x-auto px-3 ${hasMore ? FADE : ''}`}>
       <div role="tablist" aria-label="Sections" onKeyDown={onKeyDown} className="flex shrink-0 gap-1">
         {tabs.map((tab) => (
           <button

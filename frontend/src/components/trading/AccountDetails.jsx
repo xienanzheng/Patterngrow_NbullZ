@@ -5,7 +5,7 @@ import { useOneRequest } from '../../hooks/useOneRequest';
 import { cancelBrokerOrder, getBrokerAccount } from '../../services/api';
 import { loadProblem } from '../../utils/dashboardState';
 import { formatChange, formatGain, formatMoment, formatNumber, formatPrice } from '../../utils/format';
-import { accountLabel, cancelProblem, orderWords, statusWords, termsWords } from '../../utils/trading';
+import { accountLabel, cancelledText, cancelProblem, orderWords, statusWords, termsWords } from '../../utils/trading';
 import { directionColor, WIDE } from '../../utils/ui';
 
 const HEAD = 'py-2 pl-3 text-right font-medium';
@@ -67,7 +67,10 @@ const ORDERS_SHOWN = {
   ibkr: 'These are the drafts that wait for you. What became of a draft is only shown at Interactive Brokers.',
 };
 
+const IN_DOLLARS = ['alpaca', 'moomoo']; // brokers whose list has only US orders. The others name no currency with an order.
+
 function Orders({ orders, broker, onCancel }) {
+  const currency = IN_DOLLARS.includes(broker) ? 'USD' : null;
   return (
     <>
       {orders.length ? (
@@ -75,8 +78,8 @@ function Orders({ orders, broker, onCancel }) {
           {orders.map((order) => (
             <li key={order.id} className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0">
-                <p className="font-medium text-zinc-100">{[orderWords(order), termsWords(order)].filter(Boolean).join(', ')}</p>
-                <p className="text-zinc-300">{statusWords(order)}</p>
+                <p className="font-medium text-zinc-100">{[orderWords(order), termsWords(order, currency)].filter(Boolean).join(', ')}</p>
+                <p className="text-zinc-300">{statusWords(order, currency)}</p>
                 <p className="text-xs text-zinc-400">{formatMoment(order.submittedAt)}</p>
               </div>
               {order.canCancel ? <RemoveButton name={orderWords(order)} action="Cancel" onRemove={() => onCancel(order)} /> : null}
@@ -108,7 +111,7 @@ export default function AccountDetails({ account, refresh, accessToken, onChange
     setMessage(`Asking the broker to cancel ${orderWords(order)}…`);
     try {
       await cancelBrokerOrder(account, order.id, accessToken);
-      setMessage(`The broker was asked to cancel ${orderWords(order)}. It is cancelled when the list says so.`);
+      setMessage(cancelledText(order, broker));
     } catch (err) {
       setMessage(cancelProblem(order, err));
     }
