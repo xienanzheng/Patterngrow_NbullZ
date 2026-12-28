@@ -43,9 +43,10 @@ export function sendBrokerError(res, error) {
 }
 
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
-// app.broker.com, or broker.com with a path. Not broker.com alone, because companies have such names: Amazon.com, Inc.
+// app.broker.com, or broker.com with a path, port, query or # part. Not broker.com alone, because companies have such names:
+// Amazon.com, Inc. The last part is in one case, so that "too high.Continue?Yes" is no address.
 // This pattern and the next only match from the start of a word. Else a long text is read again from each character.
-const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|[\w-]+\.[a-z]{2,}(?::\d+)?\/)\S*/g;
+const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|(?:[\w-]+\.)+(?:[a-z]{2,}|[A-Z]{2,})(?:\/|:\d|[?#]\S))\S*/g;
 const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
 
 /** A broker's own sentence as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */

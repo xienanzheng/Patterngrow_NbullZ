@@ -82,6 +82,8 @@ export async function startSignIn(user, adapter, origin) {
   requireRealAccounts(user.id);
   if (!oauth) throw new BrokerError('NOT_FOUND', `${name} is not connected by signing in there.`);
   if (!isSecretBoxReady()) throw new BrokerError('NOT_SET_UP');
+  const { error: oldError } = await states().delete().eq('user_id', user.id).lt('expires_at', new Date().toISOString());
+  if (oldError) console.warn('Expired sign-ins could not be removed:', oldError.message); // which does no harm to this one
   const redirectUri = callbackOf(origin);
   const clientId = await clientIdAt(adapter, redirectUri);
   const [state, verifier, cookie] = [random(), random(), random()];
@@ -204,6 +206,21 @@ async function renew(adapter, { credentials, signInNeeded, releaseLease }) {
   }
 }
 
+/** Tried three times, because the broker may not take the old tokens again. */
+async function saveRenewed({ save, releaseLease }, renewed) {
+  for (let number = 1; ; number += 1) {
+    try {
+      return await save(renewed);
+    } catch (error) {
+      if (number === 3) {
+        await releaseLease();
+        throw error;
+      }
+      await pause(SECOND / 4);
+    }
+  }
+}
+
 /**
  * An access token that is good for over 60 seconds, or null without a connection. One request renews an old one, and the
  * others wait for it, because a broker may take each refresh token once. `refused` is a token that the broker does not take
@@ -218,8 +235,8 @@ export async function freshToken(userId, adapter, refused) {
     if (accessToken !== refused && expiresAt - Date.now() > MINUTE) return accessToken;
     if (await connection.takeLease(LEASE)) {
       const renewed = await renew(adapter, connection);
-      if (await connection.save(renewed)) return renewed.accessToken;
-      // Else the connection was removed or made again meanwhile.
+      if (await saveRenewed(connection, renewed)) return renewed.accessToken;
+      // Else the connection was removed or made again meanwhile, or an earlier try has saved it and only the answer was lost.
     } else {
       if (Date.now() > giveUpAt) throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'LEASE_TAKEN' } });
       await pause(SECOND / 4);

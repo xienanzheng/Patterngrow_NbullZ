@@ -587,6 +587,13 @@ describe('orders', () => {
     expect([refused.status, refused.body]).toEqual([422, { error: 'The order is filled.', code: 'REFUSED' }]);
   });
 
+  it('ask for new keys when the broker does not take the old ones to cancel one', async () => {
+    await connectBoth();
+    fake.cancel.mockRejectedValue(new BrokerError('SIGN_IN_AGAIN'));
+    expect((await send('post', '/accounts/fake/fake-1/orders/b-1/cancel')).status).toBe(409);
+    expect((await send('get', '/connections')).body.connections.map((one) => one.needsSignIn)).toEqual([false, true]);
+  });
+
   it('cannot all be cancelled at Alpaca by an ID that is a dot', async () => {
     await connectAlpaca();
     expect((await send('post', '/accounts/alpaca/acc-1/orders/%2E/cancel')).status).toBe(404);
@@ -603,9 +610,11 @@ describe('limits for one user in one minute', () => {
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });
 
-  it('are 30 requests that read from a broker, check keys there, cancel an order or open a page', async () => {
+  const CANCEL = ['post', '/accounts/other/acc-1/orders/o-1/cancel'];
+
+  it('are 30 requests that read from a broker, check keys there or open a page, which leave the orders to be cancelled', async () => {
     const requests = [
-      ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
+      ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'],
       ['post', '/connections/other/portal'], ['post', '/connections/other/start'],
     ];
     const statuses = [];
@@ -613,5 +622,15 @@ describe('limits for one user in one minute', () => {
     expect(statuses).not.toContain(429);
     for (const [method, path] of requests) expect((await send(method, path)).status).toBe(429);
     expect((await send('get', '/connections')).status).toBe(200); // asks no broker
+    expect((await send(...CANCEL)).status).toBe(404);
+  });
+
+  it('are 30 orders cancelled', async () => {
+    const statuses = [];
+    for (let i = 0; i < 30; i += 1) statuses.push((await send(...CANCEL)).status);
+    expect(new Set(statuses)).toEqual(new Set([404]));
+    const res = await send(...CANCEL);
+    expect([res.status, res.body]).toEqual([429, { error: 'You can cancel 30 orders a minute. Try again in a minute.' }]);
+    expect((await send('get', '/accounts')).status).toBe(200);
   });
 });

@@ -133,6 +133,25 @@ describe('starting to sign in', () => {
     expect(JSON.stringify(db.rows)).not.toContain(cookie.split('=')[1]);
   });
 
+  describe('after earlier ones that were never finished', () => {
+    const old = (change) => ({ state_hash: 'old', user_id: userId, broker: 'moomoo', sealed: 'v1.a.b.c', expires_at: at(-1), ...change });
+    const hashes = () => db.rows.broker_oauth_states.map((row) => row.state_hash);
+    beforeEach(() => {
+      db.rows.broker_oauth_states = [old(), old({ state_hash: 'still-open', expires_at: at(MINUTE) }), old({ state_hash: 'of-another', user_id: 'user-0' })];
+    });
+
+    it('removes those of this reader that have expired', async () => {
+      const { state } = await begin();
+      expect(hashes()).toEqual(['still-open', 'of-another', sha256(state)]);
+    });
+
+    it('goes on when they cannot be removed', async () => {
+      db.fail = ({ table, action }) => (table === 'broker_oauth_states' && action === 'delete' ? { code: 'XX000', message: 'database unavailable' } : null);
+      const { state } = await begin();
+      expect(hashes()).toEqual(['old', 'still-open', 'of-another', sha256(state)]);
+    });
+  });
+
   it('registers once for each address, and keeps that sealed', async () => {
     const urls = [await start(), await start(), await start().set('Host', 'other.test')].map((res) => new URL(res.body.url).searchParams);
     expect(sentTo(REGISTER).map((body) => body.redirect_uris)).toEqual([[CALLBACK], ['https://other.test/api/broker/callback']]);
@@ -401,10 +420,37 @@ describe('freshToken', () => {
     expect(await fresh()).toBe('test-access-2');
   });
 
-  it('gives out no token that could not be saved, because the old one may be used up', async () => {
-    await connect();
-    db.fail = ({ action, values }) => (action === 'update' && values.credentials ? { code: 'XX000', message: 'database unavailable' } : null);
-    await expect(fresh()).rejects.toMatchObject({ code: 'XX000' });
+  describe('when the new tokens cannot be saved', () => {
+    const DOWN = { code: 'XX000', message: 'database unavailable' };
+    /** `answer(try, values)` is the error of each try to save tokens. Gives how many there were. */
+    const failToSave = (answer) => {
+      let tries = 0;
+      db.fail = ({ action, values }) => (action === 'update' && values.credentials ? answer(tries += 1, values) : null);
+      return () => tries;
+    };
+    beforeEach(() => connect());
+
+    it('tries three times, because the old ones may be used up', async () => {
+      const tries = failToSave((number) => (number < 3 ? DOWN : null));
+      expect(await fresh()).toBe('test-access-2');
+      expect(tries()).toBe(3);
+      expect(await credentials()).toMatchObject({ accessToken: 'test-access-2', refreshToken: 'test-refresh-2' });
+      expect(sentTo(TOKEN)).toHaveLength(1);
+    });
+
+    it('gives none out after that, and releases the lease', async () => {
+      const tries = failToSave(() => DOWN);
+      await expect(fresh()).rejects.toMatchObject({ code: 'XX000' });
+      expect(tries()).toBe(3);
+      expect(stored()).toEqual([expect.objectContaining({ refresh_lease_until: null, token_version: 0, needs_sign_in: false })]);
+    });
+
+    it('finds them when they were saved and only the answer was lost', async () => {
+      failToSave((number, values) => (number === 1 ? Object.assign(stored()[0], values) && DOWN : null));
+      expect(await fresh()).toBe('test-access-2');
+      expect(stored()).toEqual([expect.objectContaining({ token_version: 1 })]);
+      expect(sentTo(TOKEN)).toHaveLength(1);
+    });
   });
 
   it.each([
@@ -537,13 +583,17 @@ describe('a broker with tokens, once it is open', () => {
     expect(stored()[0].needs_sign_in).toBe(true);
   });
 
-  it.each(['place', 'answer', 'cancel'])('never sends %s a second time', async (method) => {
+  it.each(['place', 'answer', 'cancel'])('never sends %s a second time, and leaves it to the next read to get a new token', async (method) => {
     const opened = await open();
     fake[method] = vi.fn(async () => { throw REFUSED; });
     await expect(opened.ask(method)).rejects.toThrow(withCode('SIGN_IN_AGAIN'));
     expect(fake[method]).toHaveBeenCalledTimes(1);
     expect(fetch).not.toHaveBeenCalled();
-    expect(stored()[0].needs_sign_in).toBe(true);
+    expect(stored()[0].needs_sign_in).toBe(false);
+
+    fake.listAccounts.mockRejectedValueOnce(REFUSED).mockResolvedValueOnce(['account']);
+    expect(await (await openBroker(userId, 'fake')).ask('listAccounts')).toEqual(['account']);
+    expect(usedTokens('listAccounts')).toEqual(['test-access-1', 'test-access-2']);
   });
 
   it.each(['listAccounts', 'place'])('gives the access back at once when %s finds another mode', async (method) => {

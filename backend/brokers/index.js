@@ -53,10 +53,11 @@ export async function openBroker(userId, id) {
           if (!(error instanceof BrokerError) || error.code !== 'SIGN_IN_AGAIN') throw error;
           const isOtherMode = error.cause?.code === 'OTHER_MODE'; // which no new token changes
           if (isOtherMode) await revoke(adapter.oauth, credentials);
-          if (isOtherMode || !adapter.oauth || isRenewed || CHANGES.includes(method)) {
+          if (isOtherMode || !adapter.oauth || isRenewed) {
             await signInNeeded();
             throw error;
           }
+          if (CHANGES.includes(method)) throw error; // the next read renews the token, or finds that the reader has to sign in again
         }
         // The broker does not take the token any more, which a new one may solve.
         connection = await open(userId, adapter, credentials.accessToken);

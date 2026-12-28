@@ -70,7 +70,12 @@ export async function openConnection(userId, broker) {
     credentials,
     /** False when nothing was saved, because the connection is not the one that was opened any more. */
     async save(renewed) {
-      const values = { ...sealedColumns(userId, broker, renewed), token_version: row.token_version + 1, refresh_lease_until: null };
+      const values = {
+        ...sealedColumns(userId, broker, renewed),
+        needs_sign_in: false, // another request may have marked it while the old credentials were being renewed
+        token_version: row.token_version + 1,
+        refresh_lease_until: null,
+      };
       const { data, error: saveError } = await update(values).select('id');
       if (saveError) throw saveError;
       return data.length > 0;
