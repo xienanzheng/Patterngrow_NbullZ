@@ -1,4 +1,4 @@
-import { BrokerError, cleanText, logCause } from './errors.js';
+import { BrokerError, cleanText, logCause, plainText } from './errors.js';
 import { number } from './numbers.js';
 import { oldPriceProblem, oldPriceWarning, oldSince } from './orderRules.js';
 import { fromBroker, withDot } from './symbols.js';
@@ -8,7 +8,7 @@ const WAIT_MS = 20_000;
 const MINUTE = 60_000;
 const US_MARKET = 2;
 const SCOPE = 'quote:read trade:read trade:write accid:*';
-const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
+const TICK = 'Connect moomoo again and tick Market Quote, Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ADVICE = { 344: 'Switch on US stocks in the moomoo app first.', 485210003: TICK }; // for errors that the reader can put right
 
 const STATUSES = {
@@ -107,8 +107,10 @@ async function send(ctx, path, body, ref) {
   const { s, d, errcode, errmsg, need_order_confirm: asks, confirm_id: confirmId, jump_url: page } = answer;
   if (asks === true) {
     if (!isText(confirmId)) throw stop('UNKNOWN_OUTCOME');
-    const question = cleanText(errmsg) || 'moomoo wants you to confirm this order once more, and gave no reason.';
-    return { status: 'question', question, ref: { ...ref, confirmId } };
+    const question = cleanText(errmsg);
+    // The part that is cut off may be what the reader would say yes to.
+    if (question !== plainText(errmsg)) throw stop('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.');
+    return { status: 'question', question: question || 'moomoo wants you to confirm this order once more, and gave no reason.', ref: { ...ref, confirmId } };
   }
   if (page) {
     const url = ownPage(page);

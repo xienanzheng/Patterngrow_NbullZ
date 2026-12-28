@@ -49,8 +49,8 @@ const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;
 const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|(?:[\w-]+\.)+(?:[a-z]{2,}|[A-Z]{2,})(?:\/|:\d|[?#]\S))\S*/g;
 const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
 
-/** A broker's own sentence as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
-export function cleanText(value) {
+/** A broker's own words as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
+export function plainText(value) {
   if (typeof value !== 'string') return '';
   return value
     .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
@@ -60,7 +60,8 @@ export function cleanText(value) {
     .replace(NAMED_SECRET, ' ')
     .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)) // no word has 20 letters
     .replace(/[\s\p{C}]+/gu, ' ') // \p{C}: control and invisible characters, some of which the database cannot store
-    .trim()
-    .slice(0, 300)
-    .toWellFormed();
+    .trim();
 }
+
+/** The same, as short as the reader sees it. */
+export const cleanText = (value) => plainText(value).slice(0, 300).toWellFormed();

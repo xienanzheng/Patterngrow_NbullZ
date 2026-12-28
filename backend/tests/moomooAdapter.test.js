@@ -18,7 +18,7 @@ const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
 const FEES = 'Fees are not included. moomoo gives them after the order.';
 const AWAY = 'The broker could not be reached. Please try again.';
 const UNKNOWN = "The broker did not confirm this order. It may have been placed, so check the broker's own app.";
-const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
+const TICK = 'Connect moomoo again and tick Market Quote, Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ALL = 'quote:read trade:read trade:write accid:123456';
 
 const row = (change) => ({
@@ -440,6 +440,19 @@ describe('place', () => {
     answers[PLACE] = json(QUESTION);
     expect(await place()).toEqual({ status: 'question', question: QUESTION.errmsg, ref: { code: 'US.AAPL', confirmId: 'test-confirm-1' } });
     expect(requests()).toHaveLength(1);
+  });
+
+  const LONG = `${'Continue? '.repeat(29)}Continue?!`; // 300 characters
+  it.each([
+    ['of 300 characters', LONG, LONG], ['of 301', `${LONG}!`, null], ['of 300 and the tags around them', `<p>${LONG}</p>`, LONG],
+    ['that comes at the end of a long text', `${'This fund is risky. '.repeat(20)}Do you want to continue?`, null],
+  ])('offers a yes only to a question that is shown as a whole: one %s', async (_name, errmsg, question) => {
+    answers[PLACE] = json({ ...QUESTION, errmsg });
+    answers[CONFIRM] = answers[PLACE];
+    for (const ask of [place, () => moomoo.answer(ctx, ACCOUNT_ID, { code: 'US.AAPL', confirmId: 'test-confirm-0' }, ORDER_ID)]) {
+      if (question) expect(await ask()).toMatchObject({ status: 'question', question });
+      else expect(await failure(ask())).toEqual(withCode('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.'));
+    }
   });
 
   it('asks in its own words when moomoo gives none', async () => {
