@@ -509,7 +509,9 @@ describe('place', () => {
   });
 
   const LONG = `${'Continue? '.repeat(29)}Continue?!`; // 300 characters
+  const PRICED = 'US.AAPL:150.25 is far from the last price. Do you want to continue?';
   it.each([
+    ['with a stock and its price', PRICED, PRICED],
     ['of 300 characters', LONG, LONG], ['of 301', `${LONG}!`, null], ['of 300 and the tags around them', `<p>${LONG}</p>`, LONG],
     ['that comes at the end of a long text', `${'This fund is risky. '.repeat(20)}Do you want to continue?`, null],
   ])('offers a yes only to a question that is shown as a whole: one %s', async (_name, errmsg, question) => {

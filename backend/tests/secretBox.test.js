@@ -198,6 +198,20 @@ describe('cleanText', () => {
     ['J.P. Morgan &amp; Co./DE', 'J.P. Morgan & Co./DE'],
     ['Buy/sell of 1.5/2 shares at $5.25 refused.Try again.', 'Buy/sell of 1.5/2 shares at $5.25 refused.Try again.'],
     ['Error code 4031: the key is not active', 'Error code 4031: the key is not active'],
+    ['See Broker.Com/login?sid=abc123', 'See'],
+    ['See 10.0.0.1:8080/cb?sid=1', 'See'],
+    ['See localhost:8080/cb?sid=1', 'See'],
+    ['See 10.0.0.1:8080 or localhost:8080 first', 'See or first'],
+    ['See broker.test:443/login first', 'See first'],
+    ['Sent to user:secret@broker.com/x just now', 'Sent to just now'],
+    ['user:secret@broker.com/x', ''],
+    ['US.AAPL:150.25 is outside the band', 'US.AAPL:150.25 is outside the band'], // moomoo writes a stock with its market
+    ['Switch from US.AAPL/US.MSFT first', 'Switch from US.AAPL/US.MSFT first'],
+    ['HK.BABA/SG.DBS:1500 is outside the band', 'HK.BABA/SG.DBS:1500 is outside the band'],
+    ['ORDER REJECTED.CODE:403', 'ORDER REJECTED.CODE:403'],
+    ['Max.qty:100 for this order', 'Max.qty:100 for this order'],
+    ['The limit is wrong.price:1500.25 is too high', 'The limit is wrong.price:1500.25 is too high'],
+    ['Sold 100@5.25, ID:7, of AAPL:100@5.25 today', 'Sold 100@5.25, ID:7, of AAPL:100@5.25 today'],
   ])('turns %j into %j', (text, clean) => {
     expect(cleanText(text)).toBe(clean);
   });
@@ -209,7 +223,9 @@ describe('cleanText', () => {
     expect(cut.isWellFormed()).toBe(true);
   });
 
-  it.each(['a', 'a.', 'a-', 'code', '<a', '&lt;', 'www', '1', 'aB/', 'AB.', 'a.b?'])('reads 90,000 characters of "%s" at once, because the server does nothing else meanwhile', (part) => {
+  it.each([
+    'a', 'a.', 'a-', 'code', '<a', '&lt;', 'www', '1', 'aB/', 'AB.', 'a.b?', '1.', 'a:', 'a:b@', 'a@', 'a/', 'a/b?', 'a.bc:', 'a.bc:1', 'US.', 'a ',
+  ])('reads 90,000 characters of "%s" at once, because the server does nothing else meanwhile', (part) => {
     const started = performance.now();
     cleanText(part.repeat(90_000 / part.length));
     expect(performance.now() - started).toBeLessThan(500);

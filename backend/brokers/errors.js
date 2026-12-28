@@ -43,20 +43,29 @@ export function sendBrokerError(res, error) {
 }
 
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
-// app.broker.com, or broker.com with a path, port, query or # part. Not broker.com alone, because companies have such names:
-// Amazon.com, Inc. The last part is in one case, so that "too high.Continue?Yes" is no address.
-// This pattern and the next only match from the start of a word. Else a long text is read again from each character.
-const ADDRESS = /(?<![\w.@-])(?:(?:[\w-]+\.){2,}[a-z]{2,}|(?:[\w-]+\.)+(?:[a-z]{2,}|[A-Z]{2,})(?:\/|:\d|[?#]\S))\S*/g;
+// What is an address in the words of a broker. Each of these patterns, and the next one, only matches from the start of a word.
+// Else a long text is read again from each character.
+const ADDRESSES = [
+  // user:password@broker.com
+  /(?<!\S)[^\s:@]+:[^\s@]+@[a-z][\w-]*[.:]\w\S*/gi,
+  // Any/path?with=a value
+  /(?<!\S)[^\s/?]+\/[^\s?]*\?[^\s=]*=\S*/g,
+  // app.broker.com, or broker.com with a path, query or # part. Not broker.com alone, because companies have such names: Amazon.com, Inc.
+  // The last part is in one case, so that "too high.Continue?Yes" is no address. US.AAPL/US.MSFT are stocks, as moomoo writes them.
+  /(?<![\w.@-])(?!(?:US|HK|SH|SZ|SG|JP|AU|CA|MY)\.[A-Z])(?:(?:[\w-]+\.){2,}[a-z]{2,}|(?:[\w-]+\.)+(?:[a-z]{2,}|[A-Z]{2,})(?::\d+)?(?:\/|[?#]\S))\S*/g,
+  // broker.com:8443, localhost:8443 or 10.0.0.1:8443. A shorter number may be a quantity or a code, and one with decimals is a price.
+  /(?<![\w.@-])(?:(?:[a-z\d-]+\.)+[a-z]{2,}|localhost|\d+(?:\.\d+){3}):\d{4,5}(?![.,]?\d)\S*/g,
+];
 const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
 
 /** A broker's own words as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
 export function plainText(value) {
   if (typeof value !== 'string') return '';
-  return value
+  const text = value
     .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
     .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
-    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
-    .replace(ADDRESS, ' ')
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ');
+  return ADDRESSES.reduce((left, address) => left.replace(address, ' '), text)
     .replace(NAMED_SECRET, ' ')
     .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)) // no word has 20 letters
     .replace(/[\s\p{C}]+/gu, ' ') // \p{C}: control and invisible characters, some of which the database cannot store
