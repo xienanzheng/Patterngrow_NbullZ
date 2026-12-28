@@ -199,8 +199,8 @@ The wire format is in the contract file named in your dispatch. Use mode A, the 
   - SQL: `broker_connections` gains `token_version integer not null default 0`, `refresh_lease_until timestamptz`, `sign_in_ends_at timestamptz`; `broker_orders.status` allows `question`.
   - `oauth.js`: `startSignIn(user, adapter, origin) -> { url, cookie }`, `finishSignIn({ query, cookie, origin }) -> { broker, result: 'ok'|'cancelled'|'failed' }`, `freshToken(userId, adapter) -> accessToken`.
   - `adapter.oauth = { registerUrl, authorizeUrl, tokenUrl, revokeUrl: string|null, registration: object, scope, extra: object, issuer: string|null, daysUntilSignIn: number|null, granted(scope) -> { ok, problem, revoke } }`. `extra` is added to the authorize, token and refresh requests.
-  - Routes: `POST /connections/:broker/start -> { url }`, `GET /callback` (no bearer token; answers with a redirect to `/dashboard?tab=trading&broker=<id>&signin=<result>`), `POST /orders/:id/answer -> { order }`. `connections[]` in `GET /connections` also has `signInEnds`.
-  - `orderService.answerOrder(user, orderId) -> order`
+  - Routes: `POST /connections/:broker/start -> { url }`, `GET /callback` (no bearer token; answers with a redirect to `/dashboard?tab=trading&broker=<id>&signin=<result>`), `POST /orders/:id/answer { questionId } -> { order }`. `connections[]` in `GET /connections` also has `signInEnds`.
+  - `orderService.answerOrder(user, orderId, questionId) -> order`; the order the browser gets has `questionId`
 
 Rules for signing in: PKCE S256; `state` is 32 random bytes and only its SHA-256 is stored; the verifier, the hash of a second random value in the cookie, the user, the broker and the redirect address are sealed in `broker_oauth_states`; ten minutes; the row is deleted as it is read, so a state works once. The cookie `pg_broker_signin` is HttpOnly, SameSite=Lax, Secure on https, Path `/api/broker`, ten minutes. A callback whose cookie does not match saves nothing. The site registers itself once per broker and redirect address (`broker_oauth_clients`, sealed); two registrations at the same moment keep the first. The redirect address is `<origin>/api/broker/callback`, where the origin comes from the request's own host as in `isSameOriginRequest`. Only listed accounts may start.
 
@@ -311,6 +311,9 @@ Runs after the branch of My page has been merged.
 - `GET /api/broker/holdings` first. With no broker connected, the positions typed on the Portfolio tab. With neither, one sentence with links to both.
 - `holdingsView({ broker, typed }) -> { source: 'broker'|'typed'|'none', total, currency, rows, notes }`: one row per symbol added up over accounts, US dollar total only, other currencies listed and left out of the total with a note, practice accounts never added to real ones, a broker that did not answer named in `notes`.
 - Rows link to the stock. A stock that is held but not on the watchlist can be added from here.
+- A position whose `symbol` is null (a foreign holding, for example) is shown under its `name`, with no link and no way to add it to the watchlist, and is never added up with another row.
+- What the server left out is said: `omitted` per account as `3 other holdings are not shown here`, and each entry of `problems` by the broker's name.
+- Read `backend/routes/broker.js` for the exact answer of `GET /holdings` before you write the view.
 
 - [ ] **Step 1:** Failing tests for `holdingsView`: two accounts with the same stock; a practice and a real account; a Canadian holding; a failed broker beside a good one; short positions; nothing at all.
 - [ ] **Step 2:** Build it, lint, build, tests, commit `feat: holdings on My page`.
@@ -322,7 +325,115 @@ Runs after the branch of My page has been merged.
 - Modify: `backend/brokers/*.js` (each base address from one constant that `BROKER_TEST_SERVER` replaces, accepted only when it is `http://localhost` or `http://127.0.0.1` and `VERCEL` is not set), `backend/.env.example`, `backend/package.json` (script `fake-brokers`)
 - Test: `backend/tests/brokerJourney.test.js`
 
+Runs after Tasks 10 and 11. `broker-setup.md` also tells: how to find out whether a SnapTrade key may trade at a broker (`GET /snapTrade/partners`, which the site reads on connecting); that SnapTrade's list of orders covers the last 24 hours, so an older waiting order is not counted in the check of cash and shares; that at moomoo, with one sale waiting, the most that a second sale may be should drop, and that this has to be seen once before two orders on the same stock are relied on. The README gets the lines for `my_page.sql`, `broker_accounts.sql`, the new settings and the Trading page.
+
 - [ ] **Step 1:** Failing journey tests that run the real app against the fake server: connect, see accounts and holdings, preview, confirm, see the order, cancel, disconnect, for each of the four; and the unhappy ones: the server drops the connection after taking the order, asks a question, answers slowly, refuses. The fake server counts the orders it took: never more than one per confirmation.
 - [ ] **Step 2:** A test that `BROKER_TEST_SERVER` is ignored for any other host and whenever `VERCEL` is set.
 - [ ] **Step 3:** Write `docs/broker-setup.md` for the owner: what each connection can do, the settings and where they go, the order in which to switch things on (keys, connect, look, practice order, then `LIVE_ORDERS`), what to check at Interactive Brokers before `IBKR_DRAFTS`, how to switch everything off fast, and what has to be asked of Robinhood, moomoo, Interactive Brokers and SnapTrade before anybody else may connect. No personal data.
 - [ ] **Step 4:** Run everything, commit `feat: practice brokers for local use, and the setup guide`.
+
+### Task 10: Orders that are still waiting count
+
+Every real order is checked against the cash and the shares in the account just before it goes out. An order that is still waiting at the broker, or on its way at the same moment, has not used up either figure yet. This task closes that gap. Practice orders are not affected.
+
+**Files:**
+- Modify: `backend/brokers/orderService.js`, `orderRules.js`, `alpaca.js`, `snaptrade.js`
+- Test: `backend/tests/orderService.test.js`, `orderRules.test.js`, `alpacaAdapter.test.js`, `snaptradeAdapter.test.js`
+
+**One at a time.** Right after a real order is claimed, for `confirmOrder` and `answerOrder`, and before any broker is asked: look for another real order of this user at the same broker and account that is `sending` and was confirmed in the last two minutes, or that is `sent`, `waiting` or `unknown` and was confirmed in the last minute. If there is one, this order is `refused` with `Another order at this account went out less than two minutes ago, so nothing was sent. Please wait a moment and review the order again.` Two that are confirmed at the same moment may both be refused; never decide by comparing times. A `drafted` order does not count.
+
+**Alpaca, `checkFunds`.** A sale compares with `qty_available` of the position ("total number of shares available minus open orders"). A purchase compares with the smaller of `cash` and `non_marginable_buying_power`, less what the open purchases in `GET /v2/orders?status=open&limit=500` still have to pay: `limit_price` times the shares not yet filled, or `notional` less what has been filled. An open purchase whose cost cannot be told (a market or stop order without a limit), or a figure that is missing or not a number, refuses the order: `Another purchase is still open at Alpaca, and its cost is not known yet. Nothing was sent. Please review the order again when it has filled.` or the existing sentence for a missing figure. Do not subtract twice for a figure that Alpaca has already reduced on purpose: the smaller result is the safe one, and a comment says so.
+
+**SnapTrade, `checkFunds` only.** Read the recent orders of the account once. Sales of the same stock that are not finished reduce the shares held by what is not yet filled. Purchases that are not finished reduce the cash by limit price times the shares not yet filled; a purchase without a limit price that is not finished refuses, with the sentence above and SnapTrade's name for the broker. An order list that cannot be read refuses too. When the impact check gives a remaining cash, the waiting purchases are taken from that. A known fee is added to the cost when there is no remaining cash. A preview and its confirm together stay at ten requests or fewer that count for the account; write the count in the report.
+
+**Fresh figures.** When SnapTrade says (`data_freshness.as_of`) that the cash or the holdings used in a preview are over an hour old, the preview warns: `SnapTrade last read this account at 2:05 PM New York time. Newer trades are not counted.`
+
+**Counting for the limits.** A limit sale is counted at the higher of its limit and the price that `checkFunds` or `latestPrice` just read; where neither gives one, at the preview's value.
+
+moomoo checks the exact order against the broker's own maximum and Interactive Brokers only saves drafts, so neither changes.
+
+- [ ] **Step 1:** Failing tests for `orderService` with the in-memory table: two different sales of the same 10 shares confirmed at the same moment send at most one; a second order 30 seconds after the first is refused and one after 61 seconds goes out; `sending` for 90 seconds blocks, for 121 seconds does not; an order at another account, of another user, a practice order and a `drafted` one do not block; a yes to a question is held to the same rule; a query that fails sends nothing.
+- [ ] **Step 2:** Failing tests for both adapters: ten shares held and a waiting sale of ten; a waiting sale of ten of which four are filled; a waiting purchase that leaves too little cash; a waiting market purchase; a list that cannot be read; a waiting order for another stock; no waiting orders.
+- [ ] **Step 3:** Implement, run everything, commit `fix: waiting orders count against cash and shares`.
+
+### Task 11: Small points of the brokers
+
+Each is a short fix with a test that fails before it. Where a point turns out to be wrong in the code, leave the code and say why in the report.
+
+**Files:** the ones named below and their tests.
+
+Connections and signing in:
+1. `broker_accounts.sql`: the check on `broker_connections` is added as `not valid`, so one old row without credentials does not stop the script. Test: a table with such a row, the script twice, and a new row without credentials is still refused.
+2. `connections.js`: `save()` also sets `needs_sign_in` to false. `oauth.js`: saving renewed tokens is tried up to three times with a short pause, and the lease is released when all fail.
+3. `oauth.js`: starting a sign-in first deletes this user's expired rows in `broker_oauth_states`. A failure there does not stop the sign-in.
+4. `index.js`: a 401 while placing, answering or cancelling at a broker with `kind: 'oauth'` does not mark the connection for a new sign-in; the next read renews the token or finds out. A connection with keys is marked as before.
+5. `routes/broker.js`: cancel has its own limiter, 30 a minute, so reading never uses it up.
+6. `errors.js`, `cleanText`: also removes an address with a query, a port, a path in capital letters or a `#` part and no `https://`. `Amazon.com, Inc.` stays.
+
+What the browser gets:
+7. An order in the state `previewed` has `secondsLeft` (whole seconds until it expires, not below 0), next to `expiresAt`. In every other state it is null. The page counts from the moment the answer arrives, so a wrong clock on the reader's computer does no harm.
+8. An account whose amounts could not be read has `note`, a sentence why, for every broker that asks for them separately (SnapTrade: `SnapTrade did not give the cash and value just now. Refresh in a minute.`). Otherwise `note` is null.
+
+SnapTrade:
+9. An answer with another order type than the one confirmed counts as another order, in placing and in the impact check.
+10. When `net_value` is null the currency comes from the cash list: US dollars when it is there, else the only one.
+11. An answer that cannot be read has a cause with its status, so that the log names it.
+12. The general symbol search is asked when no row of the account's search passes the rules, not only when it is empty.
+13. A refused limit price is followed only by the warning about the price's age, not by the one about cash (`orderService.js`).
+
+moomoo:
+14. A question that `cleanText` would shorten is not offered for a yes. The order is `refused` with `moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.`
+15. The advice for missing permissions also names Market Quote.
+
+Interactive Brokers:
+16. The MCP session is ended at the server when a client closes (the DELETE of the streamable HTTP transport; look up the client package's way to do it). A server without sessions, or one that refuses, is no error. The stand-in server of the tests hands out sessions and counts the open ones.
+17. The log says why a sign-in was stopped: the missing or changed tools by name, granted rights that are fewer than asked, a callback without `iss`. No token, no address.
+18. When drafts were asked for and not granted, the account's reason is `Interactive Brokers did not allow drafts for this connection.` and not the advice to connect again.
+19. An `isError` answer to saving a draft, with the list read twice and no new draft in it, is `refused` with the broker's words. A lost answer stays unknown.
+20. A draft found after a lost answer may be up to two minutes older than the time of sending on this server's clock, as long as it was not in the list before.
+21. The checks before a draft end within the claim's minute, so that the token is still good when the draft is sent.
+22. When the tools have changed the reader is told: `Interactive Brokers has changed its tools, so this site saves no drafts until its owner has checked them.` The detail goes to the log.
+23. A row without a contract description has the symbol null and its name, never `undefined`.
+24. `refuseOldPrice`, the check of a broker's own page address (allowed hosts as an argument), `has` and `isText` are kept once for moomoo and Interactive Brokers.
+25. The test about the tool lists says nine.
+
+- [ ] **Step 1:** Failing tests, then the fixes, in the order above. Commit after each block.
+- [ ] **Step 2:** Run everything.
+
+### Task 12: Small points of the pages
+
+Each is a short fix with a test that fails before it where the logic can be tested without a page. Move logic out of a component only as far as a test needs it.
+
+**Files:** the ones named below, `backend/tests/frontendTrading.test.js`, `frontendBrokerGuides.test.js`, `frontendHome.test.js`, and the tests of `backend/routes/home.js` and the predictions.
+
+Trading page:
+1. `ConfirmOrder.jsx` counts down from `secondsLeft` (whole seconds, sent by the server with a preview) and the moment the answer arrived, not from the reader's clock. When `secondsLeft` is missing it falls back to `expiresAt`.
+2. While an earlier order is still being followed, the send button in the dialog is disabled and a line says `Another order is still on its way.`
+3. What the reader types while an order is on its way is not erased by its result. The form is emptied when the confirm starts and filled again only after `refused`, and only when it is still empty.
+4. `whyBlocked` says that real orders are switched off only when `liveOrders === false`. When the settings did not load it says so.
+5. The rule that a second press does nothing is a small plain function in `frontend/src/utils`, used by `useOneRequest`, with tests: a second call while the first is out does nothing; it opens again after success and after failure.
+6. The list of earlier orders shows the broker's link for `waiting` and `drafted`, and a declined question as declined.
+7. Cancelling: `It is not known whether "Buy 2 MSFT" was cancelled. Look at the list below or in your broker's app.` and, for a clear no, `"Buy 2 MSFT" was not cancelled.` with the reason.
+8. In `ConfirmOrder.jsx` every `dt` and `dd` pair has exactly one `div` between it and the `dl`.
+9. `latestOf` lets a listed order that is `sending` replace an older outcome.
+10. An account's `note` (a sentence, or null) is shown where its cash and value would be.
+11. `Sign in again` opens a form only when the server is set up and still offers that broker. Otherwise it says why not.
+
+Guides:
+12. In the SnapTrade guide the ticks of the steps before `Go to your broker` count for every broker chosen there. The hint to begin at `Go to your broker` is also shown in the open guide.
+13. The card `In your broker's own app` for Webull and Interactive Brokers says that this site has no link to a stock there and offers the order as text to copy.
+14. The sentence about a site that is not part of the assistant's way, and the request for the SnapTrade address with the jump to it, are each kept once.
+
+My page and predictions:
+15. A move smaller than one millionth of the price counts as no move, also after a split (100.1 split 3 for 1).
+16. Reading every call of a user pages until an empty page.
+17. Saving a call when the splits are not known is answered with 503 and a sentence, and not saved with a wrong price.
+18. `MyPage.jsx` loads the watchlist's stocks with one effect, keyed on the saved symbols and on being shown.
+19. `useUserPreferences.js` reads `notSetUp` in the answer to saving too, and sends a save that is still waiting when the page is left.
+20. `useAccountData.js`: a refresh that got only some parts keeps the earlier ones that the answer names in `missing`.
+21. The sentence about how a call stands mentions a split that was counted.
+22. Which calls count as seen is a tested plain function in `utils/home.js`.
+23. `GET /api/home/stocks` puts a time limit on reading the watchlist.
+
+- [ ] **Step 1:** Failing tests, then the fixes, block by block, a commit after each.
+- [ ] **Step 2:** Lint, build, all tests. Look at the Trading page and My page at 360 px and 1280 px with a headless browser of your own.
