@@ -6,7 +6,8 @@ import { DEFAULT_SORT, mergeWatchlist, nextSort, sortWatchlist } from '../utils/
 /**
  * The reader's watchlist, shared by the dashboard and the Watchlist tab, so both show the same prices,
  * scores and order. `rows` is null until the list has arrived; `error` says why it could not be loaded.
- * The prices are only asked for while `pricesShown`.
+ * The prices are only asked for while `pricesShown`. `unread` goes up with every change after which the list did not arrive:
+ * the change can be saved although `rows` does not show it.
  */
 export function useWatchlist(accessToken, pricesShown) {
   const signedIn = Boolean(accessToken);
@@ -18,6 +19,7 @@ export function useWatchlist(accessToken, pricesShown) {
 
   const [saved, setSaved] = useState(null);
   const [error, setError] = useState(null);
+  const [unread, setUnread] = useState(0);
   const [round, setRound] = useState(1); // goes up when the prices have to be asked for again
   const [priced, setPriced] = useState({ round: 0, quotes: null }); // the last answer and its round
   const { quotes } = priced;
@@ -30,14 +32,21 @@ export function useWatchlist(accessToken, pricesShown) {
   const [finding, setFinding] = useState(null); // the row whose ticker does not exist and is being looked up
   const lastLoad = useRef(0);
 
+  /** Reads the list, and gives whether `rows` now has this answer. */
   const load = useCallback(async () => {
     lastLoad.current += 1;
     const thisLoad = lastLoad.current;
     const isCurrent = () => thisLoad === lastLoad.current;
-    await getWatchlist(tokenRef.current).then(
-      (answer) => { if (isCurrent()) { setSaved(answer?.rows ?? []); setError(null); } },
-      (err) => { if (isCurrent()) setError(err.message); },
-    );
+    try {
+      const answer = await getWatchlist(tokenRef.current);
+      if (!isCurrent()) return false;
+      setSaved(answer?.rows ?? []);
+      setError(null);
+      return true;
+    } catch (err) {
+      if (isCurrent()) setError(err.message);
+      return false;
+    }
   }, []);
 
   useEffect(() => {
@@ -71,7 +80,7 @@ export function useWatchlist(accessToken, pricesShown) {
       result = err.message;
     }
     setRound((count) => count + 1);
-    await load();
+    if (!await load()) setUnread((count) => count + 1);
     setMessage(result);
     return result;
   };
@@ -115,7 +124,7 @@ export function useWatchlist(accessToken, pricesShown) {
   );
 
   return {
-    signedIn, rows, error, quotes, scan, sort, refreshing, comparing, message, finding,
+    signedIn, rows, error, unread, quotes, scan, sort, refreshing, comparing, message, finding,
     has, refresh, add, remove, replace, compareScores, setFinding,
     sortBy: (key) => setSort((current) => nextSort(current, key)),
   };

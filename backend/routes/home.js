@@ -9,7 +9,7 @@ import { homeStocksLimiter } from '../utils/rateLimits.js';
 import { isNotSetUp, sendServerError, warnNotSetUp } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { watchlistSymbols } from '../utils/watchlistRows.js';
-import { within } from '../utils/within.js';
+import { QUERY_LIMIT_MS, queryInTime } from '../utils/within.js';
 
 const router = express.Router();
 
@@ -21,7 +21,6 @@ const ALERT_CAP = 20;
 const REQUESTS_AT_ONCE = 6;
 // As on the watchlist: a slow provider must not use up the time of the whole function.
 const TIME_LIMIT_MS = 25_000;
-const QUERY_LIMIT_MS = 5_000;
 
 const daysBefore = (now, days) => new Date(now - days * DAY_MS).toISOString();
 
@@ -41,11 +40,7 @@ async function loadVisit(userId) {
 /** Whether the last visit is over: the page has not been opened for 30 minutes, or never. */
 const isOver = (visit, now) => now - new Date(visit.last_seen_at) > VISIT_MS;
 
-async function loadWatchlist(userId) {
-  const list = await within(QUERY_LIMIT_MS, watchlistSymbols(userId), null);
-  if (!list) throw new Error('no answer in time');
-  return list;
-}
+const loadWatchlist = (userId) => queryInTime(watchlistSymbols(userId));
 
 async function loadAlerts(userId, since) {
   const rows = await read(supabaseAdmin

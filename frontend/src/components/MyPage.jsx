@@ -77,7 +77,8 @@ function LookFirst({ lines, loading, problem, onRetry, onSelect }) {
 }
 
 /**
- * The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others.
+ * The first page after signing in. Every card has its own request, so a slow or failed one does not hold up the others. Only
+ * the stocks wait for the watchlist, until it has arrived or failed. The server gives up on it after five seconds.
  * It stays in place behind another section: `shown` is whether it is open now, and each opening loads it again.
  * `predictions` is what usePredictions gives. `preferencesProblem` says why the account does not keep the preferences,
  * and `preferencesKept` is true once it is known to.
@@ -88,7 +89,7 @@ export default function MyPage({
   const home = useAccountData(getHome, accessToken, shown);
   // This waits for the watchlist, because the first answer would look like a change of it and load the stocks twice.
   const listed = Boolean(watchlist.rows || watchlist.error);
-  const stocks = useAccountData(getHomeStocks, accessToken, shown && listed, symbolsOf(watchlist.rows));
+  const stocks = useAccountData(getHomeStocks, accessToken, shown && listed, `${symbolsOf(watchlist.rows)} ${watchlist.unread}`);
   const { reload: reloadCalls } = predictions;
 
   const visit = useRef({ before: null, seen: false });

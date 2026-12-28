@@ -198,6 +198,29 @@ describe('a watchlist saved partly before tickers were normalised', () => {
   });
 });
 
+describe('GET /api/watchlist', () => {
+  afterEach(() => vi.useRealTimers());
+
+  // My page waits for this list before it asks for the prices.
+  it('is an error when the list does not arrive within five seconds', async () => {
+    authenticatedUser();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reached = Promise.withResolvers();
+    vi.spyOn(supabaseAdmin, 'from').mockReturnValue(Object.assign(savedRows(), { then: () => reached.resolve() }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let response;
+    request(app).get('/api/watchlist').set('Authorization', 'Bearer fake-token').then((answer) => { response = answer; });
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(4_999);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(response).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(response).toBeDefined());
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Something went wrong on the server. Please try again.' });
+  });
+});
+
 describe('GET /api/watchlist/quotes', () => {
   let saved;
   const quotes = async (symbols) => {

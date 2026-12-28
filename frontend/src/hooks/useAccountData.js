@@ -4,17 +4,20 @@ import { keepEarlier } from '../utils/home';
 /**
  * Loads something that belongs to the signed-in reader with `load(accessToken)`, each time its section is `shown`, and
  * again when `subject`, a text for what it is about, changes meanwhile. `data` is null until it has arrived, and stays
- * when a later load fails; `error` is why the last one did. An answer that is `missing` some parts keeps the earlier ones.
+ * when a later load fails; `error` is why the last one did, and `loading` is true while one is out. An answer that is
+ * `missing` some parts keeps the earlier ones.
  * `setData` is for a change the server has already confirmed.
  */
 export function useAccountData(load, accessToken, shown = true, subject = null) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
   const lastLoad = useRef(0);
 
   const reload = useCallback(async () => {
     lastLoad.current += 1;
     const thisLoad = lastLoad.current;
+    setLoading(true);
     let next;
     try {
       next = { data: await load(accessToken) };
@@ -24,6 +27,7 @@ export function useAccountData(load, accessToken, shown = true, subject = null) 
     if (thisLoad !== lastLoad.current) return;
     if (next.data) setData((before) => keepEarlier(before, next.data));
     setError(next.error ?? null);
+    setLoading(false);
   }, [load, accessToken]);
 
   // An answer that is on its way when the section is hidden is still kept.
@@ -31,5 +35,5 @@ export function useAccountData(load, accessToken, shown = true, subject = null) 
     if (accessToken && shown) reload();
   }, [accessToken, shown, subject, reload]);
 
-  return { data, error, reload, setData };
+  return { data, error, loading, reload, setData };
 }

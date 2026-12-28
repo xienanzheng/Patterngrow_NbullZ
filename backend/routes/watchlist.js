@@ -9,6 +9,7 @@ import { sendServerError } from '../utils/routeErrors.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { getWatchlistQuote, unavailableQuote } from '../utils/watchlistQuotes.js';
 import { savedRows, SYMBOL_CAP, watchlistSymbols } from '../utils/watchlistRows.js';
+import { queryInTime } from '../utils/within.js';
 
 const router = express.Router();
 
@@ -77,7 +78,7 @@ router.get('/scan', scanLimiter, async (req, res) => {
 
 router.get('/', async (req, res) => {
   try {
-    const rows = await savedRows(req.user.id);
+    const rows = await queryInTime(savedRows(req.user.id));
     res.json({ rows: rows.filter((row, i) => rows.findIndex((other) => other.symbol === row.symbol) === i) });
   } catch (error) {
     sendServerError(res, error);

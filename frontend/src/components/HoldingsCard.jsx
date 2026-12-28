@@ -14,7 +14,7 @@ const NOT_LOADED = { rows: [], notes: [] };
 
 /** `onAdd` puts the stock on the watchlist, and is null when it is there or cannot be. `problem` says why it did not work. */
 function Row({ row, adding, problem, onAdd, onSelect }) {
-  const { symbol, name, quantity, value, gain, currency, isPaper } = row;
+  const { symbol, name, quantity, value, gain, currency } = row;
   const gained = <span className={`font-medium ${directionColor(gain)}`}>{formatGain(gain, currency)}</span>;
   const add = (event) => {
     if (adding) return;
@@ -36,7 +36,6 @@ function Row({ row, adding, problem, onAdd, onSelect }) {
             </button>
           ) : <span className="block px-1 pb-1 pt-2.5 font-semibold [overflow-wrap:anywhere] sm:pt-1.5">{name ?? 'Name not given'}</span>}
           <span className="block px-1 text-xs text-zinc-400 sm:hidden">Shares: {formatNumber(quantity, 9)}</span>
-          {isPaper ? <span className="block px-1 text-xs text-zinc-400">Practice money</span> : null}
         </th>
         <td className={`${CELL} ${FROM_SM}`}>{formatNumber(quantity, 9)}</td>
         <td className={CELL}>
@@ -65,21 +64,38 @@ function Row({ row, adding, problem, onAdd, onSelect }) {
 
 /**
  * What the reader holds at the connected brokers, or as typed on the Portfolio tab. `onAdd` puts a stock on the watchlist
- * and gives what to say about it.
+ * and gives the message that the watchlist then has.
  */
 export default function HoldingsCard({ shown, accessToken, watchlist, onAdd, onSelect, onOpenTab }) {
-  const { data, error, reload } = useAccountData(getHoldings, accessToken, shown);
+  const { data, error, loading, reload } = useAccountData(getHoldings, accessToken, shown);
+  const refreshing = loading && Boolean(data || error);
   const [adding, run] = useOneRequest();
   const [added, setAdded] = useState(null); // the last press: { symbol, message }
+  if (added && !shown) setAdded(null);
+  // Every change of the watchlist, here or elsewhere, begins by clearing its message.
+  const problem = added && added.message === watchlist.message ? added : null;
   const add = (symbol) => run(async () => setAdded({ symbol, message: await onAdd(symbol) }));
   const canAdd = (symbol) => symbol && watchlist.rows && !watchlist.has(symbol);
 
   const { source, total, currency, rows, notes } = data ? holdingsView(data) : NOT_LOADED;
   const tab = { broker: 'trading', typed: 'portfolio' }[source];
   const hasProblem = data?.broker.problems.length > 0;
+  const practice = rows.filter(({ isPaper }) => isPaper);
+  const show = (row, index) => (
+    // Two rows can have the same ticker, or none.
+    <Row
+      key={index}
+      row={row}
+      adding={adding}
+      problem={problem?.symbol === row.symbol ? problem.message : null}
+      onAdd={canAdd(row.symbol) ? () => add(row.symbol) : null}
+      onSelect={onSelect}
+    />
+  );
   return (
     <Card title="Your holdings" aside={tab ? <button type="button" onClick={() => onOpenTab(tab)} className={BUTTON}>Open {tab}</button> : null}>
       {!data && !error ? <p className="min-h-20 text-sm text-zinc-400">Loading…</p> : null}
+      <p role="status" className={refreshing ? 'mb-3 text-sm text-zinc-400' : 'sr-only'}>{refreshing ? 'Refreshing…' : ''}</p>
       {error ? (
         <div className="mb-3">
           <p role="alert" className="text-sm text-zinc-300">{failedText('Your holdings', data)} {error}</p>
@@ -114,19 +130,13 @@ export default function HoldingsCard({ shown, accessToken, watchlist, onAdd, onS
                 <th scope="col"><span className="sr-only">Watchlist</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-800">
-              {rows.map((row, index) => (
-                // Two rows can have the same ticker, or none.
-                <Row
-                  key={index}
-                  row={row}
-                  adding={adding}
-                  problem={added?.symbol === row.symbol ? added.message : null}
-                  onAdd={canAdd(row.symbol) ? () => add(row.symbol) : null}
-                  onSelect={onSelect}
-                />
-              ))}
-            </tbody>
+            <tbody className="divide-y divide-zinc-800">{rows.filter(({ isPaper }) => !isPaper).map(show)}</tbody>
+            {practice.length ? (
+              <tbody className="divide-y divide-zinc-800">
+                <tr><th scope="rowgroup" colSpan={5} className="px-1 pb-2 pt-5 text-left font-semibold">Practice money</th></tr>
+                {practice.map(show)}
+              </tbody>
+            ) : null}
           </table>
         </div>
       ) : null}

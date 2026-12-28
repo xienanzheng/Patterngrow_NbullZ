@@ -359,6 +359,8 @@ const held = (accountId, symbol, change) => ({
 });
 const atBrokers = (positions, change) => ({ accounts: ACCOUNTS, positions, omitted: 0, problems: [], asOf: '2026-12-23T21:00:00.000Z', ...change });
 const NO_BROKER = atBrokers([], { accounts: [] });
+/** The same for a reader who has only connected the practice account. */
+const inPractice = (positions, change) => atBrokers(positions, { accounts: ACCOUNTS.filter(({ isPaper }) => isPaper), ...change });
 const typedRow = (symbol, change) => ({
   id: `${symbol} 1`, symbol, shares: 2, costBasis: 150, openedAt: null, currency: 'USD', price: 200, notFound: false, cost: 300, value: 400, pnl: 100, pnlPct: 33.3,
   splitNotice: null, costNotice: null, ...change,
@@ -431,11 +433,28 @@ describe('your holdings', () => {
     expect(view([held('one', 'AAPL'), held('two', 'AAPL', unknown), held('one', 'MSFT')])).toMatchObject({
       total: 1000,
       rows: [row('AAPL', { quantity: 20, value: null, gain: null }), row('MSFT')],
-      notes: ['1 holding has no price right now, so it is not in the total.'],
+      notes: ['1 holding has no value from one of your accounts, so it is not in the total.'],
     });
     expect(view([held('one', 'AAPL', unknown), held('one', 'MSFT', unknown)])).toMatchObject({
       total: null, notes: ['2 holdings have no price right now, so they are not in the total.'],
     });
+  });
+
+  it('say whether one account gives no value for a stock, or none does', () => {
+    const unknown = { price: null, value: null, gain: null };
+    expect(view([
+      held('one', 'AAPL', unknown), held('two', 'AAPL'), held('one', 'MSFT'), held('two', 'MSFT', unknown),
+      held('one', 'NVDA', unknown), held('two', 'NVDA', unknown),
+    ])).toMatchObject({
+      total: null,
+      notes: [
+        '2 holdings have no value from one of your accounts, so they are not in the total.',
+        '1 holding has no price right now, so it is not in the total.',
+      ],
+    });
+    // A value in another currency, or of practice money, is not the value of this one.
+    expect(view([held('one', 'SHOP', unknown), held('two', 'SHOP', { currency: 'CAD' }), held('practice', 'SHOP')]).notes)
+      .toContain('1 holding has no price right now, so it is not in the total.');
   });
 
   it('name a broker that did not answer, beside the holdings at the others', () => {
@@ -470,6 +489,36 @@ describe('your holdings', () => {
       ],
       notes: ['1 holding is not given in US dollars, so it is not in the total.', '1 holding has no price right now, so it is not in the total.'],
     });
+  });
+
+  it('are the typed ones first, with their own total, while every connected account is a practice one', () => {
+    const broker = inPractice([held('practice', 'AAPL', { value: 5000 }), held('practice', 'MSFT')]);
+    const [aapl, msft] = [row('AAPL', { value: 5000, isPaper: true }), row('MSFT', { isPaper: true })];
+    expect(holdingsView({ broker, typed: { rows: [typedRow('NVDA'), typedRow('AAPL')] } })).toEqual({
+      source: 'typed',
+      total: 800,
+      currency: 'USD',
+      rows: [row('NVDA', { quantity: 2, value: 400 }), row('AAPL', { quantity: 2, value: 400 }), aapl, msft],
+      notes: ['Practice accounts are listed last and are not in the total.'],
+    });
+    // Practice money does not step in for a total that is not known.
+    expect(holdingsView({ broker, typed: { rows: [typedRow('RY.TO', { currency: 'CAD' })] } }).total).toBeNull();
+    expect(holdingsView({ broker, typed: NOTHING_TYPED })).toEqual({
+      source: 'broker', total: 6000, currency: 'USD', rows: [aapl, msft], notes: ['This is practice money.'],
+    });
+    expect(holdingsView({ broker: inPractice([]), typed: { rows: [typedRow('AAPL')] } }))
+      .toEqual({ source: 'typed', total: 400, currency: 'USD', rows: [row('AAPL', { quantity: 2, value: 400 })], notes: [] });
+  });
+
+  it('are not the typed ones while an account may be a real one', () => {
+    const typed = { rows: [typedRow('NVDA')] };
+    const down = (broker) => [{ broker, code: 'UNREACHABLE', message: 'Try again.' }];
+    const symbols = (broker) => holdingsView({ broker, typed }).rows.map(({ symbol }) => symbol);
+    expect(symbols(atBrokers([held('practice', 'AAPL')]))).toEqual(['AAPL']); // the real accounts are empty
+    expect(symbols(inPractice([held('practice', 'AAPL')], { problems: down('ibkr') }))).toEqual(['AAPL']);
+    // Here the account is known, and only what is in it is missing.
+    expect(holdingsView({ broker: inPractice([], { problems: down('alpaca') }), typed }))
+      .toMatchObject({ source: 'typed', total: 400, notes: ['The holdings at Alpaca are not all here. Try again.'] });
   });
 
   // Two purchases of one stock are one row here, so it is named once.
@@ -507,11 +556,13 @@ describe('loading your holdings', () => {
   const failed = { ...NO_BROKER, problems: [{ broker: 'alpaca', code: 'UNREACHABLE', message: 'Try again.' }] };
   afterEach(() => vi.unstubAllGlobals());
 
-  it('asks the brokers first, and for what was typed only when none is connected', async () => {
+  it('asks the brokers first, and for what was typed only when no account is a real one', async () => {
     const typed = { rows: [typedRow('AAPL')], summary: {} };
-    serve({ '/api/broker/holdings': [200, NO_BROKER], '/api/positions': [200, typed] });
-    expect(await getHoldings('token-1')).toEqual({ broker: NO_BROKER, typed });
-    expect(asked()).toEqual([['/api/broker/holdings', 'Bearer token-1'], ['/api/positions', 'Bearer token-1']]);
+    for (const broker of [NO_BROKER, inPractice([held('practice', 'AAPL')])]) {
+      serve({ '/api/broker/holdings': [200, broker], '/api/positions': [200, typed] });
+      expect(await getHoldings('token-1')).toEqual({ broker, typed });
+      expect(asked()).toEqual([['/api/broker/holdings', 'Bearer token-1'], ['/api/positions', 'Bearer token-1']]);
+    }
     for (const broker of [atBrokers([held('one', 'AAPL')]), failed]) {
       serve({ '/api/broker/holdings': [200, broker] });
       expect(await getHoldings('token-1')).toEqual({ broker, typed: null });

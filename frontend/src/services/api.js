@@ -1,4 +1,4 @@
-import { hasBroker } from '../utils/home.js';
+import { countsTyped } from '../utils/home.js';
 
 const rawBase = (import.meta.env.VITE_API_BASE_URL ?? '').trim();
 const apiBase =
@@ -279,10 +279,10 @@ export function markHomeSeen(token) {
   return request('/api/home/seen', { method: 'POST', token });
 }
 
-/** What the reader holds, for holdingsView. The positions typed on the Portfolio tab only count while no broker is connected. */
+/** What the reader holds, for holdingsView. The positions typed on the Portfolio tab are only asked for when they count. */
 export async function getHoldings(token) {
   const broker = await request('/api/broker/holdings', { token });
-  return { broker, typed: hasBroker(broker) ? null : await getPositions(token) };
+  return { broker, typed: countsTyped(broker) ? await getPositions(token) : null };
 }
 
 export function getPredictions(token) {
