@@ -29,6 +29,17 @@ const failsWith = async (promise, code, message) => {
 /** What was asked over HTTP, without the stream that the client opens by itself. */
 const methods = () => server.requests.filter(({ httpMethod }) => httpMethod === 'POST').map(({ method }) => method);
 const HANDSHAKE = ['initialize', 'notifications/initialized'];
+/** The sessions that the site asked to end. */
+const ended = () => server.requests.filter(({ httpMethod }) => httpMethod === 'DELETE').map(({ headers }) => headers['mcp-session-id']);
+/** AbortSignal.timeout does not use the timers that the test controls. This does. */
+const controlTimeouts = () => {
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('test-access-1', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+};
 /** Answers one kind of request with a status, and leaves the others to the server. */
 const answerWith = (method, status, headers = {}, body = '') => {
   server.http = (message, res) => {
@@ -41,19 +52,20 @@ const answerWith = (method, status, headers = {}, body = '') => {
 beforeAll(async () => { server = await ibkrServer(); });
 afterAll(() => server.close());
 beforeEach(() => {
-  Object.assign(server, { tools: TOOLS, answers: { get_flow_type: () => FLOW }, http: () => false, isJson: false, requests: [], calls: [] });
+  Object.assign(server, { tools: TOOLS, answers: { get_flow_type: () => FLOW }, http: () => false, isJson: false, hasSessions: true, requests: [], calls: [] });
   vi.stubEnv('IBKR_DRAFTS', '');
   vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => server.forward(init));
   for (const method of ['log', 'info', 'debug', 'warn', 'error']) vi.spyOn(console, method).mockImplementation(() => {});
 });
 afterEach(async () => {
   for (const method of ['log', 'info', 'debug', 'warn', 'error']) expect(JSON.stringify(console[method].mock.calls)).not.toMatch(SECRETS);
-  for (const { headers } of server.requests) {
-    expect(headers).toMatchObject({ authorization: 'Bearer test-access-1', 'user-agent': expect.stringMatching(/./), accept: expect.stringContaining('text/event-stream') });
+  for (const { httpMethod, headers } of server.requests) {
+    expect(headers).toMatchObject({ authorization: 'Bearer test-access-1', 'user-agent': expect.stringMatching(/./) });
+    if (httpMethod !== 'DELETE') expect(headers.accept).toContain('text/event-stream');
   }
   expect([...new Set(fetch.mock.calls.map(([url]) => String(url)))].filter((url) => url !== IBKR)).toEqual([]);
   vi.useRealTimers();
-  await vi.waitFor(() => expect(server.streams.size).toBe(0)); // nothing stays open, whatever happened
+  await vi.waitFor(() => expect([server.streams.size, server.sessions.size]).toEqual([0, 0])); // nothing stays open, whatever happened
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -83,8 +95,72 @@ describe('one connection', () => {
   });
 });
 
+describe('the session at the server', () => {
+  /** Answers the request that ends a session. */
+  const whenEnded = (answer) => {
+    server.http = (_message, res) => {
+      if (res.req.method !== 'DELETE') return false;
+      answer(res);
+      return true;
+    };
+  };
+
+  it('is ended once, after the last answer', async () => {
+    const id = await withIbkr(ctx, async (call) => {
+      await flow(call);
+      expect([server.sessions.size, ended()]).toEqual([1, []]);
+      return [...server.sessions.keys()][0];
+    });
+    expect([server.sessions.size, ended()]).toEqual([0, [id]]);
+  });
+
+  it.each([['what uses it fails', async (call) => { await flow(call); throw new RangeError('mine'); }], ['a tool says no', (call) => call('get_account_balances')]])('is ended when %s', async (_name, work) => {
+    server.answers.get_account_balances = () => refusal('No.');
+    await expect(withIbkr(ctx, work)).rejects.toThrow();
+    expect(ended()).toHaveLength(1);
+  });
+
+  it('is ended when the connection fails after it was opened', async () => {
+    answerWith('notifications/initialized', 500);
+    await failsWith(withIbkr(ctx, flow), 'UNREACHABLE', AWAY);
+    expect(ended()).toHaveLength(1);
+  });
+
+  it('is not needed, and then nothing is ended', async () => {
+    server.hasSessions = false;
+    expect(await withIbkr(ctx, flow)).toEqual(FLOW);
+    expect(ended()).toEqual([]);
+  });
+
+  it.each([
+    ['is told that sessions end by themselves', (res) => res.writeHead(405).end()], ['is refused', (res) => res.writeHead(404).end()], ['fails', (res) => res.writeHead(500).end()],
+    ['gets no answer', (res) => res.destroy()],
+  ])('is no matter for the reader when the wish to end it %s', async (_name, answer) => {
+    whenEnded(answer);
+    expect(await read(ctx, flow)).toEqual(FLOW);
+    expect([ended().length, server.calls.length]).toEqual([1, 1]);
+    server.sessions.clear(); // it is still open there
+  });
+
+  it('is given up after three seconds without an answer, so that the reader does not wait for it', async () => {
+    controlTimeouts();
+    let isAsked;
+    const asked = new Promise((resolve) => { isAsked = resolve; });
+    whenEnded(isAsked);
+    let isOver = false;
+    const answer = withIbkr(ctx, flow).finally(() => { isOver = true; });
+    await asked;
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(isOver).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await answer).toEqual(FLOW);
+    server.sessions.clear();
+  });
+});
+
 describe('the tools', () => {
-  it('are ten, in two fixed lists', () => {
+  it('are nine, in two fixed lists', () => {
+    expect(new Set([...HOLDINGS_TOOLS, ...DRAFT_TOOLS]).size).toBe(9);
     expect(HOLDINGS_TOOLS).toEqual(['get_account_positions', 'get_account_balances', 'get_account_summary', 'get_flow_type']);
     expect(DRAFT_TOOLS).toEqual([
       'get_flow_type', 'search_contracts', 'get_price_snapshot', 'get_order_instructions', 'create_order_instruction', 'delete_order_instruction',
@@ -177,13 +253,7 @@ describe('an answer', () => {
   });
 
   it.each(['initialize', 'notifications/initialized', 'tools/call'])('to %s is awaited for 15 seconds', async (method) => {
-    // AbortSignal.timeout does not use the timers that the test controls.
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(new DOMException('test-access-1', 'TimeoutError')), ms);
-      return controller.signal;
-    });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    controlTimeouts();
     let isAsked;
     const asked = new Promise((resolve) => { isAsked = resolve; });
     server.http = (message) => {

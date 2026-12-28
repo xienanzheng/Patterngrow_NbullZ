@@ -90,7 +90,7 @@ describe('listAccounts', () => {
     answers = { [url]: json(ACCOUNT), [`${LIVE_API}/v2/account`]: json({ ...ACCOUNT, buying_power: null, cash: '', equity: 'n/a' }) };
     const account = {
       id: 'acc-1', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', currency: 'USD',
-      totalValue: 10250.5, cash: -12.25, buyingPower: 20000, isPaper: true, canTrade: true, reason: null,
+      totalValue: 10250.5, cash: -12.25, buyingPower: 20000, isPaper: true, canTrade: true, reason: null, note: null,
     };
     expect(await alpaca.listAccounts(PAPER)).toEqual([account]);
     expect(await alpaca.listAccounts(LIVE)).toEqual([{ ...account, name: 'Real account', isPaper: false, totalValue: null, cash: null, buyingPower: null }]);
@@ -168,8 +168,11 @@ describe('preview and latestPrice', () => {
   const FIVE_MINUTES_AGO = '2026-12-28T14:55:00.123456789Z';
   const OLDER = '2026-12-28T14:54:59.999999999Z';
   const ON_THURSDAY = '2026-12-24T17:59:58.123456789Z';
-  const [ACCOUNT_URL, POSITIONS_URL] = [`${LIVE_API}/v2/account`, `${LIVE_API}/v2/positions`];
-  const cash = (amount) => ({ [ACCOUNT_URL]: json({ ...ACCOUNT, cash: amount }) });
+  const [ACCOUNT_URL, POSITIONS_URL, OPEN_ORDERS] = [`${LIVE_API}/v2/account`, `${LIVE_API}/v2/positions`, `${LIVE_API}/v2/orders?status=open&limit=500`];
+  /** An account with this much cash and no open orders. */
+  const cash = (amount, withoutLoan = amount) => ({
+    [ACCOUNT_URL]: json({ ...ACCOUNT, cash: amount, non_marginable_buying_power: withoutLoan }), [OPEN_ORDERS]: json([]),
+  });
 
   it('asks for the instrument and its price, and places nothing', async () => {
     answers = { ...cash('381'), [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) };
@@ -177,7 +180,7 @@ describe('preview and latestPrice', () => {
       instrument: { symbol: 'BRK-B', name: 'Berkshire Hathaway Inc. Class B', exchange: 'NYSE', currency: 'USD' },
       price: 412.34, fees: null, warnings: [], expiresAt: null, ref: {},
     });
-    expect(requests()).toEqual([['GET', `${LIVE_API}/v2/assets/BRK.B`], ['GET', PRICE_OF('BRK.B')], ['GET', ACCOUNT_URL]]);
+    expect(requests()).toEqual([['GET', `${LIVE_API}/v2/assets/BRK.B`], ['GET', PRICE_OF('BRK.B')], ['GET', OPEN_ORDERS], ['GET', ACCOUNT_URL]]);
   });
 
   it('refuses what Alpaca does not trade', async () => {
@@ -233,14 +236,17 @@ describe('preview and latestPrice', () => {
     const SALE = { ...order, side: 'sell' };
     const TOO_MANY = 'This order sells more BRK-B than this account holds. This site sells no borrowed shares.';
     const NOT_ENOUGH = (amount) => `This order costs more than this account has in cash, which is ${amount}. This site sends no orders with borrowed money.`;
+    const NOT_SAID = 'The broker did not say how much cash this account has, so this order cannot be sent.';
+    const holding = (qty, available = qty, change = {}) => ({ symbol: 'BRK.B', qty, qty_available: available, current_price: '412.5', ...change });
     const preview = (typed, ctx = LIVE) => alpaca.preview(ctx, 'acc-1', typed);
+    const check = (typed, price = 412.34) => alpaca.checkFunds(LIVE, 'acc-1', typed, { ...PREVIEW, price });
     beforeEach(() => { answers = { [`${LIVE_API}/v2/assets/BRK.B`]: json(asset), [PRICE_OF('BRK.B')]: trade(FIVE_MINUTES_AGO) }; });
 
     it('takes a sale of what a real account holds, and refuses more', async () => {
-      answers[POSITIONS_URL] = json([{ symbol: 'AAPL', qty: '50' }, { symbol: 'BRK.B', qty: '2' }]);
+      answers[POSITIONS_URL] = json([holding('50', '50', { symbol: 'AAPL' }), holding('2')]);
       expect(await preview(SALE)).toMatchObject({ price: 412.34 });
       expect(await failure(preview({ ...SALE, quantity: 3 }))).toEqual(withCode('REFUSED', TOO_MANY));
-      for (const positions of [[], [{ symbol: 'AAPL', qty: '50' }], [{ symbol: 'BRK.B', qty: '-2' }]]) {
+      for (const positions of [[], [holding('50', '50', { symbol: 'AAPL' })], [holding('-2')]]) {
         answers[POSITIONS_URL] = json(positions);
         expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', TOO_MANY));
       }
@@ -254,23 +260,105 @@ describe('preview and latestPrice', () => {
     });
 
     it('refuses when the holdings or the cash are not known', async () => {
-      Object.assign(answers, cash(null), { [POSITIONS_URL]: json([{ symbol: 'BRK.B', qty: null }]) });
-      expect(await failure(preview(order))).toEqual(withCode('REFUSED', 'The broker did not say how much cash this account has, so this order cannot be sent.'));
+      Object.assign(answers, { [POSITIONS_URL]: json([holding('2', null)]) });
+      for (const amounts of [cash(null), cash('5000', null), cash(null, '5000'), cash('n/a', '5000')]) {
+        Object.assign(answers, amounts);
+        expect(await failure(preview(order))).toEqual(withCode('REFUSED', NOT_SAID));
+      }
       expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', 'The broker did not say how much BRK-B this account holds, so this order cannot be sent.'));
       Object.assign(answers, { [ACCOUNT_URL]: timeout, [POSITIONS_URL]: json({}, 503) });
       for (const typed of [order, SALE]) expect(await failure(preview(typed))).toEqual(withCode('UNREACHABLE'));
     });
 
     it('is asked about once more before it goes out', async () => {
-      const check = (typed, price) => alpaca.checkFunds(LIVE, 'acc-1', typed, { ...PREVIEW, price });
-      answers = { ...cash('824.67'), [POSITIONS_URL]: json([{ symbol: 'BRK.B', qty: '2' }]) };
+      answers = { ...cash('824.67'), [POSITIONS_URL]: json([holding('2')]) };
       await check(order, 412.34); // 2 at $190.50
       await check(MARKET, 412.33);
       await check(SALE, 412.34);
       expect(await failure(check(MARKET, 412.34))).toEqual(withCode('REFUSED', NOT_ENOUGH('$824.67')));
       answers[POSITIONS_URL] = json([]);
       expect(await failure(check(SALE, 412.34))).toEqual(withCode('REFUSED', TOO_MANY));
-      expect(requests().map(([, url]) => url)).toEqual([ACCOUNT_URL, ACCOUNT_URL, POSITIONS_URL, ACCOUNT_URL, POSITIONS_URL]);
+      const purchase = [OPEN_ORDERS, ACCOUNT_URL]; // in this order, so that one that is filled in between is counted twice and not left out
+      expect(requests().map(([, url]) => url)).toEqual([...purchase, ...purchase, POSITIONS_URL, ...purchase, POSITIONS_URL]);
+    });
+
+    it('gives the price of the shares in a sale, when Alpaca has one', async () => {
+      answers = { ...cash('5000'), [POSITIONS_URL]: json([holding('2')]) };
+      expect(await check(SALE)).toBe(412.5);
+      answers[POSITIONS_URL] = json([holding('2', '2', { current_price: null })]);
+      expect(await check(SALE)).toBeNull();
+      expect(await check(order)).toBeNull();
+    });
+
+    describe('next to orders that are still open', () => {
+      const AFTER_SALES = 'This order sells more BRK-B than this account holds after the sales that are still open. This site sells no borrowed shares.';
+      const LEFT = (amount) => `This order costs more than this account has in cash, which is ${amount} after the purchases that are still open. This site sends no orders with borrowed money.`;
+      const NOT_KNOWN = 'Another purchase is still open at Alpaca, and its cost is not known yet. Nothing was sent. Please review the order again when it has filled.';
+      const open = (change) => ({
+        id: 'o-1', symbol: 'AAPL', asset_class: 'us_equity', side: 'buy', type: 'limit', qty: '10', notional: null, limit_price: '100', filled_qty: '0', filled_avg_price: null,
+        status: 'new', ...change,
+      });
+      const have = (amount, ...orders) => { answers = { ...cash(amount), [OPEN_ORDERS]: json(orders) }; };
+
+      it.each([
+        ['ten shares in a sale of ten', '10', '0', 0], ['a sale of ten of which four are filled', '16', '10', 10], ['a sale of another stock', '10', '10', 10],
+      ])('sells what is left beside %s', async (_name, held, available, left) => {
+        answers = { [POSITIONS_URL]: json([holding('50', '0', { symbol: 'AAPL' }), holding(held, available)]) };
+        if (left) await check({ ...SALE, quantity: left });
+        expect(await failure(check({ ...SALE, quantity: left + 1 }))).toEqual(withCode('REFUSED', held === available ? TOO_MANY : AFTER_SALES));
+      });
+
+      // The order is 2 at $190.50.
+      it.each([
+        ['a purchase of ten at $100', 1000, [open()]], ['one of which four are filled', 600, [open({ filled_qty: '4', filled_avg_price: '99', status: 'partially_filled' })]],
+        ['two of them', 1250, [open(), open({ symbol: 'BRK.B', qty: '5', limit_price: '50' })]], ['a stop order with a limit', 1000, [open({ type: 'stop_limit', stop_price: '98' })]],
+        ['one for an amount', 50, [open({ type: 'market', qty: null, notional: '50', limit_price: null })]],
+        ['one for an amount of which $20 is filled', 30, [open({ type: 'market', qty: null, notional: '50', limit_price: null, filled_qty: '0.1', filled_avg_price: '200' })]],
+        ['a coin', 25, [open({ symbol: 'BTC/USD', asset_class: 'crypto', qty: '0.0005', limit_price: '50000' })]],
+        ['a sale, which frees no cash before it is filled', 0, [open({ side: 'sell' })]],
+      ])('buys with what is left beside %s', async (_name, cost, orders) => {
+        have(String(381 + cost), ...orders);
+        await check(order);
+        have(String(380.99 + cost), ...orders);
+        expect(await failure(check(order))).toEqual(withCode('REFUSED', cost ? LEFT('$380.99') : NOT_ENOUGH('$380.99')));
+      });
+
+      it.each([
+        ['a market order', { type: 'market', limit_price: null }], ['a stop order', { type: 'stop', stop_price: '105', limit_price: null }], ['a limit of 0', { limit_price: '0' }],
+        ['a limit that is no number', { limit_price: 'n/a' }], ['no number of shares', { qty: null }], ['nothing about what is filled', { filled_qty: null }],
+        ['an amount that is partly filled at no known price', { qty: null, notional: '50', limit_price: null, filled_qty: '0.1' }],
+        ['an option, which costs a hundred times its price', { symbol: 'AAPL270115C00200000', asset_class: 'us_option', qty: '1', limit_price: '2.5' }],
+        ['an order of several parts', { symbol: '', asset_class: '', side: '', qty: '1', limit_price: '0.6' }],
+      ])('buys nothing beside a purchase whose cost is not known: %s', async (_name, change) => {
+        have('100000', open(change));
+        expect(await failure(check(order))).toEqual(withCode('REFUSED', NOT_KNOWN));
+      });
+
+      it('counts with the smaller of the cash and what Alpaca lets an account spend without a loan', async () => {
+        for (const amounts of [cash('381', '9000'), cash('9000', '381')]) {
+          Object.assign(answers, amounts);
+          await check(order);
+        }
+        for (const amounts of [cash('380.99', '9000'), cash('9000', '380.99')]) {
+          Object.assign(answers, amounts);
+          expect(await failure(check(order))).toEqual(withCode('REFUSED', NOT_ENOUGH('$380.99')));
+        }
+      });
+
+      it.each([
+        ['has taken off what Alpaca lets the account spend without a loan', '400', 400], ['has not taken off there', '1000', 400], ['has taken off there, beside money that is not settled', '300', 300],
+      ])('takes an open purchase off once, which Alpaca %s', async (_name, withoutLoan, left) => {
+        answers = { ...cash('1000', withoutLoan), [OPEN_ORDERS]: json([open({ qty: '6' })]) }; // $600
+        await check({ ...order, quantity: 1, limitPrice: left });
+        expect(await failure(check({ ...order, quantity: 1, limitPrice: left + 0.01 }))).toEqual(withCode('REFUSED', LEFT(`$${left}.00`)));
+      });
+
+      it.each([
+        ['is not there in time', timeout, 'UNREACHABLE'], ['is a 503', json({}, 503), 'UNREACHABLE'], ['is a 429', json({}, 429), 'RATE_LIMITED'], ['has another shape', json({ orders: [] }), 'UNREACHABLE'],
+      ])('buys nothing when the list of open orders %s', async (_name, answer, code) => {
+        answers = { ...cash('5000'), [OPEN_ORDERS]: answer };
+        expect(await failure(check(order))).toEqual(withCode(code));
+      });
     });
 
     it('leaves a practice account as it was', async () => {

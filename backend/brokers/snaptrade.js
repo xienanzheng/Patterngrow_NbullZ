@@ -1,11 +1,12 @@
 import { createRequestCache } from '../utils/requestCache.js';
 import { BrokerError, cleanText, logCause } from './errors.js';
 import { money, number } from './numbers.js';
-import { checkCash, checkHeld, DELAYED_PRICE } from './orderRules.js';
+import { checkCash, checkHeld, DELAYED_PRICE, isOver, openPurchaseProblem } from './orderRules.js';
 import { snaptradeClient } from './snaptradeClient.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const NOT_CHECKED = "SnapTrade could not check this order with your broker. The value is this site's own estimate.";
 const MISMATCH = "Your broker's answer does not match what you confirmed. Check this order in your broker's app now.";
 
@@ -29,6 +30,13 @@ const STATUSES = {
   FAILED: 'rejected',
   EXPIRED: 'expired',
 };
+// SnapTrade calls an order finished with one of these. With any other word it may still be filled.
+const FINAL = ['EXECUTED', 'CANCELED', 'REJECTED', 'FAILED', 'EXPIRED', 'REPLACED'];
+const SHARES = ['stock', 'etf', 'adr']; // the kinds that are counted and priced in shares
+const OTHERS = 'still open or not counted yet'; // the other orders that count. SnapTrade may have read the account before some were filled.
+
+const inNewYork = (options) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', ...options });
+const [clock, calendar] = [inNewYork({ timeStyle: 'short' }), inNewYork({ dateStyle: 'medium' })];
 
 const request = ({ credentials }, ...args) => snaptradeClient(credentials).request(...args);
 
@@ -60,7 +68,30 @@ function forget(ctx, accountId) {
   readings.set(key, (readings.get(key) ?? 0) + 1);
 }
 
+/** When SnapTrade read this at the broker, or NaN when it does not say. */
+const readAt = ({ data_freshness: freshness }) => Date.parse(freshness?.as_of);
+
+/** A warning when SnapTrade read this over an hour ago, or null. */
+function ageWarning(answer) {
+  const time = readAt(answer);
+  if (!(Date.now() - time > HOUR)) return null;
+  const day = calendar.format(time);
+  const on = day === calendar.format(Date.now()) ? '' : ` on ${day}`;
+  return `SnapTrade last read this account at ${clock.format(time)} New York time${on}. Newer trades are not counted.`;
+}
+
+/** Null when one of them is not known. */
+const sum = (numbers) => (numbers.includes(null) ? null : numbers.reduce((total, one) => total + one, 0));
+
 const amountIn = (currency, amounts) => number(amounts?.find((one) => one.currency === currency)?.amount);
+
+/** That of the total. Without a total US dollars, or else the only one in which there is cash. */
+function currencyOf({ net_value: total, cash }) {
+  if (total) return total.currency ?? null;
+  const currencies = cash?.map((one) => one.currency) ?? [];
+  if (currencies.includes('USD')) return 'USD';
+  return currencies.length === 1 ? currencies[0] : null;
+}
 
 /** Places or cancels an order. Without a clear answer it may have happened too, so that counts as well. */
 async function changeOrders(ctx, accountId, path, options) {
@@ -88,34 +119,90 @@ const canRepair = ({ disabled, type, brokerage }) => disabled !== false || (type
 
 /** The stock or fund, as SnapTrade describes it. Never a guess between two. */
 async function findStock(ctx, accountId, symbol) {
-  const options = { body: { substring: withDot(symbol) } };
-  let rows = list(await request(ctx, 'POST', inAccount(accountId, 'symbols'), options));
-  if (!rows.length) rows = list(await request(ctx, 'POST', '/symbols', options)); // for some brokerages the first may know no stocks at all
-  const [stock, another] = rows.filter((row) => row.id && fromBroker(row.symbol) === symbol
-    && row.currency?.code === 'USD' && ['cs', 'et', 'ad'].includes(row.type?.code)); // common stock, fund, depositary receipt
+  const search = async (path) => list(await request(ctx, 'POST', path, { body: { substring: withDot(symbol) } }))
+    .filter((row) => row.id && fromBroker(row.symbol) === symbol
+      && row.currency?.code === 'USD' && ['cs', 'et', 'ad'].includes(row.type?.code)); // common stock, fund, depositary receipt
+  let stocks = await search(inAccount(accountId, 'symbols'));
+  if (!stocks.length) stocks = await search('/symbols'); // for some brokerages the first may not know the stock
+  const [stock, another] = stocks;
   if (!stock) throw new BrokerError('NOT_TRADABLE', `SnapTrade found no US stock or fund ${symbol} in US dollars for this account.`);
   if (another) throw new BrokerError('NOT_TRADABLE', `SnapTrade found more than one ${symbol}, so this order cannot be sent.`);
   return stock;
 }
 
-/** How much of a stock an account holds. Other kinds can have the same ticker, such as a contract on its price. */
-async function unitsHeld(ctx, accountId, symbol) {
-  const units = list((await read(ctx, accountId, 'positions/all')).results)
-    .filter(({ instrument }) => ['stock', 'etf', 'adr'].includes(instrument?.kind) && fromBroker(instrument.symbol) === symbol)
-    .map((position) => number(position.units));
-  return units.includes(null) ? null : units.reduce((sum, one) => sum + one, 0);
+/** The orders of the last 24 hours, because only that list comes straight from the broker. The others can be a day old. */
+async function recentOrders(ctx, accountId) {
+  const { results } = await request(ctx, 'GET', inAccount(accountId, 'orders/recent'), { query: { only_executed: false } });
+  return list(results);
 }
 
-async function requireShares(ctx, accountId, order) {
-  const problem = checkHeld(order, await unitsHeld(ctx, accountId, order.symbol));
-  if (problem) throw new BrokerError('REFUSED', problem);
+/** What the recent orders take: `filled` shares, and up to `left` more. Null when that is not known. */
+async function otherOrders(ctx, accountId) {
+  return (await recentOrders(ctx, accountId)).map((order) => {
+    const { status, order_type: type } = order;
+    const legs = order.legs?.length ? order.legs : [{}];
+    const [total, reported, canceled] = [order.total_quantity, order.filled_quantity, order.canceled_quantity].map(number);
+    const filled = reported ?? (status === 'EXECUTED' ? total : 0);
+    const left = total === null ? null : Math.max(total - filled - canceled, 0);
+    // An order of several parts says how often it is done, not how many shares it takes.
+    const inShares = (times) => (times && legs.length > 1 ? null : times);
+    return {
+      legs, filled: inShares(filled), left: FINAL.includes(status) ? 0 : inShares(left), limit: number(type?.limit_price), paid: number(order.execution_price),
+      // Not the time it was placed: it may have been filled hours after that.
+      filledAt: Date.parse(order.time_executed ?? order.time_updated),
+    };
+  });
 }
 
-/** For when checkOrder does not know how much cash would be left. */
-async function requireCash(ctx, accountId, order, price) {
-  const { cash } = await read(ctx, accountId, 'balances/v2');
-  const problem = checkCash(order, price, amountIn('USD', cash));
+/** How many filled shares of an order may be missing in what SnapTrade read at `asOf`. Null when that is not known. */
+function filledSince({ filled, filledAt }, asOf) {
+  if (filled === 0 || filledAt <= asOf) return 0;
+  return asOf ? filled : null;
+}
+
+// An order that does not say what it is counts as a sale of any stock, and as a purchase.
+const sells = ({ legs }, symbol) => legs.some(({ instrument, action }) => (
+  !/^BUY/.test(action) && (!instrument?.symbol || fromBroker(instrument.symbol) === symbol)));
+const buys = ({ legs }) => legs.some(({ action }) => !/^SELL/.test(action));
+
+/** What `shares` of a purchase cost at `price`, or null when nobody knows. An option costs a hundred times its price, so that is null too. */
+function costOf({ legs: [{ instrument }] }, shares, price) {
+  if (shares === 0) return 0;
+  return shares && price && SHARES.includes(instrument?.kind) ? shares * price : null;
+}
+
+/** SnapTrade's name for the broker of an account. */
+async function brokerOf(ctx, accountId) {
+  const [connections, accounts] = await Promise.all([request(ctx, 'GET', '/authorizations'), request(ctx, 'GET', '/accounts/all')]);
+  const account = list(accounts.results).find(({ id }) => id === accountId);
+  const connection = list(connections).find(({ id }) => id === account?.connection_id);
+  return cleanText(connection?.brokerage?.display_name) || 'your broker';
+}
+
+/** `sales` are the others that may take of the same shares. Gives a warning when the holdings were read long ago, or null. */
+async function requireShares(ctx, accountId, order, sales = []) {
+  const holdings = await read(ctx, accountId, 'positions/all');
+  const taken = sum(sales.flatMap((sale) => [sale.left, filledSince(sale, readAt(holdings))]));
+  // Other kinds can have the same ticker, such as a contract on the price of the stock.
+  const held = sum(list(holdings.results)
+    .filter(({ instrument }) => SHARES.includes(instrument?.kind) && fromBroker(instrument.symbol) === order.symbol)
+    .map((position) => number(position.units)));
+  const problem = checkHeld(order, held, held === null || taken === null ? null : held - taken, OTHERS);
   if (problem) throw new BrokerError('REFUSED', problem);
+  return ageWarning(holdings);
+}
+
+/**
+ * For when checkOrder does not know how much cash would be left. Gives a warning like requireShares.
+ * `purchases` are the others in this account, and `waiting` is what those that are still open may cost.
+ */
+async function requireCash(ctx, accountId, order, price, { purchases = [], waiting = 0, fees = 0 } = {}) {
+  const balances = await read(ctx, accountId, 'balances/v2');
+  const spent = sum(purchases.map((purchase) => costOf(purchase, filledSince(purchase, readAt(balances)), purchase.paid)));
+  const cash = spent === null ? null : amountIn('USD', balances.cash);
+  const problem = checkCash(order, price, cash, { waiting: waiting + spent, others: OTHERS, fees });
+  if (problem) throw new BrokerError('REFUSED', problem);
+  return ageWarning(balances);
 }
 
 async function lastPrice(ctx, accountId, stockId) {
@@ -134,14 +221,17 @@ const toBody = (accountId, { side, quantity, type, limitPrice }, stockId) => ({
 });
 
 /** Whether an answer names another order than the one in `body`. What it leaves out, it does not name. */
-function isAnother(body, { stockId, action, units, price }) {
+function isAnother(body, { stockId, action, order_type: type, units, price }) {
   const isOther = (theirs, ours) => theirs !== null && theirs !== undefined && theirs !== ours;
-  return isOther(stockId, body.universal_symbol_id) || isOther(action, body.action) || isOther(number(units), body.units)
+  return isOther(stockId, body.universal_symbol_id) || isOther(action, body.action) || isOther(type, body.order_type) || isOther(number(units), body.units)
     || (body.price !== undefined && isOther(number(price), body.price)); // a broker may give a market order a limit of its own
 }
 
-/** Lets the broker check the order without placing it: its fee, and the cash that would be left. Null is what it does not say. */
-async function checkOrder(ctx, body) {
+/**
+ * Lets the broker check the order without placing it: its fee, and the cash that would be left. Null is what it does not say.
+ * `waiting` is what other purchases may cost. The broker may have counted them already, but the smaller result is the safe one.
+ */
+async function checkOrder(ctx, body, waiting = 0) {
   let answer;
   try {
     answer = await request(ctx, 'POST', '/trade/impact', { body });
@@ -160,8 +250,9 @@ async function checkOrder(ctx, body) {
   const inDollars = currency?.id && Array.isArray(impacts) && impacts.find((impact) => impact.currency === currency.id);
   const { estimated_commission, forex_fees, remaining_cash } = inDollars || {};
   const [commission, exchangeFee, cash] = [estimated_commission, forex_fees, remaining_cash].map(number);
-  if (body.action === 'BUY' && cash < 0) {
-    const problem = `This order costs more than the cash in this account, which would be at ${money(cash)} after it.`;
+  if (body.action === 'BUY' && cash !== null && isOver(waiting, cash)) {
+    const others = waiting ? ' and the purchases that are still open' : '';
+    const problem = `This order costs more than the cash in this account, which would be at ${money(cash - waiting)} after it${others}.`;
     throw new BrokerError('REFUSED', `${problem} This site sends no orders with borrowed money.`);
   }
   return {
@@ -209,21 +300,22 @@ export default {
       const reason = whyNoOrders(partner, connection, account);
       const balances = await read(ctx, account.id, 'balances/v2').catch((error) => {
         logCause(error);
-        return {}; // the account is still there, with amounts nobody knows
+        return null; // the account is still there, with amounts nobody knows
       });
-      const currency = balances.net_value?.currency ?? null;
+      const currency = balances && currencyOf(balances);
       return {
         id: account.id,
         name: cleanText(account.display_name) || institution,
         institution,
         lastDigits: /\w{1,4}$/.exec(account.masked_account_number ?? '')?.[0] ?? null,
         currency,
-        totalValue: number(balances.net_value?.amount),
-        cash: amountIn(currency, balances.cash),
-        buyingPower: amountIn(currency, balances.buying_power),
+        totalValue: number(balances?.net_value?.amount),
+        cash: amountIn(currency, balances?.cash),
+        buyingPower: amountIn(currency, balances?.buying_power),
         isPaper: account.is_paper === true,
         canTrade: reason === null,
         reason,
+        note: balances ? null : 'SnapTrade did not give the cash and value just now. Refresh in a minute.',
         reconnect: connection && canRepair(connection) ? connection.id : null,
       };
     }));
@@ -252,11 +344,9 @@ export default {
     return { rows, omitted: positions.length - shown.length };
   },
 
-  /** Those of the last 24 hours, because only that list comes straight from the broker. The others can be a day old. */
   async listOrders(ctx, accountId) {
-    const { results } = await request(ctx, 'GET', inAccount(accountId, 'orders/recent'), { query: { only_executed: false } });
     const placedAt = (order) => Date.parse(order.time_placed) || Number.MAX_VALUE; // one without a time may be new
-    return list(results).toSorted((a, b) => placedAt(b) - placedAt(a)).slice(0, 25).map((order) => {
+    return (await recentOrders(ctx, accountId)).toSorted((a, b) => placedAt(b) - placedAt(a)).slice(0, 25).map((order) => {
       const { instrument, action } = order.legs?.[0] ?? {};
       const status = STATUSES[order.status] ?? 'other';
       return {
@@ -277,12 +367,12 @@ export default {
 
   async preview(ctx, accountId, order) {
     const stock = await findStock(ctx, accountId, order.symbol);
-    if (order.side === 'sell') await requireShares(ctx, accountId, order);
+    let age = order.side === 'sell' ? await requireShares(ctx, accountId, order) : null;
     const [price, { fees, cashLeft, warnings }] = await Promise.all([
       lastPrice(ctx, accountId, stock.id),
       checkOrder(ctx, toBody(accountId, order, stock.id)),
     ]);
-    if (order.side === 'buy' && cashLeft === null) await requireCash(ctx, accountId, order, price);
+    if (order.side === 'buy' && cashLeft === null) age = await requireCash(ctx, accountId, order, price);
     return {
       instrument: {
         symbol: fromBroker(stock.symbol),
@@ -292,18 +382,26 @@ export default {
       },
       price,
       fees,
-      warnings: [DELAYED_PRICE, ...warnings], // SnapTrade gives no time with a price
+      warnings: [DELAYED_PRICE, ...(age ? [age] : []), ...warnings], // SnapTrade gives no time with a price
       expiresAt: null,
       ref: { universalSymbolId: stock.id },
     };
   },
 
-  /** Asked just before a real order goes out. */
-  async checkFunds(ctx, accountId, order, { price, ref }) {
+  /** Asked just before a real order goes out. Gives no price for a sale: the one that comes with the holdings can be hours old. */
+  async checkFunds(ctx, accountId, order, { price, fees, ref }) {
     forget(ctx, accountId); // what the preview read may be a minute old
-    if (order.side === 'sell') return requireShares(ctx, accountId, order);
-    const { cashLeft } = await checkOrder(ctx, toBody(accountId, order, ref.universalSymbolId));
-    if (cashLeft === null) await requireCash(ctx, accountId, order, price);
+    // Before the holdings and the cash, so that an order that is filled in between counts twice and is not left out.
+    const others = await otherOrders(ctx, accountId);
+    if (order.side === 'sell') {
+      await requireShares(ctx, accountId, order, others.filter((one) => sells(one, order.symbol)));
+      return;
+    }
+    const purchases = others.filter(buys);
+    const waiting = sum(purchases.map((one) => costOf(one, one.left, one.limit)));
+    if (waiting === null) throw new BrokerError('REFUSED', openPurchaseProblem(await brokerOf(ctx, accountId)));
+    const { fees: feeNow, cashLeft } = await checkOrder(ctx, toBody(accountId, order, ref.universalSymbolId), waiting);
+    if (cashLeft === null) await requireCash(ctx, accountId, order, price, { purchases, waiting, fees: feeNow ?? fees ?? 0 });
   },
 
   async latestPrice(ctx, accountId, { ref }) {
@@ -313,14 +411,14 @@ export default {
   async place(ctx, accountId, order, { ref }, orderId) {
     const body = { ...toBody(accountId, order, ref.universalSymbolId), trading_session: 'REGULAR', client_order_id: orderId };
     const answer = await changeOrders(ctx, accountId, '/trade/place', { body, placing: true });
-    const { status, brokerage_order_id: brokerOrderId, universal_symbol: stock, action, total_quantity: units, limit_price: price } = answer;
+    const { status, brokerage_order_id: brokerOrderId, universal_symbol: stock, action, order_type, total_quantity: units, limit_price: price } = answer;
     if (STATUSES[status] === 'rejected') throw new BrokerError('REFUSED');
     if (!status || !brokerOrderId) throw new BrokerError('UNKNOWN_OUTCOME');
     return {
       status: STATUSES[status] === 'waiting for you' ? 'waiting' : 'sent',
       brokerOrderId,
       url: null,
-      message: isAnother(body, { stockId: stock?.id, action, units, price }) ? MISMATCH : null,
+      message: isAnother(body, { stockId: stock?.id, action, order_type, units, price }) ? MISMATCH : null,
     };
   },
 

@@ -231,6 +231,15 @@ describe('the save of an open connection', () => {
     expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: RENEWED });
   });
 
+  it('takes back the mark for a new sign-in that another request made meanwhile, because the new credentials work', async () => {
+    table = [sealedRow()];
+    const [first, second] = [await openConnection('user-1', 'alpaca'), await openConnection('user-1', 'alpaca')];
+    await second.signInNeeded();
+    expect(await first.save(RENEWED)).toBe(true);
+    expect(table[0].needs_sign_in).toBe(false);
+    expect(await opened('user-1', 'alpaca')).toMatchObject({ credentials: RENEWED });
+  });
+
   it('does not bring back a connection that was removed meanwhile', async () => {
     table = [sealedRow()];
     const { save } = await openConnection('user-1', 'alpaca');

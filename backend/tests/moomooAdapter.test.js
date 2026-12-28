@@ -18,7 +18,7 @@ const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
 const FEES = 'Fees are not included. moomoo gives them after the order.';
 const AWAY = 'The broker could not be reached. Please try again.';
 const UNKNOWN = "The broker did not confirm this order. It may have been placed, so check the broker's own app.";
-const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
+const TICK = 'Connect moomoo again and tick Market Quote, Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ALL = 'quote:read trade:read trade:write accid:123456';
 
 const row = (change) => ({
@@ -132,7 +132,7 @@ describe('listAccounts', () => {
     answers[ACCOUNTS] = ok({ accounts: [row(), row({ enable_market: [1, 6] }), row({ enable_market: null }), row({ account_id_str: other, display_name: null })] });
     const account = {
       id: ACCOUNT_ID, name: 'Margin Account (1087) - Securities', institution: 'moomoo', lastDigits: '1087', currency: 'USD', totalValue: 346207.165, cash: 1500.25,
-      buyingPower: 1200, isPaper: false, canTrade: true, reason: null,
+      buyingPower: 1200, isPaper: false, canTrade: true, reason: null, note: null,
     };
     expect(await list()).toEqual([account, { ...account, id: other, name: 'moomoo account', totalValue: 10, cash: 1, buyingPower: 1 }]);
     expect(requests()).toEqual([[ACCOUNTS], [FUNDS, { currency: 'USD' }], [`GET /api/v1.0/accounts/${other}/funds`, { currency: 'USD' }]]);
@@ -145,14 +145,14 @@ describe('listAccounts', () => {
 
   it('does not take an empty text for an amount of zero', async () => {
     answers[FUNDS] = ok({ ...FUNDS_OK, total_assets: '', us_cash: '', us_net_cash_power: undefined });
-    expect(await list()).toEqual([expect.objectContaining({ totalValue: null, cash: null, buyingPower: null })]);
+    expect(await list()).toEqual([expect.objectContaining({ totalValue: null, cash: null, buyingPower: null, note: null })]);
     answers[FUNDS] = ok({ ...FUNDS_OK, us_cash: '0' });
     expect(await list()).toEqual([expect.objectContaining({ cash: 0 })]);
   });
 
-  it('still has the account when its amounts cannot be read, and says why in the log', async () => {
+  it('still has the account when its amounts cannot be read, says so, and has the reason in the log', async () => {
     answers[FUNDS] = no(485210001, 'invalid currency');
-    expect(await list()).toEqual([expect.objectContaining({ id: ACCOUNT_ID, totalValue: null, cash: null, buyingPower: null, canTrade: true })]);
+    expect(await list()).toEqual([expect.objectContaining({ id: ACCOUNT_ID, totalValue: null, cash: null, buyingPower: null, canTrade: true, reason: null, note: 'moomoo did not give the cash and value just now. Refresh in a minute.' })]);
     expect(console.warn.mock.calls).toEqual([['Broker error REFUSED:', 'HTTP 200, code 485210001']]);
   });
 
@@ -440,6 +440,19 @@ describe('place', () => {
     answers[PLACE] = json(QUESTION);
     expect(await place()).toEqual({ status: 'question', question: QUESTION.errmsg, ref: { code: 'US.AAPL', confirmId: 'test-confirm-1' } });
     expect(requests()).toHaveLength(1);
+  });
+
+  const LONG = `${'Continue? '.repeat(29)}Continue?!`; // 300 characters
+  it.each([
+    ['of 300 characters', LONG, LONG], ['of 301', `${LONG}!`, null], ['of 300 and the tags around them', `<p>${LONG}</p>`, LONG],
+    ['that comes at the end of a long text', `${'This fund is risky. '.repeat(20)}Do you want to continue?`, null],
+  ])('offers a yes only to a question that is shown as a whole: one %s', async (_name, errmsg, question) => {
+    answers[PLACE] = json({ ...QUESTION, errmsg });
+    answers[CONFIRM] = answers[PLACE];
+    for (const ask of [place, () => moomoo.answer(ctx, ACCOUNT_ID, { code: 'US.AAPL', confirmId: 'test-confirm-0' }, ORDER_ID)]) {
+      if (question) expect(await ask()).toMatchObject({ status: 'question', question });
+      else expect(await failure(ask())).toEqual(withCode('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.'));
+    }
   });
 
   it('asks in its own words when moomoo gives none', async () => {

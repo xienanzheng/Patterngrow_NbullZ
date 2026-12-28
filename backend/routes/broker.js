@@ -7,7 +7,7 @@ import { finishSignIn, revokeAccess, startSignIn } from '../brokers/oauth.js';
 import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { isSecretBoxReady } from '../brokers/secretBox.js';
 import { requireAuth } from '../utils/authMiddleware.js';
-import { brokerReadLimiter, orderLimiter, publicLimiter } from '../utils/rateLimits.js';
+import { brokerReadLimiter, cancelLimiter, orderLimiter, publicLimiter } from '../utils/rateLimits.js';
 
 const router = express.Router();
 
@@ -190,7 +190,7 @@ router.get('/orders', route(async (req, res) => {
   res.json({ orders: await listSiteOrders(req.user) });
 }));
 
-router.post('/accounts/:broker/:accountId/orders/:orderId/cancel', brokerReadLimiter, route(async (req, res) => {
+router.post('/accounts/:broker/:accountId/orders/:orderId/cancel', cancelLimiter, route(async (req, res) => {
   const { broker, accountId, orderId } = req.params;
   await (await openBroker(req.user.id, broker)).ask('cancel', accountId, orderId);
   res.status(204).send();

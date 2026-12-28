@@ -16,10 +16,11 @@ alter table public.broker_connections
   alter column key_id drop not null,
   alter column secret_key drop not null;
 
--- A connection that holds neither could never be opened.
+-- A connection that holds neither could never be opened. "not valid" leaves the rows that are there unchecked, so an
+-- old one like that does not stop this script.
 alter table public.broker_connections drop constraint if exists broker_connections_credentials_check;
 alter table public.broker_connections add constraint broker_connections_credentials_check
-  check (credentials is not null or (key_id is not null and secret_key is not null));
+  check (credentials is not null or (key_id is not null and secret_key is not null)) not valid;
 
 -- A sign-in at a broker that has been started and not finished: one use, for a few minutes.
 create table if not exists public.broker_oauth_states (

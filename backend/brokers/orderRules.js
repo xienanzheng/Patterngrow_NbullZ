@@ -10,7 +10,7 @@ const PRICE_LIFE = 5 * 60_000;
 const newYorkTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
 
 /** The tiny allowance is for binary fractions: 0.1 + 0.2 is a hair more than 0.3. What is not a number is over every limit. */
-const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));
+export const isOver = (value, limit) => !(value <= limit * (1 + 1e-9));
 
 // Each text can be read in one way only. With \d*\.?\d+ a long one that is no number takes seconds, and the whole server waits.
 const NUMBER = /^(\d+(\.\d+)?|\.\d+)$/;
@@ -75,17 +75,25 @@ export function orderValue({ side, quantity, type, limitPrice }, price) {
 /**
  * Why a sale would need borrowed shares, or null. A broker lends shares and money to a margin account, so an adapter
  * asks this before a real sale, and checkCash before a real purchase. `held` and `cash` are null when the broker does not say.
+ * `left` is what is held and not in another sale, or null when that is not known. `others` says which sales those are.
  */
-export function checkHeld({ symbol, quantity }, held) {
-  if (held === null) return `The broker did not say how much ${symbol} this account holds, so this order cannot be sent.`;
-  return isOver(quantity, held) ? `This order sells more ${symbol} than this account holds. This site sells no borrowed shares.` : null;
+export function checkHeld({ symbol, quantity }, held, left = held, others = 'still open') {
+  if (left === null) return `The broker did not say how much ${symbol} this account holds, so this order cannot be sent.`;
+  if (!isOver(quantity, left)) return null;
+  const after = left === held ? '' : ` after the sales that are ${others}`;
+  return `This order sells more ${symbol} than this account holds${after}. This site sells no borrowed shares.`;
 }
 
-export function checkCash(order, price, cash) {
+/** `waiting` is what other purchases may cost, `others` says which those are, and `fees` is what the broker takes for this one. */
+export function checkCash(order, price, cash, { waiting = 0, others = 'still open', fees = 0 } = {}) {
   if (cash === null) return 'The broker did not say how much cash this account has, so this order cannot be sent.';
-  if (!isOver(orderValue(order, price), cash)) return null;
-  return `This order costs more than this account has in cash, which is ${money(cash)}. This site sends no orders with borrowed money.`;
+  if (!isOver(orderValue(order, price) + fees, cash - waiting)) return null;
+  const after = waiting ? ` after the purchases that are ${others}` : '';
+  return `This order${fees ? ' with its fee' : ''} costs more than this account has in cash, which is ${money(cash - waiting)}${after}. This site sends no orders with borrowed money.`;
 }
+
+/** Why no purchase goes out next to one that may cost anything. */
+export const openPurchaseProblem = (broker) => `Another purchase is still open at ${broker}, and its cost is not known yet. Nothing was sent. Please review the order again when it has filled.`;
 
 /** For real orders, in US dollars. `spent` is what the other orders of the last 24 hours come to. */
 export function checkLimits({ value, spent, limits: { perOrder, perDay } }) {
@@ -103,6 +111,9 @@ export const oldSince = (time) => (Date.now() - time > PRICE_LIFE ? newYorkTime.
 export const DELAYED_PRICE = 'This price may be delayed.';
 
 export const oldPriceWarning = (since) => `This price is from ${since} in New York. The stock may cost more or less now.`;
+
+/** Those of an adapter's warnings that are one of these two. */
+export const priceWarnings = (warnings) => warnings.filter((warning) => warning.startsWith('This price '));
 
 /** Why no market order with real money goes out at a price from `since`: it may cost anything. */
 export const oldPriceProblem = (symbol, since) => `The last price for ${symbol} is from ${since} in New York. That is too old for a market order. Use a limit order.`;

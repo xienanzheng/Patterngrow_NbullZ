@@ -11,7 +11,8 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "test": "vitest run",
-    "mcp": "node mcp/server.js"
+    "mcp": "node mcp/server.js",
+    "fake-brokers": "node dev/fakeBrokers.js"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.6.0",

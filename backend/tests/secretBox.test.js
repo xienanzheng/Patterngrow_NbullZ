@@ -177,6 +177,12 @@ describe('cleanText', () => {
     ['Go to app.broker.markets/brokerage/dashboard to fix it', 'Go to to fix it'],
     ['Go to app.broker.markets to fix it', 'Go to to fix it'],
     ['Sent back to localhost.test:8080/callback just now', 'Sent back to just now'],
+    ['See broker.test?id=5 first', 'See first'],
+    ['See broker.test:8443 first', 'See first'],
+    ['See broker.test#orders first', 'See first'],
+    ['See broker.test/ORDERS first', 'See first'],
+    ['See BROKER.TEST/ORDERS first', 'See first'],
+    ['See APP.BROKER.TEST/ORDERS?ID=5 first', 'See first'],
     ['Link&nbsp;https://broker.test/a?b=1&amp;c=2&nbsp;is old', 'Link is old'],
     ['Failed with code=abc and access_token=x.y-z, api_key="k1" too', 'Failed with and too'],
     ['token kJhGfDsAqWeRtYuIoPzXcVbNmLkJhGfD is old', 'token is old'],
@@ -186,6 +192,8 @@ describe('cleanText', () => {
     ['pattern_day_trader_restriction applies', 'pattern_day_trader_restriction applies'],
     ['asset not found for BRK.B', 'asset not found for BRK.B'],
     ['Amazon.com, Inc. Common Stock', 'Amazon.com, Inc. Common Stock'], // the names of companies come this way too
+    ['Is this Amazon.com? Or Amazon.com: 5 shares', 'Is this Amazon.com? Or Amazon.com: 5 shares'],
+    ['The limit is too high.Continue?Yes.Code:403', 'The limit is too high.Continue?Yes.Code:403'],
     ['Trip.com Group Limited American Depositary Shares', 'Trip.com Group Limited American Depositary Shares'],
     ['J.P. Morgan &amp; Co./DE', 'J.P. Morgan & Co./DE'],
     ['Buy/sell of 1.5/2 shares at $5.25 refused.Try again.', 'Buy/sell of 1.5/2 shares at $5.25 refused.Try again.'],
@@ -201,7 +209,7 @@ describe('cleanText', () => {
     expect(cut.isWellFormed()).toBe(true);
   });
 
-  it.each(['a', 'a.', 'a-', 'code', '<a', '&lt;', 'www', '1', 'aB/'])('reads 90,000 characters of "%s" at once, because the server does nothing else meanwhile', (part) => {
+  it.each(['a', 'a.', 'a-', 'code', '<a', '&lt;', 'www', '1', 'aB/', 'AB.', 'a.b?'])('reads 90,000 characters of "%s" at once, because the server does nothing else meanwhile', (part) => {
     const started = performance.now();
     cleanText(part.repeat(90_000 / part.length));
     expect(performance.now() - started).toBeLessThan(500);

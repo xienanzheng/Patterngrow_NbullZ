@@ -6,6 +6,7 @@ import { BrokerError, checkStored, cleanText, logCause } from './errors.js';
 import { adapterFor, requireRealAccounts } from './index.js'; // which imports this file too, so neither may use the other while it loads
 import { number } from './numbers.js';
 import { isSecretBoxReady, seal, unseal } from './secretBox.js';
+import { isText } from './shared.js';
 
 // Signing in at a broker: OAuth with PKCE. Where a broker differs is in the `oauth` of its adapter.
 
@@ -24,7 +25,6 @@ const sha256 = (text) => createHash('sha256').update(text).digest('base64url');
 const callbackOf = (origin) => `${origin}/api/broker/callback`;
 const stateContext = (hash) => `oauth-state:${hash}`;
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-const isText = (value) => typeof value === 'string' && value !== '';
 /** `code` is for the log. The reader only learns that it did not work. */
 const stopped = (code) => new BrokerError('REFUSED', undefined, { cause: { code } });
 
@@ -82,6 +82,8 @@ export async function startSignIn(user, adapter, origin) {
   requireRealAccounts(user.id);
   if (!oauth) throw new BrokerError('NOT_FOUND', `${name} is not connected by signing in there.`);
   if (!isSecretBoxReady()) throw new BrokerError('NOT_SET_UP');
+  const { error: oldError } = await states().delete().eq('user_id', user.id).lt('expires_at', new Date().toISOString());
+  if (oldError) console.warn('Expired sign-ins could not be removed:', oldError.message); // which does no harm to this one
   const redirectUri = callbackOf(origin);
   const clientId = await clientIdAt(adapter, redirectUri);
   const [state, verifier, cookie] = [random(), random(), random()];
@@ -176,7 +178,8 @@ export async function finishSignIn({ query, cookie, origin }) {
     if (!cookie || sha256(cookie) !== start.cookieHash) throw stopped('OTHER_BROWSER');
     if (callbackOf(origin) !== start.redirectUri) throw stopped('OTHER_ADDRESS');
     const { issuer } = adapter.oauth;
-    if (issuer && query.iss !== undefined && query.iss !== issuer) throw stopped('OTHER_ISSUER');
+    if (issuer && query.iss === undefined) console.warn(`${adapter.name} did not say in its answer who it is (no iss).`);
+    else if (issuer && query.iss !== issuer) throw stopped('OTHER_ISSUER');
     if (query.error === 'access_denied') return { broker, result: 'cancelled' };
     if (query.error || !isText(query.code)) throw stopped('NO_CODE');
     if (!mayUseRealAccounts(start.userId)) throw stopped('NOT_LISTED');
@@ -204,6 +207,21 @@ async function renew(adapter, { credentials, signInNeeded, releaseLease }) {
   }
 }
 
+/** Tried three times, because the broker may not take the old tokens again. */
+async function saveRenewed({ save, releaseLease }, renewed) {
+  for (let number = 1; ; number += 1) {
+    try {
+      return await save(renewed);
+    } catch (error) {
+      if (number === 3) {
+        await releaseLease();
+        throw error;
+      }
+      await pause(SECOND / 4);
+    }
+  }
+}
+
 /**
  * An access token that is good for over 60 seconds, or null without a connection. One request renews an old one, and the
  * others wait for it, because a broker may take each refresh token once. `refused` is a token that the broker does not take
@@ -218,8 +236,8 @@ export async function freshToken(userId, adapter, refused) {
     if (accessToken !== refused && expiresAt - Date.now() > MINUTE) return accessToken;
     if (await connection.takeLease(LEASE)) {
       const renewed = await renew(adapter, connection);
-      if (await connection.save(renewed)) return renewed.accessToken;
-      // Else the connection was removed or made again meanwhile.
+      if (await saveRenewed(connection, renewed)) return renewed.accessToken;
+      // Else the connection was removed or made again meanwhile, or an earlier try has saved it and only the answer was lost.
     } else {
       if (Date.now() > giveUpAt) throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'LEASE_TAKEN' } });
       await pause(SECOND / 4);

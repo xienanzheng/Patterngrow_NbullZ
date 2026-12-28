@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto';
+import { brokerAddress } from './address.js';
 import { BrokerError, cleanText } from './errors.js';
 
-const API = 'https://api.snaptrade.com';
+const API = brokerAddress('https://api.snaptrade.com');
 const WAIT_MS = 20_000; // SnapTrade asks the brokerage and waits for it
 
 const sortKeys = (value) => {
@@ -52,7 +53,10 @@ export const snaptradeClient = ({ clientId, consumerKey }) => ({
     }
     const answer = await response.json().catch(() => null);
     if (!response.ok) throw toError(response.status, answer, placing);
-    if (answer === null || typeof answer !== 'object') throw new BrokerError(unclear);
+    if (answer === null || typeof answer !== 'object') {
+      const { status } = response;
+      throw new BrokerError(unclear, undefined, { cause: { status, code: `HTTP ${status}, unreadable` } });
+    }
     return answer;
   },
 });

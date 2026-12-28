@@ -119,8 +119,8 @@ export const orderLimiter = rateLimit({
   message: { error: 'Order rate limit reached (20/minute). Try again later.' },
 });
 
-// Accounts, holdings, new keys, a new sign-in and a cancelled order count together. Each of them asks a broker, which has a limit of
-// its own, and keys must not be tried out through this server.
+// Accounts, holdings, new keys and a new sign-in count together. Each of them asks a broker, which has a limit of its own, and
+// keys must not be tried out through this server.
 export const brokerReadLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 30,
@@ -128,4 +128,14 @@ export const brokerReadLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? req.ip,
   message: { error: 'Broker request limit reached (30/minute). Try again in a minute.' },
+});
+
+// Apart from the others, so that reading never keeps anybody from cancelling an order.
+export const cancelLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip,
+  message: { error: 'You can cancel 30 orders a minute. Try again in a minute.' },
 });

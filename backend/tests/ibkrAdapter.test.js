@@ -9,7 +9,7 @@ import { brokerTables, namesOneUser } from './brokerTables.js';
 import { asText, IBKR, ibkrServer, refusal, TOOLS } from './ibkrServer.js';
 
 const NOW = Date.parse('2026-12-28T15:00:00Z'); // a Monday, half an hour after the market opened
-const [SECOND, MINUTE] = [1000, 60_000];
+const [SECOND, MINUTE, HOUR] = [1000, 60_000, 3_600_000];
 const at = (offset) => new Date(NOW + offset).toISOString();
 const USER = { id: 'ibkr-user' };
 const SITE = 'https://site.test';
@@ -21,7 +21,8 @@ const AWAY = 'The broker could not be reached. Please try again.';
 const OFF = 'Drafting orders at Interactive Brokers is turned off on this server.';
 const VIEW_ONLY = 'Interactive Brokers was connected for viewing only. Connect it again to save drafts.';
 const NO_DRAFTS = 'Interactive Brokers does not take drafts from this site at the moment.';
-const CHANGED = 'Interactive Brokers has changed how its tools work since you connected, so this site saves no drafts for now. Check that this site still fits them, then connect again.';
+const NOT_ALLOWED = 'Interactive Brokers did not allow drafts for this connection.';
+const CHANGED = 'Interactive Brokers has changed its tools, so this site saves no drafts until its owner has checked them.';
 const NOT_CHECKED = 'This site could not check whether Interactive Brokers takes drafts at the moment. Please try again.';
 const OTHER_MODE = 'This connection was not in Review & Approve mode, so this site has ended it. Connect again and choose Review & Approve.';
 const DELAYED = 'This price may be delayed.';
@@ -67,7 +68,7 @@ const failsWith = async (promise, code, message) => {
 };
 
 let server;
-let toolsHash; // of TOOLS
+let checked; // what a sign-in with TOOLS adds to the credentials
 let ctx;
 let drafts; // what is saved at IBKR
 let pauses; // how long the site waited in between
@@ -116,9 +117,10 @@ beforeEach(async () => {
     },
   });
   const credentials = { clientId: 'client-1', accessToken: 'test-access-1', refreshToken: 'test-refresh-1', expiresAt: NOW + 60 * MINUTE, scope: DRAFTING };
-  toolsHash ??= (await ibkr.oauth.check(credentials)).toolsHash;
+  checked ??= await ibkr.oauth.check(credentials);
   Object.assign(server, { requests: [], calls: [] });
-  ctx = { credentials: { ...credentials, toolsHash }, isPaper: false, save: vi.fn() };
+  for (const method of ['log', 'info', 'debug', 'warn', 'error']) console[method].mockClear();
+  ctx = { credentials: { ...credentials, ...checked }, isPaper: false, save: vi.fn() };
   pauses = [];
   const { setTimeout: later } = globalThis;
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((run, ms, ...args) => {
@@ -128,9 +130,10 @@ beforeEach(async () => {
     return later(run, 0, ...args);
   });
 });
-afterEach(() => {
+afterEach(async () => {
   for (const method of ['log', 'info', 'debug', 'warn', 'error']) expect(JSON.stringify(console[method].mock.calls)).not.toMatch(SECRETS);
   vi.useRealTimers();
+  await vi.waitFor(() => expect(server.sessions.size).toBe(0)); // one of two questions at the same moment may fail before the other ends
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -173,7 +176,8 @@ describe('signing in', () => {
     const check = () => ibkr.oauth.check(ctx.credentials);
 
     it('in the mode, and in what the server lists, each in its own connection', async () => {
-      expect(await check()).toEqual({ toolsHash: expect.stringMatching(/^[\w-]{43}$/) });
+      const names = ['get_account_positions', 'get_account_balances', 'get_account_summary', 'get_flow_type', 'search_contracts', 'get_price_snapshot', 'get_order_instructions', 'create_order_instruction', 'delete_order_instruction'];
+      expect(await check()).toEqual({ askedScope: DRAFTING, toolHashes: Object.fromEntries(names.map((name) => [name, expect.stringMatching(/^[\w-]{43}$/)])) });
       expect(asked()).toEqual(['get_flow_type']);
       expect(server.requests.filter(({ method }) => method === 'initialize')).toHaveLength(2);
       expect(server.requests.filter(({ method }) => method === 'tools/list')).toHaveLength(1);
@@ -194,6 +198,17 @@ describe('signing in', () => {
     ])('fails when IBKR %s', async (_name, change, code, message) => {
       change();
       await failsWith(check(), code, message);
+    });
+
+    it.each([
+      ['is missing', (tools) => tools.slice(1)], ['wants to know more', (tools) => [{ ...tools[0], inputSchema: { type: 'object', required: ['account_id'] } }, ...tools.slice(1)]],
+    ])('and the log names the tool for holdings that %s', async (_name, change) => {
+      const names = ['get_account_positions', 'get_account_balances'];
+      const holdings = TOOLS.filter(({ name }) => names.includes(name));
+      server.tools = [...TOOLS.filter(({ name }) => !names.includes(name)), ...change(holdings)];
+      expect((await failure(check())).cause).toEqual({ code: 'missing or changed tools: get_account_positions' });
+      server.tools = TOOLS.filter(({ name }) => !names.includes(name));
+      expect((await failure(check())).cause).toEqual({ code: 'missing or changed tools: get_account_positions, get_account_balances' });
     });
 
     it('and the log has the tools for orders that this site never calls', async () => {
@@ -222,9 +237,31 @@ describe('signing in', () => {
       expect(await signIn()).toEqual({ broker: 'ibkr', result: 'ok' });
       expect(sentTo(TOKEN)).toEqual([expect.objectContaining({ grant_type: 'authorization_code', client_id: 'client-1', resource: IBKR })]);
       expect((await openConnection(USER.id, 'ibkr')).credentials).toEqual({
-        clientId: 'client-1', accessToken: 'test-access-1', refreshToken: 'test-refresh-1', expiresAt: NOW + 299 * SECOND, scope: DRAFTING, toolsHash,
+        clientId: 'client-1', accessToken: 'test-access-1', refreshToken: 'test-refresh-1', expiresAt: NOW + 299 * SECOND, scope: DRAFTING, ...checked,
       });
       expect(sentTo(REVOKE)).toEqual([]);
+      expect(console.warn.mock.calls).toEqual([['Interactive Brokers lists tools for orders that this site never calls:', 'get_account_orders']]);
+    });
+
+    it('keeps a connection that may not save drafts, and says why it has none', async () => {
+      web[TOKEN].scope = 'mcp.read';
+      expect(await signIn()).toEqual({ broker: 'ibkr', result: 'ok' });
+      expect(console.warn.mock.calls).toContainEqual(['Interactive Brokers did not grant all that this site asked for. Missing:', 'mcp.write, mcp.orders.stage']);
+      const { credentials } = await openConnection(USER.id, 'ibkr');
+      expect(await ibkr.listAccounts({ ...ctx, credentials })).toEqual([expect.objectContaining({ canTrade: false, reason: NOT_ALLOWED })]);
+    });
+
+    it('has in the log why a sign-in was stopped', async () => {
+      server.tools = TOOLS.filter(({ name }) => name !== 'get_account_balances');
+      expect(await signIn({ iss: undefined })).toEqual({ broker: 'ibkr', result: 'failed' });
+      web[TOKEN].scope = 'mcp.write';
+      expect(await signIn()).toEqual({ broker: 'ibkr', result: 'failed' });
+      expect(console.warn.mock.calls.filter(([text]) => !text.includes('never calls'))).toEqual([
+        ['Interactive Brokers did not say in its answer who it is (no iss).'],
+        ['Broker error REFUSED:', 'missing or changed tools: get_account_balances'],
+        ['The sign-in at Interactive Brokers was not kept:', `Interactive Brokers granted "mcp.write", and this site asked for "${DRAFTING}".`],
+      ]);
+      expect(db.rows.broker_connections).toEqual([]);
     });
 
     it.each([[''], ['on']])('gives the access back in the other mode, also for holdings only (drafts "%s")', async (drafting) => {
@@ -265,8 +302,9 @@ describe('listAccounts', () => {
   const list = async () => ibkr.listAccounts(ctx);
   const ACCOUNT = {
     id: 'ibkr', name: 'Interactive Brokers account', institution: 'Interactive Brokers', lastDigits: null, currency: 'SGD', totalValue: 2900.5, cash: 1305, buyingPower: null,
-    isPaper: false, canTrade: true, reason: null,
+    isPaper: false, canTrade: true, reason: null, note: null,
   };
+  const NO_AMOUNTS = { currency: null, totalValue: null, cash: null, note: 'Interactive Brokers did not give the cash and value just now. Refresh in a minute.' };
 
   it('has the one account of the connection, in its own currency', async () => {
     expect(await list()).toEqual([ACCOUNT]);
@@ -281,8 +319,10 @@ describe('listAccounts', () => {
   });
 
   it.each(['mcp.read', 'mcp.read mcp.write'])('takes no orders with the rights "%s" where more are needed', async (scope) => {
-    ctx.credentials.scope = scope;
+    Object.assign(ctx.credentials, { scope, askedScope: scope });
     expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: VIEW_ONLY }]);
+    ctx.credentials.askedScope = DRAFTING;
+    expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: NOT_ALLOWED }]); // to connect again would not help
     vi.stubEnv('IBKR_DRAFT_SCOPES', scope === 'mcp.read' ? '' : scope);
     expect((await list())[0].canTrade).toBe(scope !== 'mcp.read');
   });
@@ -306,14 +346,21 @@ describe('listAccounts', () => {
       expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: NO_DRAFTS }]);
     });
 
+    it('and the log names what is missing for drafts', async () => {
+      server.tools = withField('side', { enum: ['B', 'S'] }).filter(({ name }) => name !== 'search_contracts');
+      await list();
+      expect(console.warn.mock.calls).toEqual([['Interactive Brokers does not take drafts from this site. Missing or changed tools:', 'search_contracts, create_order_instruction']]);
+    });
+
     it.each([
-      ['a draft', withField('quantity', { type: 'integer' })],
-      ['a tool for holdings', TOOLS.map((tool) => (tool.name === 'get_account_positions' ? { ...tool, inputSchema: { type: 'object', properties: { page: { type: 'integer' } } } } : tool))],
-      ['an answer', TOOLS.map((tool) => (tool.name === 'get_order_instructions' ? { ...tool, outputSchema: { type: 'object' } } : tool))],
-    ])('and takes no orders when %s has changed since the reader connected', async (_name, tools) => {
+      ['create_order_instruction', withField('quantity', { type: 'integer' })],
+      ['get_account_positions', TOOLS.map((tool) => (tool.name === 'get_account_positions' ? { ...tool, inputSchema: { type: 'object', properties: { page: { type: 'integer' } } } } : tool))],
+      ['get_order_instructions', TOOLS.map((tool) => (tool.name === 'get_order_instructions' ? { ...tool, outputSchema: { type: 'object' } } : tool))],
+      ['get_account_summary, get_flow_type', without('get_account_summary').map((tool) => (tool.name === 'get_flow_type' ? { ...tool, outputSchema: { type: 'object' } } : tool))],
+    ])('and takes no orders when %s has changed since the reader connected', async (names, tools) => {
       server.tools = tools;
       expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: CHANGED }]);
-      expect(console.warn.mock.calls).toEqual([['The tools of Interactive Brokers are not the ones of the last sign-in, so drafts are off.']]);
+      expect(console.warn.mock.calls).toEqual([['Drafts are off, because these tools of Interactive Brokers are not as they were at the last sign-in:', names]]);
     });
 
     it('and does not mind another order, or a change in what this site never calls', async () => {
@@ -337,12 +384,12 @@ describe('listAccounts', () => {
     ['a no', () => refusal('Not now.')], ['another shape', () => ({ balances: 'none' })], ['rows that are none', () => ({ balances: [null] })],
   ])('has no amounts after %s', async (_name, answer) => {
     server.answers.get_account_balances = answer;
-    expect(await list()).toEqual([{ ...ACCOUNT, currency: null, totalValue: null, cash: null }]);
+    expect(await list()).toEqual([{ ...ACCOUNT, ...NO_AMOUNTS }]);
   });
 
   it.each([[{}], [{ currency: 5 }], [{ currency: 'BASE' }]])('has no amounts when the currency is not known (%j)', async (summary) => {
     server.answers.get_account_summary = () => summary;
-    expect(await list()).toEqual([{ ...ACCOUNT, currency: null, totalValue: null, cash: null }]);
+    expect(await list()).toEqual([{ ...ACCOUNT, ...NO_AMOUNTS }]);
   });
 
   it('has null for what IBKR leaves out', async () => {
@@ -388,12 +435,13 @@ describe('listPositions', () => {
       positions: [
         position({ contract_description: 'T', contract_id: 1 }), position({ contract_description: 'T', contract_id: 2, currency: 'CAD', position: 40 }),
         position({ contract_description: '700', contract_id: 3, currency: 'HKD' }), position({ contract_description: 'BRK B', contract_id: 4, currency: 'EUR' }),
-        position({ contract_description: undefined, contract_id: 5, currency: 'EUR' }),
+        position({ contract_description: undefined, contract_id: 5, currency: 'EUR' }), ...[undefined, null, '', 700].map((odd) => position({ contract_description: odd, contract_id: 6 })),
       ],
     });
     const { rows, omitted } = await list();
     expect(rows.map(({ symbol, name, quantity, currency }) => [symbol, name, quantity, currency])).toEqual([
       ['T', null, 5, 'USD'], [null, 'T', 40, 'CAD'], [null, '700', 5, 'HKD'], [null, 'BRK B', 5, 'EUR'], [null, null, 5, 'EUR'],
+      ...Array(4).fill([null, null, 5, 'USD']), // nothing says what these are
     ]);
     expect(omitted).toBe(0);
   });
@@ -597,7 +645,7 @@ describe('latestPrice', () => {
 });
 
 describe('place', () => {
-  const place = (order = LIMIT, contractId = AAPL) => ibkr.place(ctx, 'ibkr', order, { ref: { contractId } }, 'order-1');
+  const place = (order = LIMIT, contractId = AAPL) => ibkr.place(ctx, 'ibkr', order, { ref: { contractId } }, 'order-1', NOW + MINUTE);
   const DRAFTED = { status: 'drafted', brokerOrderId: '4417', url: PAGE, message: null };
   const created = () => calls('create_order_instruction');
 
@@ -607,6 +655,11 @@ describe('place', () => {
     expect(created()).toEqual([SENT]);
     expect(pauses).toEqual([]);
     expect(server.requests.filter(({ method }) => method === 'initialize')).toHaveLength(1);
+  });
+
+  it('still sends a draft at the last moment', async () => {
+    server.answers.search_contracts = () => { vi.setSystemTime(NOW + MINUTE); return { results: [listing()] }; };
+    expect(await place()).toEqual(DRAFTED);
   });
 
   it('gives a market order no limit', async () => {
@@ -647,7 +700,7 @@ describe('place', () => {
       ['the connection fails', () => { server.http = (message, res) => { res.destroy(); return true; }; }],
       ['the list of drafts cannot be read', () => { server.answers.get_order_instructions = () => asText('?'); }],
       ['the list of drafts has another shape', () => { server.answers.get_order_instructions = () => ({}); }],
-      ['the questions before it took over 20 seconds', () => { server.answers.search_contracts = () => { vi.setSystemTime(NOW + 21 * SECOND); return { results: [listing()] }; }; }],
+      ['the time for it was over after the questions before it', () => { server.answers.search_contracts = () => { vi.setSystemTime(NOW + MINUTE + 1); return { results: [listing()] }; }; }],
     ])('when %s, and says so', async (_name, change) => {
       change();
       await failsWith(place(), 'REFUSED', NOTHING_SAVED);
@@ -747,6 +800,11 @@ describe('place', () => {
       expect(await place()).toEqual({ ...DRAFTED, url: null, message: FIND_IT });
     });
 
+    it('finds it when the clock of IBKR is up to two minutes behind', async () => {
+      server.answers.create_order_instruction = saves({ creation_time: at(-2 * MINUTE) }, lost);
+      expect(await place()).toEqual({ ...DRAFTED, url: null, message: FIND_IT });
+    });
+
     it('finds it when the connection breaks', async () => {
       server.http = (message, res) => {
         if (message?.params?.name !== 'create_order_instruction') return false;
@@ -769,7 +827,7 @@ describe('place', () => {
     it.each([
       ['is not there', () => { server.answers.create_order_instruction = lost; }],
       ['has other terms', () => { server.answers.create_order_instruction = saves({ quantity: 30 }, lost); }],
-      ['is from before', () => { server.answers.create_order_instruction = saves({ creation_time: at(-1) }, lost); }],
+      ['is from before', () => { server.answers.create_order_instruction = saves({ creation_time: at(-2 * MINUTE - 1) }, lost); }],
       ['has no time', () => { server.answers.create_order_instruction = saves({ creation_time: undefined }, lost); }],
       ['was there already', () => {
         drafts = [draft({ creation_time: at(-11 * MINUTE) })];
@@ -786,9 +844,30 @@ describe('place', () => {
       expect(calls('delete_order_instruction')).toEqual([]);
     });
 
-    it('repeats what IBKR said', async () => {
-      server.answers.create_order_instruction = () => refusal('{"code":-32400,"message":"No trading permissions.","data":null}');
-      expect(await place()).toMatchObject({ status: 'unknown', message: `${UNKNOWN} Interactive Brokers answered: No trading permissions.` });
+    describe('because it is a no', () => {
+      const no = () => refusal('{"code":-32400,"message":"No trading permissions.","data":null}');
+      const SAID = { status: 'unknown', message: `${UNKNOWN} Interactive Brokers answered: No trading permissions.` };
+
+      it.each([['with a reason', no, 'No trading permissions.'], ['without one', () => refusal(), 'The broker refused this and gave no reason.']])('is refused %s, when both lists have no new draft', async (_name, answer, message) => {
+        drafts = [draft()];
+        server.answers.create_order_instruction = answer;
+        await failsWith(place(), 'REFUSED', message);
+        expect(calls('get_order_instructions')).toHaveLength(3); // before it, just after it, later
+        expect(pauses).toEqual([3000]);
+      });
+
+      it.each([
+        ['there is a new draft with other terms', () => { server.answers.create_order_instruction = saves({ quantity: 30 }, no); }],
+        ['there is one from long before', () => { server.answers.create_order_instruction = saves({ creation_time: at(-HOUR) }, no); }],
+        ['one of the lists cannot be read', () => {
+          let count = 0;
+          server.answers.create_order_instruction = no;
+          server.answers.get_order_instructions = () => { count += 1; return count === 2 ? lost() : { instructions: [] }; };
+        }],
+      ])('is still unknown when %s, and repeats what IBKR said', async (_name, change) => {
+        change();
+        expect(await place()).toMatchObject(SAID);
+      });
     });
   });
 });
@@ -835,6 +914,14 @@ describe('with the order service', () => {
     await Promise.all([confirmOrder(USER, id), confirmOrder(USER, id)]);
     expect(await confirmOrder(USER, id)).toMatchObject(outcome);
     expect(calls('create_order_instruction')).toEqual([SENT]);
+  });
+
+  it('saves no draft after the minute that a confirmed order has, however short the last questions were', async () => {
+    const { id } = await previewOrder(USER, TYPED);
+    server.answers.get_account_summary = () => { vi.setSystemTime(NOW + 50 * SECOND); return { currency: 'SGD' }; }; // of the check of the account
+    server.answers.search_contracts = () => { vi.setSystemTime(NOW + 61 * SECOND); return { results: [listing()] }; }; // 11 seconds later
+    expect(await confirmOrder(USER, id)).toMatchObject({ status: 'refused', message: NOTHING_SAVED });
+    expect(calls('create_order_instruction')).toEqual([]);
   });
 
   it('keeps what to do about a draft of unknown outcome', async () => {

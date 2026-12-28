@@ -1,14 +1,17 @@
-import { BrokerError, cleanText, logCause } from './errors.js';
+import { brokerAddress } from './address.js';
+import { BrokerError, cleanText, logCause, plainText } from './errors.js';
 import { number } from './numbers.js';
-import { oldPriceProblem, oldPriceWarning, oldSince } from './orderRules.js';
+import { oldPriceWarning, oldSince } from './orderRules.js';
+import { has, isText, ownPage, refuseOldPrice } from './shared.js';
 import { fromBroker, withDot } from './symbols.js';
 
-const API = 'https://webapi.moomoo.com';
+const API = brokerAddress('https://webapi.moomoo.com');
+const HOSTS = ['moomoo.com', 'futunn.com'];
 const WAIT_MS = 20_000;
 const MINUTE = 60_000;
 const US_MARKET = 2;
 const SCOPE = 'quote:read trade:read trade:write accid:*';
-const TICK = 'Connect moomoo again and tick Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
+const TICK = 'Connect moomoo again and tick Market Quote, Trade Query and your account. Tick Trade Execution only if you want to send real orders from this site.';
 const ADVICE = { 344: 'Switch on US stocks in the moomoo app first.', 485210003: TICK }; // for errors that the reader can put right
 
 const STATUSES = {
@@ -22,8 +25,6 @@ const STATUSES = {
   FAILED: 'rejected',
 };
 
-const isText = (value) => typeof value === 'string' && value !== '';
-const has = (scope, right) => scope.split(' ').includes(right);
 /** US.BRK.B is BRK-B here. */
 const fromCode = (code) => fromBroker(String(code).replace(/^US\./, ''));
 
@@ -95,23 +96,19 @@ async function quotes(ctx, ...request) {
   throw stop('REFUSED', reasonOf(text, code === -9 && TICK));
 }
 
-/** moomoo's page where the reader finishes an order, or null when the address is not one of moomoo's. */
-function ownPage(address) {
-  const { protocol, hostname, href } = URL.parse(address) ?? {};
-  return protocol === 'https:' && /^(.+\.)?(moomoo|futunn)\.com$/.test(hostname) ? href : null;
-}
-
 /** Sends an order, or the yes to a question. The outcomes are in the order in which moomoo says to read them. */
 async function send(ctx, path, body, ref) {
   const { answer, stop } = await ask(ctx, 'POST', path, { body, placing: true });
   const { s, d, errcode, errmsg, need_order_confirm: asks, confirm_id: confirmId, jump_url: page } = answer;
   if (asks === true) {
     if (!isText(confirmId)) throw stop('UNKNOWN_OUTCOME');
-    const question = cleanText(errmsg) || 'moomoo wants you to confirm this order once more, and gave no reason.';
-    return { status: 'question', question, ref: { ...ref, confirmId } };
+    const question = cleanText(errmsg);
+    // The part that is cut off may be what the reader would say yes to.
+    if (question !== plainText(errmsg)) throw stop('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.');
+    return { status: 'question', question: question || 'moomoo wants you to confirm this order once more, and gave no reason.', ref: { ...ref, confirmId } };
   }
   if (page) {
-    const url = ownPage(page);
+    const url = ownPage(page, HOSTS); // where the reader finishes the order
     const message = reasonOf(errmsg, url ? null : 'moomoo gave no page that this site can open. Look for this order in the moomoo app.');
     return { status: 'waiting', brokerOrderId: null, url, message: message || null };
   }
@@ -155,10 +152,6 @@ async function lastPrice(ctx, code) {
   // Without a time that can be true, nobody knows how old the price is, so that is no price.
   if (!price || !time || time > Date.now() + MINUTE) return { price: null, since: null };
   return { price, since: oldSince(time) };
-}
-
-function refuseOldPrice(symbol, since) {
-  if (since) throw new BrokerError('REFUSED', oldPriceProblem(symbol, since));
 }
 
 /** Asks how much this very order could be for. moomoo would lend a margin account money and shares for more. */
@@ -242,6 +235,7 @@ export default {
         isPaper: false,
         canTrade: reason === null,
         reason,
+        note: funds ? null : 'moomoo did not give the cash and value just now. Refresh in a minute.',
       };
     }));
   },

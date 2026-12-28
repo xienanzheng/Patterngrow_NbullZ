@@ -12,6 +12,7 @@ const REQUIRED = ORDER_COLUMNS.filter((line) => line.includes('not null') && !li
 const TESTS = {
   eq: (value, other) => value === other,
   neq: (value, other) => value !== other,
+  lt: (value, other) => value != null && Date.parse(value) < Date.parse(other),
   gt: (value, other) => value != null && Date.parse(value) > Date.parse(other),
   gte: (value, other) => value != null && Date.parse(value) >= Date.parse(other),
   in: (value, others) => others.includes(value),
@@ -87,11 +88,11 @@ export function brokerTables() {
 
 /**
  * For the end of every test: each request was for the rows of one user. Except the site's own registration at a broker,
- * and the start of a sign-in, which is found by the hash of a value that only the reader's browser has.
+ * and the start of a sign-in, which may also be found by the hash of a value that only the reader's browser has.
  */
 export function namesOneUser({ table, action, values, filters }) {
   if (table === 'broker_oauth_clients') return true;
-  if (table === 'broker_oauth_states' && action === 'delete') return filters.some(([test, column]) => test === 'eq' && column === 'state_hash');
+  if (table === 'broker_oauth_states' && action === 'delete' && filters.some(([test, column]) => test === 'eq' && column === 'state_hash')) return true;
   if (action === 'insert' || action === 'upsert') return typeof values.user_id === 'string';
   return filters.some(([test, column, value]) => test === 'eq' && column === 'user_id' && typeof value === 'string');
 }

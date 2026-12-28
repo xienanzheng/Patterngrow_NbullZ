@@ -33,7 +33,7 @@ const SNAPTRADE_KEYS = { clientId: 'test-key-client', consumerKey: 'test-secret-
 const ACCOUNT = { id: 'acc-1', account_number: 'PA3TEST1234', status: 'ACTIVE', currency: 'USD', equity: '10250.50', cash: '250.5', buying_power: '500' };
 const PAPER_ACCOUNT = {
   broker: 'alpaca', id: 'acc-1', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', currency: 'USD',
-  totalValue: 10250.5, cash: 250.5, buyingPower: 500, isPaper: true, canTrade: true, reason: null,
+  totalValue: 10250.5, cash: 250.5, buyingPower: 500, isPaper: true, canTrade: true, reason: null, note: null,
 };
 const POSITION = { symbol: 'AAPL', name: null, quantity: 3, averageCost: 190, price: 200, value: 600, gain: 30, gainPercent: 5, currency: 'USD' };
 const FAKE_ACCOUNT = { ...PAPER_ACCOUNT, id: 'fake-1', name: 'Fake account', institution: 'Fake', isPaper: false };
@@ -487,6 +487,7 @@ describe('orders', () => {
       '/authorizations': json([{ id: 'c-1', type: 'trade', disabled: false, brokerage: { slug: 'WEBULL', display_name: 'Webull', allows_trading: true } }]),
       '/accounts/all': json({ results: [{ kind: 'investment', id: 'a-1', connection_id: 'c-1', status: 'open', display_name: 'Individual' }] }),
       '/accounts/a-1/balances/v2': json({ net_value: { amount: '900', currency: 'USD' }, cash: [{ currency: 'USD', amount: '400' }] }),
+      '/accounts/a-1/orders/recent': json({ results: [] }),
       '/accounts/a-1/symbols': json([stock]),
       '/accounts/a-1/quotes': json([{ symbol: stock, last_trade_price: 410 }]),
       '/trade/impact': json({}, 503),
@@ -586,6 +587,13 @@ describe('orders', () => {
     expect([refused.status, refused.body]).toEqual([422, { error: 'The order is filled.', code: 'REFUSED' }]);
   });
 
+  it('ask for new keys when the broker does not take the old ones to cancel one', async () => {
+    await connectBoth();
+    fake.cancel.mockRejectedValue(new BrokerError('SIGN_IN_AGAIN'));
+    expect((await send('post', '/accounts/fake/fake-1/orders/b-1/cancel')).status).toBe(409);
+    expect((await send('get', '/connections')).body.connections.map((one) => one.needsSignIn)).toEqual([false, true]);
+  });
+
   it('cannot all be cancelled at Alpaca by an ID that is a dot', async () => {
     await connectAlpaca();
     expect((await send('post', '/accounts/alpaca/acc-1/orders/%2E/cancel')).status).toBe(404);
@@ -602,9 +610,11 @@ describe('limits for one user in one minute', () => {
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });
 
-  it('are 30 requests that read from a broker, check keys there, cancel an order or open a page', async () => {
+  const CANCEL = ['post', '/accounts/other/acc-1/orders/o-1/cancel'];
+
+  it('are 30 requests that read from a broker, check keys there or open a page, which leave the orders to be cancelled', async () => {
     const requests = [
-      ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'], ['post', '/accounts/other/acc-1/orders/o-1/cancel'],
+      ['get', '/accounts'], ['get', '/holdings'], ['get', '/accounts/other/acc-1'], ['put', '/connections/alpaca'],
       ['post', '/connections/other/portal'], ['post', '/connections/other/start'],
     ];
     const statuses = [];
@@ -612,5 +622,15 @@ describe('limits for one user in one minute', () => {
     expect(statuses).not.toContain(429);
     for (const [method, path] of requests) expect((await send(method, path)).status).toBe(429);
     expect((await send('get', '/connections')).status).toBe(200); // asks no broker
+    expect((await send(...CANCEL)).status).toBe(404);
+  });
+
+  it('are 30 orders cancelled', async () => {
+    const statuses = [];
+    for (let i = 0; i < 30; i += 1) statuses.push((await send(...CANCEL)).status);
+    expect(new Set(statuses)).toEqual(new Set([404]));
+    const res = await send(...CANCEL);
+    expect([res.status, res.body]).toEqual([429, { error: 'You can cancel 30 orders a minute. Try again in a minute.' }]);
+    expect((await send('get', '/accounts')).status).toBe(200);
   });
 });

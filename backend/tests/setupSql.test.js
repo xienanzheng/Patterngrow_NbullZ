@@ -272,6 +272,18 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
       expect(await rows('select credentials, key_id, secret_key from broker_connections')).toEqual([{ credentials: 'v1.a.b.c', key_id: null, secret_key: null }]);
     });
 
+    it('runs twice beside an old row without credentials, and still refuses a new one', async () => {
+      await db.exec(`alter table broker_connections alter column key_id drop not null;
+        insert into broker_connections (user_id, broker, key_id, secret_key) values ('${user}', 'old', null, 'plain-value')`);
+      for (let run = 1; run <= 2; run += 1) {
+        await db.exec(sql('broker_accounts.sql'));
+        await expect(db.exec(`insert into broker_connections (user_id, broker) values ('${user}', 'new')`)).rejects.toThrow('violates check constraint');
+      }
+      expect(await rows('select broker, key_id, credentials from broker_connections order by broker')).toEqual([
+        { broker: 'alpaca', key_id: 'plain-id', credentials: null }, { broker: 'old', key_id: null, credentials: null },
+      ]);
+    });
+
     it('refuses an order that is not complete or not one the site makes', async () => {
       await db.exec(sql('broker_accounts.sql'));
       for (const change of [
