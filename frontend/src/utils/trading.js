@@ -1,9 +1,14 @@
 // The words and checks of the Trading page. What is not known is said, never guessed.
-import { normalizeTicker } from './dashboardState.js';
+import { loadProblem, normalizeTicker } from './dashboardState.js';
 import { formatNumber, formatPrice, NO_VALUE } from './format.js';
 
 const US_STOCK = /^[A-Z]{1,5}(-[A-Z])?$/; // as on the server
 const DECIMALS = 9; // some brokers count parts of a share this far
+
+export const EMPTY_FORM = { symbol: null, side: '', quantity: '', type: 'limit', limitPrice: '' }; // no symbol follows the stock on the chart
+
+/** The form after an order ended: what was in it comes back after a clear no, but never over what the reader has typed since. */
+export const formAfter = (status, kept, now) => (status === 'refused' && now === EMPTY_FORM ? kept : now);
 
 /** The order in the form as it will be sent, or what is wrong with the form. */
 export function readOrder({ symbol: typed, side, quantity: shares, type, limitPrice: limit }) {
@@ -97,6 +102,9 @@ export async function followOrder(before, ask) {
   return { ...before, status: 'unknown', message: null };
 }
 
+// The server says no before it asks a broker. Any other failure, such as a lost connection, says nothing.
+const isClearNo = ({ status }) => status >= 400 && status < 500;
+
 /**
  * Sends the reader's yes to a preview, or to the question of a broker, with `send`. Once: when no clear answer comes back,
  * this only asks how the order stands.
@@ -106,8 +114,7 @@ export async function sendOrder(before, send, ask) {
     const order = await send();
     if (hasMoved(before, order)) return order;
   } catch (error) {
-    // The server says no before it asks a broker. Any other failure, such as a lost connection, says nothing.
-    if (error.status >= 400 && error.status < 500) return { ...before, status: 'refused', message: error.message };
+    if (isClearNo(error)) return { ...before, status: 'refused', message: error.message };
   }
   return followOrder(before, ask);
 }
@@ -123,24 +130,43 @@ export async function declineOrder(before, ask) {
   return { ...before, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' };
 }
 
+/** Whether another tab has confirmed an order after it was refused or declined here. One that was lost is still the same yes. */
+const isSentAgain = (outcome, listed) => outcome.status !== 'unknown'
+  && Date.parse(listed.confirmedAt) > (Date.parse(outcome.confirmedAt) || 0);
+
 /**
  * The outcome that this page has, or the order as the server lists it when that says more: how a lost order ended, or what
  * another tab did. A question that was answered or declined here is no news, because the list may be from before.
  */
 export function latestOf(outcome, orders) {
   const listed = orders?.find(({ id }) => id === outcome?.id);
-  if (!listed || !['unknown', 'refused', 'declined'].includes(outcome.status) || listed.status === 'sending') return outcome;
+  if (!listed || !['unknown', 'refused', 'declined'].includes(outcome.status)) return outcome;
+  if (listed.status === 'sending') return isSentAgain(outcome, listed) ? listed : outcome;
   return listed.status === 'question' && listed.questionId === outcome.questionId ? outcome : listed;
 }
+
+/** The listed orders without the `last` one. The server does not know which questions were `declined` here, so this page says it. */
+export const earlierOrders = (orders = [], last, declined) => orders
+  .filter(({ id }) => id !== last?.id)
+  .map((order) => latestOf(declined.find(({ id }) => id === order.id), orders) ?? order);
+
+/** What to say when cancelling an order at the broker did not work. */
+export const cancelProblem = (order, error) => (isClearNo(error)
+  ? `"${orderWords(order)}" was not cancelled. ${loadProblem(error)}`
+  : `It is not known whether "${orderWords(order)}" was cancelled. Look at the list below or in your broker's app.`);
 
 /** What to say when the orders confirmed on this site could not be loaded, or null. Before connections are set up there are none. */
 export const missingOrders = (setup, error) => (setup?.ready && error
   ? "The orders confirmed on this site could not be loaded, so one that is on its way may be missing here. Look in your broker's app before you order again."
   : null);
 
-/** The time left to confirm, for example "4:59", or null when it is over. */
-export function timeLeft(expiresAt, now) {
-  const seconds = Math.floor((Date.parse(expiresAt) - now) / 1000);
+/**
+ * The time left to confirm, for example "4:59", or null when it is over. The clock of the reader may be wrong, so this only
+ * takes from it how long ago the answer arrived. Without `secondsLeft` there is only the time of the server to go by.
+ */
+export function timeLeft({ secondsLeft, expiresAt, arrivedAt }, now) {
+  const end = secondsLeft == null ? Date.parse(expiresAt) : arrivedAt + secondsLeft * 1000;
+  const seconds = Math.floor((end - now) / 1000);
   return seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : null;
 }
 
@@ -159,10 +185,12 @@ export function chooseAccount(found, choice) {
   return found.accounts.length === 1 && !found.problems.length ? found.accounts[0] : null;
 }
 
-/** Why an account takes no orders from this site, or null. */
+/** Why an account takes no orders from this site, or null. `liveOrders` is undefined until the settings have loaded. */
 export function whyBlocked({ canTrade, reason, isPaper }, liveOrders) {
   if (!canTrade) return reason;
-  return isPaper || liveOrders ? null : 'Real orders are switched off on this site.';
+  if (isPaper || liveOrders) return null;
+  return liveOrders === false ? 'Real orders are switched off on this site.'
+    : 'The settings of this site have not loaded, so it is not known whether real orders are switched on.';
 }
 
 /**

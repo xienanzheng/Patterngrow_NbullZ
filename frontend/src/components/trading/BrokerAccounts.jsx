@@ -5,6 +5,7 @@ import ConnectBroker from './ConnectBroker';
 import { useOneRequest } from '../../hooks/useOneRequest';
 import { useOpenGuide } from '../../hooks/useOpenGuide';
 import { disconnectBroker, getBrokerPortal } from '../../services/api';
+import { whyNoSignIn } from '../../utils/brokerGuides';
 import { loadProblem } from '../../utils/dashboardState';
 import { formatMoment, formatPrice } from '../../utils/format';
 import { accountLabel, moneyWords, signInText } from '../../utils/trading';
@@ -13,25 +14,28 @@ import { BUTTON, FOCUS, LINK, PRIMARY } from '../../utils/ui';
 const amount = (value, currency) => (value == null ? 'Not available' : formatPrice(value, currency));
 
 function Account({ account, onRepair }) {
-  const { currency, totalValue, cash, isPaper, canTrade, reason, reconnect } = account;
+  const { currency, totalValue, cash, note, isPaper, canTrade, reason, reconnect } = account;
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <p className="text-sm text-zinc-100">{accountLabel(account)}</p>
         <p className={`text-xs font-medium ${isPaper ? 'text-zinc-300' : 'text-amber-200'}`}>{moneyWords(isPaper)}</p>
       </div>
-      <dl className="mt-2 grid grid-cols-2 gap-3">
-        <Figure label="Value" value={amount(totalValue, currency)} />
-        <Figure label="Cash" value={amount(cash, currency)} />
-      </dl>
+      {note ? <p className="mt-2 text-sm text-zinc-300">{note}</p> : null}
+      {note && totalValue == null && cash == null ? null : (
+        <dl className="mt-2 grid grid-cols-2 gap-3">
+          <Figure label="Value" value={amount(totalValue, currency)} />
+          <Figure label="Cash" value={amount(cash, currency)} />
+        </dl>
+      )}
       {canTrade ? null : <p className="mt-2 text-sm text-amber-200">No orders from here: {reason}</p>}
       {reconnect ? <button type="button" aria-label={`Sign in again: ${accountLabel(account)}`} onClick={() => onRepair(reconnect)} className={`mt-2 ${BUTTON}`}>Sign in again</button> : null}
     </li>
   );
 }
 
-/** One connection with its accounts. `onSignIn` is null when this reader may not connect this broker any more. */
-function Connection({ connection, name, found, onSignIn, onPortal, onDisconnect }) {
+/** One connection with its accounts. `noSignIn` says why the reader cannot sign in to it again, or is null. */
+function Connection({ connection, name, found, noSignIn, onSignIn, onPortal, onDisconnect }) {
   const { broker: id, needsSignIn, signInEnds } = connection;
   const problems = found?.problems.filter((one) => one.broker === id) ?? [];
   const accounts = found?.accounts.filter((one) => one.broker === id) ?? [];
@@ -42,7 +46,7 @@ function Connection({ connection, name, found, onSignIn, onPortal, onDisconnect 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-zinc-100">{name}</h3>
         <div className="flex flex-wrap items-center gap-2">
-          {signInAgain && onSignIn ? <button type="button" aria-label={`Sign in again: ${name}`} onClick={onSignIn} className={BUTTON}>Sign in again</button> : null}
+          {signInAgain && !noSignIn ? <button type="button" aria-label={`Sign in again: ${name}`} onClick={onSignIn} className={BUTTON}>Sign in again</button> : null}
           {hasPortal ? <button type="button" onClick={() => onPortal(null)} className={BUTTON}>Add a brokerage</button> : null}
           <RemoveButton name={name} action="Disconnect" onRemove={onDisconnect} />
         </div>
@@ -50,6 +54,7 @@ function Connection({ connection, name, found, onSignIn, onPortal, onDisconnect 
       {signInEnds && !signInAgain ? <p className="text-xs text-zinc-400">This sign-in ends on {formatMoment(signInEnds)}. Then sign in again.</p> : null}
       {problems.map(({ message }) => <p key={message} className="mt-1 text-sm text-amber-200">{message}</p>)}
       {signInAgain && !problems.length ? <p className="mt-1 text-sm text-amber-200">The saved sign-in no longer works.</p> : null}
+      {signInAgain && noSignIn ? <p className="mt-1 text-sm text-zinc-300">{noSignIn}</p> : null}
       {found ? null : <p className="mt-1 text-sm text-zinc-400">Loading the accounts…</p>}
       {accounts.length ? (
         <ul className="divide-y divide-zinc-800">
@@ -166,7 +171,8 @@ function Brokers({ setup, setupError, found, accountsError, signIn, accessToken,
               connection={connection}
               name={nameOf(connection)}
               found={found ?? notLoaded}
-              onSignIn={brokerOf(connection.broker) ? () => leaveGuide({ again: connection.broker }) : null}
+              noSignIn={whyNoSignIn(connection.broker, setup)}
+              onSignIn={() => leaveGuide({ again: connection.broker })}
               onPortal={openPortal}
               onDisconnect={() => disconnect(connection)}
             />

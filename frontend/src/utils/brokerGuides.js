@@ -955,6 +955,12 @@ function stateOf({ broker, way }, { ready, realAccounts, connections }) {
   return broker === 'snaptrade' ? SNAPTRADE_CONNECTED : CONNECTED;
 }
 
+/** Why a reader cannot sign in again at a broker that is connected, or null. The server offers only the brokers that are open to them. */
+export function whyNoSignIn(broker, { ready, brokers }) {
+  if (!ready) return NOT_SET_UP.reason;
+  return brokers.some(({ id }) => id === broker) ? null : NOT_LISTED.reason;
+}
+
 /** What a reader can do with each broker. A guide only offers the choices that the answer leaves open. */
 export function guidesFor({ ready = true, realAccounts, connections }) {
   return ANSWERS.map(({ broker, name, guides }) => ({

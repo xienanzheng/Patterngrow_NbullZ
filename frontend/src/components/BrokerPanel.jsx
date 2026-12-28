@@ -9,10 +9,11 @@ import { EarlierOrders, OrderOutcome } from './trading/OrderOutcome';
 import { useAccountData } from '../hooks/useAccountData';
 import { useOneRequest } from '../hooks/useOneRequest';
 import { answerOrder, confirmOrder, getBrokerAccounts, getBrokerConnections, getOrder, getSiteOrders } from '../services/api';
-import { accountLabel, chooseAccount, declineOrder, followOrder, latestOf, missingOrders, sendOrder } from '../utils/trading';
+import {
+  accountLabel, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders, sendOrder,
+} from '../utils/trading';
 
 const FILL_WAIT_MS = 2000; // a practice order is usually filled by then
-const EMPTY = { symbol: null, side: '', quantity: '', type: 'limit', limitPrice: '' }; // no symbol follows the stock on the chart
 
 /**
  * The Trading page. An order goes out in three steps: the reader types it, the server asks the broker what it would be,
@@ -24,10 +25,11 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
   const { data: found, error: accountsError, reload: loadAccounts } = useAccountData(getBrokerAccounts, accessToken);
   const { data: site, error: siteError, reload: loadSiteOrders } = useAccountData(getSiteOrders, accessToken);
   const [refreshCount, setRefreshCount] = useState(0);
-  const [typed, setTyped] = useState(EMPTY);
+  const [typed, setTyped] = useState(EMPTY_FORM);
   const [choice, setChoice] = useState(null); // the account that the reader chose, or null
-  const [preview, setPreview] = useState(null); // the order that waits for a yes
+  const [preview, setPreview] = useState(null); // the order that waits for a yes, with the time at which it arrived
   const [outcome, setOutcome] = useState(null); // the order that was confirmed last
+  const [declined, setDeclined] = useState([]); // the outcomes of questions that got a no here
   const [sending, run] = useOneRequest(); // one order at a time, so that no second press sends anything
 
   const form = { ...typed, symbol: typed.symbol ?? defaultSymbol };
@@ -63,31 +65,37 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
     return ended;
   }, [accessToken, finish]);
 
-  // After the page was loaded again: an order that is still on its way, or about which the broker has a question.
-  const unfinished = site?.orders.find(({ status }) => ['sending', 'question'].includes(status));
+  // After the page was loaded again: an order that is still on its way, or about which the broker has a question. Later on it
+  // can be the last order, when another tab has confirmed it since.
+  const last = latestOf(outcome, site?.orders);
+  const unfinished = last ?? site?.orders.find(({ status }) => ['sending', 'question'].includes(status));
   useEffect(() => {
-    if (!unfinished || outcome) return;
-    if (unfinished.status === 'question') setOutcome(unfinished);
-    else run(() => follow(unfinished, followOrder));
-  }, [unfinished, outcome, follow, run]);
+    if (sending || !unfinished || unfinished === outcome) return;
+    if (unfinished.status === 'sending') run(() => follow(unfinished, followOrder));
+    else if (!outcome) setOutcome(unfinished);
+  }, [sending, unfinished, outcome, follow, run]);
 
   if (!accessToken) return <Card title="Trading"><p className="text-sm text-zinc-300">Sign in to connect a broker.</p></Card>;
 
   const accountOf = (order) => found?.accounts.find(({ broker, id }) => broker === order.broker && id === order.accountId);
   const brokerOf = (order) => accountOf(order)?.institution ?? setup?.brokers.find(({ id }) => id === order.broker)?.name ?? 'Your broker';
-  const last = latestOf(outcome, site?.orders);
-  const earlier = site?.orders.filter(({ id }) => id !== last?.id) ?? [];
+  const earlier = earlierOrders(site?.orders, last, declined);
 
   const confirm = () => run(async () => {
     setPreview(null);
+    setTyped(EMPTY_FORM); // the same order again has to be typed again
     const ended = await follow(preview, (order, ask) => sendOrder(order, async () => (await confirmOrder(order.id, accessToken)).order, ask));
-    if (ended.status !== 'refused') setTyped(EMPTY); // the same order again has to be typed again
+    setTyped((now) => formAfter(ended.status, typed, now));
   });
   const answer = () => run(() => follow(last, (order, ask) => sendOrder(order, async () => (await answerOrder(order, accessToken)).order, ask)));
   const decline = () => run(async () => {
     const order = await declineOrder(last, async () => (await getOrder(last.id, accessToken)).order);
-    if (order.status === 'sending') await follow(order, followOrder);
-    else finish(order);
+    if (order.status === 'sending') {
+      await follow(order, followOrder);
+      return;
+    }
+    if (['refused', 'declined'].includes(order.status)) setDeclined((before) => [order, ...before]); // it can also have another question
+    finish(order);
   });
   const missing = missingOrders(setup, siteError);
 
@@ -114,7 +122,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
             liveOrders={setup?.liveOrders}
             sending={sending}
             accessToken={accessToken}
-            onReview={setPreview}
+            onReview={(order) => setPreview({ ...order, arrivedAt: Date.now() })}
             onSignInLost={refresh}
           />
           <div role="status">
@@ -139,6 +147,7 @@ export default function BrokerPanel({ accessToken, defaultSymbol, signIn, shown 
       <ConfirmOrder
         order={shown ? preview : null} // an open dialog in a hidden tab would block the whole page
         accountName={preview && accountOf(preview) ? accountLabel(accountOf(preview)) : preview?.accountName}
+        sending={sending}
         onCancel={() => setPreview(null)}
         onConfirm={confirm}
       />

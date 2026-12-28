@@ -13,16 +13,16 @@ function valueNote({ side, type }) {
 }
 
 /** Everything about the order as the server gave it, and the one button that sends it. */
-function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm }) {
-  const { isPaper, instrument, side, quantity, type, limitPrice, price, value, fees, warnings, expiresAt } = order;
+function Review({ order, accountName, sending, titleId, cancelRef, onCancel, onConfirm }) {
+  const { isPaper, instrument, side, quantity, type, limitPrice, price, value, fees, warnings } = order;
   const [checked, setChecked] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const left = timeLeft(expiresAt, now);
-  const canSend = left !== null && (isPaper === true || checked);
+  const left = timeLeft(order, now);
+  const canSend = left !== null && !sending && (isPaper === true || checked);
 
   return (
     <>
@@ -37,14 +37,12 @@ function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm })
       <dl className="mt-1 grid grid-cols-2 gap-3">
         <Figure label="Buy or sell" value={sideWords(side)} />
         <Figure label="Shares" value={formatNumber(quantity, 9)} />
-        <div className="col-span-2">
-          <Figure label="Stock or fund" value={order.symbol} note={[instrument.name, instrument.exchange].filter(Boolean).join(', ') || 'The broker gave no name for it.'} />
-        </div>
+        <Figure wide label="Stock or fund" value={order.symbol} note={[instrument.name, instrument.exchange].filter(Boolean).join(', ') || 'The broker gave no name for it.'} />
         <Figure label="Kind of order" value={type === 'limit' ? `Limit, ${dollars(limitPrice)}` : 'Market'} note="For today only" />
         <Figure label="Last price" value={dollars(price)} />
         <Figure label="Value" value={dollars(value)} note={valueNote(order)} />
         <Figure label="Fees" value={fees == null ? 'Not available' : dollars(fees)} />
-        <div className="col-span-2"><Figure label="Account" value={accountName} /></div>
+        <Figure wide label="Account" value={accountName} />
       </dl>
       {order.broker === 'ibkr' ? <p className="mt-3 text-sm text-zinc-200">This saves a draft at Interactive Brokers. Nothing is ordered until you submit it there.</p> : null}
       {warnings.length ? (
@@ -60,6 +58,7 @@ function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm })
           I have checked this order
         </label>
       )}
+      {sending ? <p role="status" className="mt-3 text-sm text-amber-200">Another order is still on its way.</p> : null}
       <div className="mt-4 flex justify-end">
         <button type="button" aria-disabled={!canSend} onClick={() => { if (canSend) onConfirm(); }} className={PRIMARY}>{orderWords(order)}</button>
       </div>
@@ -67,8 +66,11 @@ function Review({ order, accountName, titleId, cancelRef, onCancel, onConfirm })
   );
 }
 
-/** Asks before an order is sent. `order` is the preview from the server; null keeps the dialog closed. */
-export default function ConfirmOrder({ order, accountName, onCancel, onConfirm }) {
+/**
+ * Asks before an order is sent. `order` is the preview from the server, with `arrivedAt` as the moment it came; null keeps the
+ * dialog closed. While an earlier order is `sending`, this one has to wait.
+ */
+export default function ConfirmOrder({ order, accountName, sending, onCancel, onConfirm }) {
   const dialog = useRef(null);
   const cancel = useRef(null);
   const id = useId();
@@ -82,7 +84,7 @@ export default function ConfirmOrder({ order, accountName, onCancel, onConfirm }
   }, [order]);
   return (
     <dialog ref={dialog} aria-labelledby={id} onClose={onCancel} className="m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-zinc-700 bg-zinc-900 p-5 text-zinc-100 backdrop:bg-black/70">
-      {order ? <Review key={order.id} order={order} accountName={accountName} titleId={id} cancelRef={cancel} onCancel={onCancel} onConfirm={onConfirm} /> : null}
+      {order ? <Review key={order.id} order={order} accountName={accountName} sending={sending} titleId={id} cancelRef={cancel} onCancel={onCancel} onConfirm={onConfirm} /> : null}
     </dialog>
   );
 }

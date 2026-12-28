@@ -47,10 +47,10 @@ export function FoldedCard({ title, note, children, ...props }) {
   );
 }
 
-/** One figure with its name, for use inside a <dl>. */
-export function Figure({ label, value, note, className = 'text-zinc-100' }) {
+/** One figure with its name, for use inside a <dl>. A `wide` one takes two columns. */
+export function Figure({ label, value, note, wide, className = 'text-zinc-100' }) {
   return (
-    <div className="min-w-0">
+    <div className={wide ? 'col-span-2 min-w-0' : 'min-w-0'}>
       <dt className="text-xs text-zinc-400">{label}</dt>
       <dd>
         <span className={`text-sm font-semibold ${className}`}>{value}</span>

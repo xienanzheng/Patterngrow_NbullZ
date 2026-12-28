@@ -1,19 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { useState } from 'react';
+import { oneAtATime } from '../utils/oneRequest';
 
-/** `run` starts a request, and does nothing while the one before is still out. `busy` is for the button. */
+/** `run` as in oneAtATime, and `busy` for the button. */
 export function useOneRequest() {
   const [busy, setBusy] = useState(false);
-  const isOut = useRef(false);
-  const run = useCallback(async (request) => {
-    if (isOut.current) return;
-    isOut.current = true;
-    setBusy(true);
-    try {
-      await request();
-    } finally {
-      isOut.current = false;
-      setBusy(false);
-    }
-  }, []);
+  const [run] = useState(() => oneAtATime(setBusy));
   return [busy, run];
 }

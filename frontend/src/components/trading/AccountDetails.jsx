@@ -5,7 +5,7 @@ import { useOneRequest } from '../../hooks/useOneRequest';
 import { cancelBrokerOrder, getBrokerAccount } from '../../services/api';
 import { loadProblem } from '../../utils/dashboardState';
 import { formatChange, formatGain, formatMoment, formatNumber, formatPrice } from '../../utils/format';
-import { accountLabel, orderWords, statusWords, termsWords } from '../../utils/trading';
+import { accountLabel, cancelProblem, orderWords, statusWords, termsWords } from '../../utils/trading';
 import { directionColor, WIDE } from '../../utils/ui';
 
 const HEAD = 'py-2 pl-3 text-right font-medium';
@@ -110,7 +110,7 @@ export default function AccountDetails({ account, refresh, accessToken, onChange
       await cancelBrokerOrder(account, order.id, accessToken);
       setMessage(`The broker was asked to cancel ${orderWords(order)}. It is cancelled when the list says so.`);
     } catch (err) {
-      setMessage(`${orderWords(order)} may not be cancelled. ${loadProblem(err)}`);
+      setMessage(cancelProblem(order, err));
     }
     onChanged();
   });
@@ -129,9 +129,9 @@ export default function AccountDetails({ account, refresh, accessToken, onChange
       </Card>
       <Card title="Orders" aside={label}>
         {old}
+        <p role="status" className={message ? 'mb-3 text-sm text-zinc-100' : 'sr-only'}>{message}</p>
         {!data ? waiting : data.orders ? <Orders orders={data.orders} broker={broker} onCancel={cancel} />
           : <p className="text-sm text-amber-200">The orders could not be loaded. {reasons}</p>}
-        <p role="status" className={message ? 'mt-3 text-sm text-zinc-100' : 'sr-only'}>{message}</p>
       </Card>
     </>
   );

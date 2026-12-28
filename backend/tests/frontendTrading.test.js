@@ -3,9 +3,10 @@ import { BrokerError } from '../brokers/errors.js';
 import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
 import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboardState.js';
+import { oneAtATime } from '../../frontend/src/utils/oneRequest.js';
 import {
-  accountLabel, chooseAccount, declineOrder, followOrder, latestOf, missingOrders, moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText,
-  statusWords, termsWords, timeLeft, whyBlocked,
+  accountLabel, cancelProblem, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders, moneyWords,
+  orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft, whyBlocked,
 } from '../../frontend/src/utils/trading.js';
 
 const NOT_KNOWN = "Your broker did not confirm this order. It may have been placed. Look in your broker's app before you order again.";
@@ -35,6 +36,56 @@ describe('the order form', () => {
       [{ limitPrice }, 'Enter a limit price in digits, with a point and at most 2 decimals, or 4 below $1.'])),
   ])('says what is wrong with %o', (change, problem) => {
     expect(readOrder({ ...form, ...change })).toEqual({ problem });
+  });
+});
+
+describe('the form after an order was confirmed', () => {
+  const kept = { symbol: 'AAPL', side: 'buy', quantity: '10', type: 'limit', limitPrice: '190.5' };
+
+  it('gets back what was in it only after a clear no', () => {
+    expect(formAfter('refused', kept, EMPTY_FORM)).toBe(kept);
+    for (const status of ['sent', 'waiting', 'drafted', 'question', 'unknown']) expect(formAfter(status, kept, EMPTY_FORM)).toBe(EMPTY_FORM);
+  });
+
+  it('keeps what the reader typed in the meantime', () => {
+    const next = { ...EMPTY_FORM, symbol: 'MSFT' };
+    for (const status of ['refused', 'sent', 'unknown']) expect(formAfter(status, kept, next)).toBe(next);
+  });
+});
+
+describe('one request at a time', () => {
+  const held = () => {
+    const calls = [];
+    return { calls, request: vi.fn(() => new Promise((resolve, reject) => { calls.push({ resolve, reject }); })) };
+  };
+
+  it('does nothing at a second press while the first is out', async () => {
+    const [busy, first, second] = [vi.fn(), held(), vi.fn()];
+    const run = oneAtATime(busy);
+    const press = run(first.request);
+    await run(second);
+    expect(second).not.toHaveBeenCalled();
+    expect(busy.mock.calls).toEqual([[true]]);
+    first.calls[0].resolve();
+    await press;
+    expect(first.request).toHaveBeenCalledTimes(1);
+    expect(busy.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('opens again after success', async () => {
+    const [run, request] = [oneAtATime(vi.fn()), vi.fn(async () => {})];
+    await run(request);
+    await run(request);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens again after failure', async () => {
+    const busy = vi.fn();
+    const [run, next] = [oneAtATime(busy), vi.fn(async () => {})];
+    await expect(run(async () => { throw new Error('No.'); })).rejects.toThrow('No.');
+    expect(busy.mock.calls).toEqual([[true], [false]]);
+    await run(next);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -302,6 +353,65 @@ describe('an outcome next to the list of the server', () => {
   });
 });
 
+describe('an order that the list has as on its way', () => {
+  const at = (status, confirmedAt) => ({ id: 'one', status, questionId: null, confirmedAt });
+  const early = '2026-12-28T15:00:00.000Z';
+  const late = '2026-12-28T15:03:00.000Z';
+
+  it('takes the place of an older no: another tab has confirmed it since', () => {
+    for (const status of ['refused', 'declined']) {
+      expect(latestOf(at(status, early), [at('sending', late)])).toEqual(at('sending', late));
+      expect(latestOf(at(status, null), [at('sending', late)])).toEqual(at('sending', late)); // a preview that was never confirmed here
+    }
+  });
+
+  it('is from before the outcome when it was not confirmed again', () => {
+    for (const status of ['refused', 'declined']) expect(latestOf(at(status, late), [at('sending', late)])).toEqual(at(status, late));
+  });
+
+  it('says nothing new about one whose answer was lost, because that is the same yes', () => {
+    expect(latestOf(at('unknown', null), [at('sending', late)])).toEqual(at('unknown', null));
+  });
+});
+
+describe('the orders before the last one', () => {
+  const is = (id, status, more) => ({ id, status, questionId: null, ...more });
+
+  it('leave out the one that is shown above them', () => {
+    const orders = [is('two', 'sent'), is('one', 'filled')];
+    expect(earlierOrders(orders, is('two', 'unknown'), [])).toEqual([is('one', 'filled')]);
+    expect(earlierOrders(orders, null, [])).toEqual(orders);
+    expect(earlierOrders(undefined, null, [])).toEqual([]);
+  });
+
+  it('show a question that was declined here as declined, although the server still has it', () => {
+    const question = is('one', 'question', { questionId: 'q1', message: 'Sure?' });
+    for (const status of ['refused', 'declined']) {
+      const declined = { ...question, status, message: null };
+      expect(earlierOrders([is('two', 'sent'), question], is('two', 'sent'), [declined])).toEqual([declined]);
+    }
+  });
+
+  it('show what became of it when the server knows more', () => {
+    const declined = is('one', 'declined', { questionId: 'q1' });
+    expect(earlierOrders([is('one', 'sent')], null, [declined])).toEqual([is('one', 'sent')]);
+  });
+});
+
+describe('cancelling an order', () => {
+  const order = { side: 'buy', quantity: 2, symbol: 'MSFT' };
+  const NOT_KNOWN_CANCEL = 'It is not known whether "Buy 2 MSFT" was cancelled. Look at the list below or in your broker\'s app.';
+
+  it.each([400, 401, 404, 409, 422, 429])('has not worked after a clear no (%i), and the reason is said', (status) => {
+    expect(cancelProblem(order, Object.assign(new Error('The broker refused this.'), { status }))).toBe('"Buy 2 MSFT" was not cancelled. The broker refused this.');
+  });
+
+  it('is not known after a lost connection or a failure of the server', () => {
+    expect(cancelProblem(order, new TypeError('Failed to fetch'))).toBe(NOT_KNOWN_CANCEL);
+    for (const status of [500, 502, 504]) expect(cancelProblem(order, Object.assign(new Error('No.'), { status }))).toBe(NOT_KNOWN_CANCEL);
+  });
+});
+
 describe('the list of orders confirmed on this site', () => {
   it('is said to be missing when it could not be loaded, because an order may be on its way', () => {
     expect(missingOrders({ ready: true }, 'Server error.'))
@@ -324,8 +434,25 @@ describe('the time left to confirm', () => {
     ['2026-12-28T15:00:00.900Z', null],
     ['2026-12-28T14:59:00Z', null],
     [null, null],
-  ])('until %s is %s', (expiresAt, left) => {
-    expect(timeLeft(expiresAt, now)).toBe(left);
+  ])('until %s is %s, when the server sent only a time', (expiresAt, left) => {
+    expect(timeLeft({ expiresAt, arrivedAt: now }, now)).toBe(left);
+  });
+
+  it('counts from when the answer arrived, so a wrong clock changes nothing', () => {
+    // By this clock the preview was over long before it arrived.
+    const order = { secondsLeft: 299, expiresAt: '2026-12-28T14:00:00Z', arrivedAt: now };
+    expect(timeLeft(order, now)).toBe('4:59');
+    expect(timeLeft(order, now + 61_500)).toBe('3:57');
+    expect(timeLeft(order, now + 298_000)).toBe('0:01');
+    expect(timeLeft(order, now + 299_000)).toBeNull();
+  });
+
+  it('is over at once when the server says that no second is left', () => {
+    expect(timeLeft({ secondsLeft: 0, expiresAt: '2026-12-28T16:00:00Z', arrivedAt: now }, now)).toBeNull();
+  });
+
+  it('takes the time of the server when the seconds are null', () => {
+    expect(timeLeft({ secondsLeft: null, expiresAt: '2026-12-28T15:05:00Z', arrivedAt: now }, now)).toBe('5:00');
   });
 });
 
@@ -357,6 +484,11 @@ describe('accounts', () => {
     expect(whyBlocked(real, true)).toBeNull();
     expect(whyBlocked(real, false)).toBe('Real orders are switched off on this site.');
     expect(whyBlocked({ ...real, canTrade: false, reason: 'This account is closed.' }, false)).toBe('This account is closed.');
+  });
+
+  it('do not say that real orders are switched off when nobody knows', () => {
+    expect(whyBlocked(real, undefined)).toBe('The settings of this site have not loaded, so it is not known whether real orders are switched on.');
+    expect(whyBlocked(paper, undefined)).toBeNull();
   });
 });
 

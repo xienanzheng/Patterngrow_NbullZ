@@ -4,7 +4,7 @@ import ibkr from '../brokers/ibkr.js';
 import moomoo from '../brokers/moomoo.js';
 import snaptrade from '../brokers/snaptrade.js';
 import {
-  checkedWords, GUIDES, guidesFor, loadOpenGuide, loadProgress, meantFor, saveOpenGuide, saveProgress, stepsFor,
+  checkedWords, GUIDES, guidesFor, loadOpenGuide, loadProgress, meantFor, saveOpenGuide, saveProgress, stepsFor, whyNoSignIn,
 } from '../../frontend/src/utils/brokerGuides.js';
 
 const HOSTS = [
@@ -332,6 +332,20 @@ describe('the ways that a reader has', () => {
     const offered = Object.fromEntries(guidesFor({ realAccounts: true, connections: [] }).map(({ broker, options }) => (
       [broker, options.find(({ guide }) => guide.id === 'snaptrade-site')?.guide.choices.map(({ id }) => id)])));
     expect(offered).toEqual({ robinhood: ['robinhood', 'agentic'], moomoo: ['moomoo'], ibkr: undefined, webull: ['webull'], other: ['other'], none: undefined });
+  });
+});
+
+describe('signing in again at a broker that is connected', () => {
+  const brokers = [{ id: 'alpaca' }, { id: 'moomoo' }];
+
+  it('needs a site that is set up and still offers the broker', () => {
+    expect(whyNoSignIn('moomoo', { ready: true, brokers })).toBeNull();
+  });
+
+  it('says why it is not possible', () => {
+    expect(whyNoSignIn('moomoo', { ready: false, brokers })).toBe('Connecting a broker is not set up on this site yet.');
+    expect(whyNoSignIn('moomoo', { ready: true, brokers: [{ id: 'alpaca' }] }))
+      .toBe('Connecting a real account on this site is open only to accounts its owner has listed.');
   });
 });
 
