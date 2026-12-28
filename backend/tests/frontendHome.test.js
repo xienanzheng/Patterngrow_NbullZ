@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getHoldings } from '../../frontend/src/services/api.js';
 import { formatMoment } from '../../frontend/src/utils/format.js';
 import {
-  attentionList, failedText, holdingsView, HORIZON_WORDS, isInUse, keepEarlier, myStockRows, periodText, savedProblem, symbolsOf, uncheckedText, visitAfter,
+  attentionList, countsTyped, failedText, holdingsView, HORIZON_WORDS, isInUse, keepEarlier, myStockRows, periodText, savedProblem, symbolsOf, uncheckedText,
+  visitAfter,
 } from '../../frontend/src/utils/home.js';
 import { adapters } from '../brokers/index.js';
 
@@ -324,6 +325,16 @@ describe('a visit', () => {
     expect(told([true, null], [false, null], [false, first], [true, first], [true, second])).toBe(1);
   });
 
+  // MyPage gives a page in a hidden browser tab as not shown.
+  it('does not count when the page was loaded in a browser tab that nobody has looked at', () => {
+    expect(told([false, null], [false, first])).toBe(0);
+  });
+
+  it('counts once when the reader first looks at that tab, with the answer that comes then', () => {
+    expect(told([false, null], [false, first], [true, first], [true, second], [true, third])).toBe(1);
+    expect(told([false, null], [false, first], [true, first])).toBe(0); // not with the one from before
+  });
+
   it('does not count without the newest alerts, or the reader would never see them', () => {
     expect(told([true, answer({ missing: ['alerts'] })])).toBe(0);
     expect(told([true, first], [false, first], [true, answer({ kept: ['alerts'] })])).toBe(1);
@@ -366,6 +377,7 @@ const typedRow = (symbol, change) => ({
   splitNotice: null, costNotice: null, ...change,
 });
 const NOTHING_TYPED = { rows: [], summary: {} };
+const LEFT_OUT = 'Positions typed on the Portfolio tab are not counted here while a real account is connected.';
 const row = (symbol, change) => ({ symbol, name: null, quantity: 10, value: 1000, gain: 100, currency: 'USD', isPaper: false, ...change });
 
 describe('your holdings', () => {
@@ -380,6 +392,7 @@ describe('your holdings', () => {
       currency: 'USD',
       rows: [row('AAPL', { name: 'Apple Inc.', quantity: 12.5, value: 1251, gain: 60 }), row('MSFT')],
       notes: [],
+      typedNote: LEFT_OUT,
     });
   });
 
@@ -390,6 +403,7 @@ describe('your holdings', () => {
       currency: 'USD',
       rows: [row('AAPL'), row('AAPL', { value: 5000, isPaper: true })],
       notes: ['Practice accounts are listed last and are not in the total.'],
+      typedNote: LEFT_OUT,
     });
   });
 
@@ -463,7 +477,7 @@ describe('your holdings', () => {
     expect(view([held('one', 'AAPL')], { problems })).toMatchObject({ source: 'broker', total: 1000, rows: [row('AAPL')], notes });
     // Alone too: this reader has a broker, so what was typed is not what they hold.
     expect(holdingsView({ broker: { ...NO_BROKER, problems }, typed: { rows: [typedRow('AAPL')] } }))
-      .toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes });
+      .toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes, typedNote: null }); // nobody knows whether it is a real account
   });
 
   it('know the name of every broker', () => {
@@ -488,6 +502,7 @@ describe('your holdings', () => {
         row('GONE', { quantity: 2, value: null, gain: null }),
       ],
       notes: ['1 holding is not given in US dollars, so it is not in the total.', '1 holding has no price right now, so it is not in the total.'],
+      typedNote: null,
     });
   });
 
@@ -500,14 +515,15 @@ describe('your holdings', () => {
       currency: 'USD',
       rows: [row('NVDA', { quantity: 2, value: 400 }), row('AAPL', { quantity: 2, value: 400 }), aapl, msft],
       notes: ['Practice accounts are listed last and are not in the total.'],
+      typedNote: null,
     });
     // Practice money does not step in for a total that is not known.
     expect(holdingsView({ broker, typed: { rows: [typedRow('RY.TO', { currency: 'CAD' })] } }).total).toBeNull();
     expect(holdingsView({ broker, typed: NOTHING_TYPED })).toEqual({
-      source: 'broker', total: 6000, currency: 'USD', rows: [aapl, msft], notes: ['This is practice money.'],
+      source: 'broker', total: 6000, currency: 'USD', rows: [aapl, msft], notes: ['This is practice money.'], typedNote: null,
     });
     expect(holdingsView({ broker: inPractice([]), typed: { rows: [typedRow('AAPL')] } }))
-      .toEqual({ source: 'typed', total: 400, currency: 'USD', rows: [row('AAPL', { quantity: 2, value: 400 })], notes: [] });
+      .toEqual({ source: 'typed', total: 400, currency: 'USD', rows: [row('AAPL', { quantity: 2, value: 400 })], notes: [], typedNote: null });
   });
 
   it('are not the typed ones while an account may be a real one', () => {
@@ -541,9 +557,41 @@ describe('your holdings', () => {
   });
 
   it('are nothing at all without a broker and without a typed one', () => {
-    expect(holdingsView({ broker: NO_BROKER, typed: NOTHING_TYPED })).toEqual({ source: 'none', total: null, currency: 'USD', rows: [], notes: [] });
+    expect(holdingsView({ broker: NO_BROKER, typed: NOTHING_TYPED })).toEqual({ source: 'none', total: null, currency: 'USD', rows: [], notes: [], typedNote: null });
     // An account that is connected and empty is not the same.
-    expect(view([])).toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes: [] });
+    expect(view([])).toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes: [], typedNote: LEFT_OUT });
+  });
+
+  const down = (isPaper) => [{ broker: 'alpaca', code: 'UNREACHABLE', message: 'Try again.', isPaper }];
+
+  it('are still the typed ones when the only connection is a practice one that does not answer', () => {
+    const broker = { ...NO_BROKER, problems: down(true) };
+    expect(countsTyped(broker)).toBe(true);
+    expect(holdingsView({ broker, typed: { rows: [typedRow('NVDA')] } })).toEqual({
+      source: 'typed', total: 400, currency: 'USD', rows: [row('NVDA', { quantity: 2, value: 400 })],
+      notes: ['The holdings at Alpaca are not all here. Try again.'], typedNote: null,
+    });
+    for (const isPaper of [false, null, undefined]) expect(countsTyped({ ...NO_BROKER, problems: down(isPaper) })).toBe(false);
+  });
+
+  it('say that typed positions are left out also when the real account does not answer', () => {
+    expect(view([], { accounts: [], problems: down(false) }).typedNote).toBe(LEFT_OUT);
+    expect(view([], { accounts: [], problems: down(null) }).typedNote).toBeNull();
+  });
+
+  it('are the typed ones alone when the brokers could not be asked, and say so', () => {
+    expect(holdingsView({ broker: null, typed: { rows: [typedRow('NVDA')] }, failure: 'Something went wrong.' })).toEqual({
+      source: 'typed', total: 400, currency: 'USD', rows: [row('NVDA', { quantity: 2, value: 400 })],
+      notes: ['What you hold at a connected broker could not be checked, so this is only what you typed on the Portfolio tab. Something went wrong.'], typedNote: null,
+    });
+  });
+
+  it('are those at the brokers alone when the typed ones could not be loaded, and say so', () => {
+    expect(holdingsView({ broker: inPractice([held('practice', 'AAPL')]), typed: null, failure: 'Please wait a minute.' })).toEqual({
+      source: 'broker', total: 1000, currency: 'USD', rows: [row('AAPL', { isPaper: true })],
+      notes: ['Positions typed on the Portfolio tab could not be loaded, so any that you have are missing here. Please wait a minute.', 'This is practice money.'],
+      typedNote: null,
+    });
   });
 });
 
@@ -569,10 +617,31 @@ describe('loading your holdings', () => {
     }
   });
 
-  // Whether a broker is connected is not known then, so what was typed may not be what the reader holds.
-  it('fails when the brokers cannot be asked', async () => {
-    serve({ '/api/broker/holdings': [500, { error: 'Something went wrong.' }], '/api/positions': [200, NOTHING_TYPED] });
-    await expect(getHoldings('token-1')).rejects.toThrow('Something went wrong.');
-    expect(asked()).toHaveLength(1);
+  const NO = [500, { error: 'Something went wrong.' }];
+  const typed = { rows: [typedRow('AAPL')], summary: {} };
+
+  it('gives what was typed when the brokers cannot be asked, with the reason', async () => {
+    serve({ '/api/broker/holdings': NO, '/api/positions': [200, typed] });
+    expect(await getHoldings('token-1')).toEqual({ broker: null, typed, failure: 'Something went wrong.' });
+  });
+
+  it('gives what is at the brokers when the typed positions cannot be loaded, with the reason', async () => {
+    const practice = inPractice([held('practice', 'AAPL')]);
+    for (const broker of [practice, { ...NO_BROKER, problems: [{ broker: 'alpaca', code: 'UNREACHABLE', message: 'Try again.', isPaper: true }] }]) {
+      serve({ '/api/broker/holdings': [200, broker], '/api/positions': NO });
+      expect(await getHoldings('token-1')).toEqual({ broker, typed: null, failure: 'Something went wrong.' });
+    }
+  });
+
+  // The page then keeps the figures that it has, and says that they are from before.
+  it('fails when nothing is left to show', async () => {
+    for (const answers of [
+      { '/api/broker/holdings': NO, '/api/positions': [500, { error: 'Another reason.' }] },
+      { '/api/broker/holdings': NO, '/api/positions': [200, NOTHING_TYPED] },
+      { '/api/broker/holdings': [200, NO_BROKER], '/api/positions': NO },
+    ]) {
+      serve(answers);
+      await expect(getHoldings('token-1')).rejects.toThrow('Something went wrong.');
+    }
   });
 });

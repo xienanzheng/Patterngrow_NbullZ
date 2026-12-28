@@ -279,10 +279,20 @@ export function markHomeSeen(token) {
   return request('/api/home/seen', { method: 'POST', token });
 }
 
-/** What the reader holds, for holdingsView. The positions typed on the Portfolio tab are only asked for when they count. */
+/**
+ * What the reader holds, for holdingsView. The positions typed on the Portfolio tab are only asked for when they count. When
+ * one of the two fails, the other is given with the reason as `failure`. This fails when that leaves nothing to show.
+ */
 export async function getHoldings(token) {
-  const broker = await request('/api/broker/holdings', { token });
-  return { broker, typed: countsTyped(broker) ? await getPositions(token) : null };
+  const settle = (asked) => asked.then((answer) => ({ answer }), (error) => ({ error }));
+  const { answer: broker = null, error: brokerError } = await settle(request('/api/broker/holdings', { token }));
+  if (broker && !countsTyped(broker)) return { broker, typed: null };
+  const { answer: typed = null, error: typedError } = await settle(getPositions(token));
+  const error = brokerError ?? typedError;
+  if (!error) return { broker, typed };
+  const isLeft = broker ? broker.accounts.length + broker.problems.length : typed?.rows.length;
+  if (!isLeft) throw error;
+  return { broker, typed, failure: error.message };
 }
 
 export function getPredictions(token) {

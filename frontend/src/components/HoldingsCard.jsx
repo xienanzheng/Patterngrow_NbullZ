@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Card, Figure, RetryButton } from './Card';
 import { useAccountData } from '../hooks/useAccountData';
 import { useOneRequest } from '../hooks/useOneRequest';
@@ -11,6 +11,7 @@ const HEAD = 'py-2 pl-2 text-right font-medium sm:pl-4';
 const CELL = 'pb-2 pl-2 pt-3.5 text-right align-top whitespace-nowrap sm:pl-4 sm:pt-2.5';
 const FROM_SM = 'hidden sm:table-cell';
 const NOT_LOADED = { rows: [], notes: [] };
+const KEEP_MS = 15_000; // /api/positions takes ten requests a minute, and going back and forth reads it each time
 
 /** `onAdd` puts the stock on the watchlist, and is null when it is there or cannot be. `problem` says why it did not work. */
 function Row({ row, adding, problem, onAdd, onSelect }) {
@@ -62,24 +63,24 @@ function Row({ row, adding, problem, onAdd, onSelect }) {
   );
 }
 
-/**
- * What the reader holds at the connected brokers, or as typed on the Portfolio tab. `onAdd` puts a stock on the watchlist
- * and gives the message that the watchlist then has.
- */
-export default function HoldingsCard({ shown, accessToken, watchlist, onAdd, onSelect, onOpenTab }) {
-  const { data, error, loading, reload } = useAccountData(getHoldings, accessToken, shown);
+/** What the reader holds at the connected brokers, or as typed on the Portfolio tab. `onInUse` is told true when there is something. */
+export default function HoldingsCard({ shown, accessToken, watchlist, onInUse, onSelect, onOpenTab }) {
+  const { data, error, loading, reload } = useAccountData(getHoldings, accessToken, shown, null, KEEP_MS);
   const refreshing = loading && Boolean(data || error);
   const [adding, run] = useOneRequest();
-  const [added, setAdded] = useState(null); // the last press: { symbol, message }
-  if (added && !shown) setAdded(null);
-  // Every change of the watchlist, here or elsewhere, begins by clearing its message.
-  const problem = added && added.message === watchlist.message ? added : null;
-  const add = (symbol) => run(async () => setAdded({ symbol, message: await onAdd(symbol) }));
+  // The last press of Add to list, as { symbol, message }. It is dropped when the reader opens another section, when the
+  // watchlist changes, here or elsewhere, which begins by clearing its message, and when the holdings were loaded again.
+  const [added, setAdded] = useState(null);
+  if (added && (!shown || added.message !== watchlist.message)) setAdded(null);
+  useEffect(() => { setAdded(null); }, [data]);
+  const add = (symbol) => run(async () => setAdded({ symbol, message: await watchlist.add(symbol) }));
   const canAdd = (symbol) => symbol && watchlist.rows && !watchlist.has(symbol);
 
-  const { source, total, currency, rows, notes } = data ? holdingsView(data) : NOT_LOADED;
+  const { source, total, currency, rows, notes, typedNote } = data ? holdingsView(data) : NOT_LOADED;
+  const hasRows = rows.length > 0;
+  useEffect(() => { if (hasRows) onInUse(true); }, [hasRows, onInUse]);
   const tab = { broker: 'trading', typed: 'portfolio' }[source];
-  const hasProblem = data?.broker.problems.length > 0;
+  const hasProblem = Boolean(data?.failure || data?.broker?.problems.length);
   const practice = rows.filter(({ isPaper }) => isPaper);
   const show = (row, index) => (
     // Two rows can have the same ticker, or none.
@@ -87,7 +88,7 @@ export default function HoldingsCard({ shown, accessToken, watchlist, onAdd, onS
       key={index}
       row={row}
       adding={adding}
-      problem={problem?.symbol === row.symbol ? problem.message : null}
+      problem={added?.symbol === row.symbol ? added.message : null}
       onAdd={canAdd(row.symbol) ? () => add(row.symbol) : null}
       onSelect={onSelect}
     />
@@ -118,6 +119,7 @@ export default function HoldingsCard({ shown, accessToken, watchlist, onAdd, onS
       ) : null}
       {hasProblem && !error ? <RetryButton onRetry={reload} /> : null}
       {source === 'broker' && !rows.length && !notes.length ? <p className="text-sm text-zinc-300">Your connected accounts hold nothing right now.</p> : null}
+      {typedNote ? <p className="mt-2 text-sm text-zinc-300">{typedNote} <button type="button" onClick={() => onOpenTab('portfolio')} className={`-my-3 ${LINK}`}>Open portfolio</button></p> : null}
       {rows.length ? (
         <div className={`mt-2 ${WIDE}`}>
           <table className="w-full text-sm text-zinc-100">
