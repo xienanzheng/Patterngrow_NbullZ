@@ -1,6 +1,6 @@
 import { BrokerError, cleanText } from './errors.js';
 import { number } from './numbers.js';
-import { checkCash, checkHeld, oldPriceProblem, oldPriceWarning, oldSince } from './orderRules.js';
+import { checkCash, checkHeld, oldPriceProblem, oldPriceWarning, oldSince, openPurchaseProblem } from './orderRules.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const WAIT_MS = 10_000;
@@ -78,18 +78,44 @@ function refuseOldPrice({ isPaper }, symbol, since) {
   if (!isPaper && since) throw new BrokerError('REFUSED', oldPriceProblem(symbol, since));
 }
 
-/** With real money, an order may not need shares or money that Alpaca would lend. */
+/** What an open purchase may still cost, or null when nobody knows. An option costs a hundred times its price, so that is null too. */
+function costOf(purchase) {
+  const { qty, limit_price, notional, filled_qty, filled_avg_price } = purchase;
+  const [shares, limit, amount, filled, paid] = [qty, limit_price, notional, filled_qty, filled_avg_price].map(number);
+  if (!['us_equity', 'crypto'].includes(purchase.asset_class) || filled === null) return null;
+  if (shares && limit) return limit * (shares - filled);
+  return amount && (paid || !filled) ? amount - filled * paid : null;
+}
+
+async function costOfOpenPurchases(ctx) {
+  const open = await askList(ctx, '/v2/orders?status=open&limit=500');
+  const costs = open.filter(({ side }) => side !== 'sell').map(costOf);
+  if (costs.includes(null)) throw new BrokerError('REFUSED', openPurchaseProblem('Alpaca'));
+  return costs.reduce((sum, cost) => sum + cost, 0);
+}
+
+/**
+ * With real money, an order may not need shares or money that Alpaca would lend, or that another open order needs.
+ * For a sale this gives the price of the shares, or null when Alpaca names none.
+ */
 async function refuseBorrowing(ctx, order, price) {
-  if (ctx.isPaper) return;
+  if (ctx.isPaper) return null;
   let problem;
+  let priceOfShares = null;
   if (order.side === 'sell') {
     const position = (await askList(ctx, '/v2/positions')).find(({ symbol }) => fromBroker(symbol) === order.symbol);
-    problem = checkHeld(order, position ? number(position.qty) : 0);
+    problem = position ? checkHeld(order, number(position.qty), number(position.qty_available)) : checkHeld(order, 0);
+    priceOfShares = number(position?.current_price);
   } else {
-    const { cash } = await ask(ctx, `${api(ctx)}/v2/account`);
-    problem = checkCash(order, price, number(cash));
+    // Before the cash, so that a purchase that is filled in between counts twice and is not left out.
+    const waiting = await costOfOpenPurchases(ctx);
+    const account = await ask(ctx, `${api(ctx)}/v2/account`);
+    const [cash, withoutLoan] = [account.cash, account.non_marginable_buying_power].map(number);
+    // Alpaca may have taken the open purchases off the second figure already. To count them twice is meant: the smaller result is the safe one.
+    problem = checkCash(order, price, cash === null || withoutLoan === null ? null : Math.min(cash, withoutLoan), { waiting });
   }
   if (problem) throw new BrokerError('REFUSED', problem);
+  return priceOfShares;
 }
 
 /** A pair of keys opens one account, so `accountId` is only for the brokers that have several. */
@@ -195,7 +221,7 @@ export default {
 
   /** Asked just before a real order goes out. */
   async checkFunds(ctx, _accountId, order, { price }) {
-    await refuseBorrowing(ctx, order, price);
+    return refuseBorrowing(ctx, order, price);
   },
 
   /** Only asked for market orders. */

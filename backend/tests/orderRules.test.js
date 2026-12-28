@@ -184,6 +184,26 @@ describe('an order that would borrow', () => {
     expect(checkCash(LIMIT, 105, -50)).toBe(noMoney('-$50.00'));
     expect(checkCash(LIMIT, 105, null)).toBe('The broker did not say how much cash this account has, so this order cannot be sent.');
   });
+
+  it('is a sale of shares that a sale still open may take', () => {
+    const sale = { ...LIMIT, side: 'sell' };
+    expect([10, 2].map((left) => checkHeld(sale, 10, left))).toEqual([null, null]);
+    for (const left of [1.999, 0, -4]) {
+      expect(checkHeld(sale, 10, left)).toBe('This order sells more AAPL than this account holds after the sales that are still open. This site sells no borrowed shares.');
+    }
+    expect(checkHeld(sale, 10, null)).toBe('The broker did not say how much AAPL this account holds, so this order cannot be sent.');
+  });
+
+  it('is a purchase that costs more than the cash after its fee and the purchases still open', () => {
+    expect(checkCash(LIMIT, 105, 300, { waiting: 100 })).toBeNull();
+    expect(checkCash(LIMIT, 105, 0.1 + 0.7 + 200, { waiting: 0.8 })).toBeNull(); // which leaves a hair less than 200 in binary fractions
+    expect(checkCash(LIMIT, 105, 299.99, { waiting: 100 })).toBe(
+      'This order costs more than this account has in cash, which is $199.99 after the purchases that are still open. This site sends no orders with borrowed money.');
+    expect(checkCash(LIMIT, 105, 201, { fees: 1 })).toBeNull();
+    expect(checkCash(LIMIT, 105, 200.99, { fees: 1 })).toBe(
+      'This order with its fee costs more than this account has in cash, which is $200.99. This site sends no orders with borrowed money.');
+    expect(checkCash(LIMIT, 105, null, { waiting: 100, fees: 1 })).toBe('The broker did not say how much cash this account has, so this order cannot be sent.');
+  });
 });
 
 describe('priceMoved', () => {

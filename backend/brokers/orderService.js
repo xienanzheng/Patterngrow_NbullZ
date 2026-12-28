@@ -18,6 +18,7 @@ const QUESTION_LIFE = 10 * MINUTE;
 const DAY = 24 * 60 * MINUTE;
 
 const REVIEW_AGAIN = 'Please review the order again.';
+const ANOTHER = 'Another order at this account went out less than two minutes ago, so nothing was sent. Please wait a moment and review the order again.';
 const UNKNOWN = { status: 'unknown', message: new BrokerError('UNKNOWN_OUTCOME').message };
 const NOT_ANSWERED = { status: 'refused', message: "The broker's question was not answered, so nothing was sent." };
 // What a broker says when it has certainly not placed an order.
@@ -99,6 +100,24 @@ async function requireWithinLimits(userId, orderId, value) {
   if (problem) throw new BrokerError('REFUSED', problem);
 }
 
+/**
+ * An order that is on its way, or went out a moment ago, may not have used up the cash or the shares at the broker yet.
+ * Two that are confirmed at the same moment may both end here. To let the earlier one go could let both go.
+ */
+async function requireNoOther(userId, { id, broker, account_id: accountId }) {
+  const { data, error } = await orders()
+    .select('status, confirmed_at')
+    .eq('user_id', userId)
+    .eq('broker', broker)
+    .eq('account_id', accountId)
+    .eq('is_paper', false)
+    .neq('id', id)
+    .in('status', ['sending', 'sent', 'waiting', 'unknown'])
+    .gte('confirmed_at', isoTime(Date.now() - SENDING_LIFE));
+  check(error);
+  if (data.some((other) => other.status === 'sending' || !isOlder(other.confirmed_at, MINUTE))) throw new BrokerError('REFUSED', ANOTHER);
+}
+
 async function tradingAccount(broker, accountId) {
   const account = (await broker.ask('listAccounts')).find((one) => one.id === accountId);
   if (!account) throw new BrokerError('NOT_FOUND', 'This account could not be found. It may belong to an earlier connection.');
@@ -158,9 +177,10 @@ export async function previewOrder(user, { broker: brokerId, accountId, ...typed
 
 /**
  * Everything that has to be true at the moment of sending. Gives the function that sends: `method` is 'place', or 'answer'
- * for the yes to a question. A market order gets its value anew.
+ * for the yes to a question. An order whose price is read anew gets its value anew.
  */
 async function prepare(userId, row, method) {
+  if (!row.is_paper) await requireNoOther(userId, row);
   const broker = await openBroker(userId, row.broker);
   const account = await tradingAccount(broker, row.account_id);
   // The reader may have connected another account since, and practice money must never become real.
@@ -173,16 +193,24 @@ async function prepare(userId, row, method) {
   const preview = { instrument, price, fees, ref: row.sealed_ref ? unseal(row.sealed_ref, refContext(userId, row.id)) : {} };
   if (!row.is_paper) requireRealOrders(userId, order);
 
+  let now = null;
   if (type === 'market') {
-    const now = await broker.ask('latestPrice', row.account_id, preview);
+    now = await broker.ask('latestPrice', row.account_id, preview);
     if (priceMoved(price, now)) {
       throw new BrokerError('REFUSED', now > 0
         ? `The price has moved by more than 1% since the preview, so nothing was sent. ${REVIEW_AGAIN}`
         : `The broker gave no price for ${symbol} just now, so nothing was sent. ${REVIEW_AGAIN}`);
     }
+    preview.price = now; // what checkFunds counts with
+  }
+  if (!row.is_paper) {
+    // Another order may have used the cash or the shares since. For a sale this may also tell what a share is worth now.
+    const priceOfShares = await broker.ask('checkFunds', row.account_id, order, preview);
+    now ??= priceOfShares;
+  }
+  if (now) {
     // Stored before the limits are checked, so that an order confirmed at the same time counts it too.
     row.value = orderValue(order, now);
-    preview.price = now; // what checkFunds counts with
     const { error } = await orders()
       .update({ value: row.value, updated_at: isoTime(Date.now()) })
       .eq('id', row.id)
@@ -191,7 +219,6 @@ async function prepare(userId, row, method) {
   }
   if (!row.is_paper) {
     await requireWithinLimits(userId, row.id, row.value);
-    await broker.ask('checkFunds', row.account_id, order, preview); // another order may have used the cash or the shares since
     requireRealOrders(userId, order); // again, because the market may have closed since
   }
   // Nothing may wait between this check and sending.
