@@ -437,3 +437,22 @@ My page and predictions:
 
 - [ ] **Step 1:** Failing tests, then the fixes, block by block, a commit after each.
 - [ ] **Step 2:** Lint, build, all tests. Look at the Trading page and My page at 360 px and 1280 px with a headless browser of your own.
+
+### Task 13: What the reviews of Tasks 8 and 12 left
+
+Short fixes on the pages, each with a test that fails before it where the logic can be tested without a page.
+
+**Files:** the ones named below and their tests. Nothing in `backend/brokers`, `backend/routes/broker.js` or `backend/sql`.
+
+1. My page, holdings: when every connected account is a practice account, the positions typed on the Portfolio tab are shown as well, first and with their own total. Practice money comes after them under its own heading, as it already does beside real accounts, and is never added to them.
+2. `home.js`: when one account gives no value for a stock that another account does value, the note says `1 holding has no value from one of your accounts, so it is not in the total.` A stock that no account can price keeps the sentence it has.
+3. `HoldingsCard.jsx`: while the holdings are asked for again, a short `Refreshing…` line is shown, so that an old sentence or old holdings are not taken for the answer. The reason for a refused add goes away when the page is left or the watchlist changes.
+4. `trading.js`, `latestOf`: an outcome that is `unknown` and has a `confirmedAt` gives way to the listed order when that one was confirmed later. One without a `confirmedAt` stays. Tests: unknown at 15:00 and a listed `sending` at 15:05; unknown without a time.
+5. Preferences: a save that is still waiting is sent before the reader is signed out, while the session is valid. Signing out waits for it at most two seconds.
+6. `GET /api/watchlist` puts the same time limit on its read as `GET /api/home/stocks`. The comment in `MyPage.jsx` about slow requests tells what is true now.
+7. `MyPage.jsx`: the stocks are loaded again after every change of the watchlist that was saved, also when the list itself could not be read again.
+8. `predictions.js`: when Twelve Data is the chosen source of prices, the refusal says `This site's price source does not list stock splits, so predictions cannot be saved.` and not to try again. The same is noted beside the setting in `.env.example`.
+9. `BrokerLinks.jsx` and `brokerLinks.js`: brokers without a link are kept once, with their own way of writing a share class (Interactive Brokers writes `BRK B`), and the copied text uses it.
+
+- [ ] **Step 1:** Failing tests, then the fixes, a commit for each group.
+- [ ] **Step 2:** Lint, build, all tests. Look at My page with a practice account beside typed positions, at 360 px and 1280 px, with a headless browser of your own.
