@@ -12,6 +12,7 @@ import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { LOADABLE_SYMBOL } from '../utils/symbolSearch.js';
 import { addTradingDays, tradingCalendar } from '../utils/tradingDays.js';
 import { gradePredictions, HORIZONS, summarise } from '../utils/userPredictions.js';
+import { QUERY_LIMIT_MS } from '../utils/within.js';
 
 const router = express.Router();
 
@@ -19,6 +20,9 @@ router.use(requireAuth, predictionsLimiter);
 
 const ROW_CAP = 200;
 const OPEN_CAP = 100;
+// A withdrawn call makes room for another and stays stored, so the open ones alone are no limit.
+const DAY_CAP = 100;
+const DAY_MS = 86_400_000;
 const PAGE_ROWS = 1000; // PostgREST can be set to give fewer in one answer
 const NOTE_LENGTH = 280;
 const HORIZON_NAMES = { 5: '1 week', 20: '1 month', 60: '3 month' };
@@ -104,8 +108,9 @@ async function saveResult(userId, id, result) {
   if (error) console.warn('Prediction result not saved:', error.message);
 }
 
+// Only for reading: a write that is given up may still have been saved.
 async function read(query) {
-  const { data, error } = await query;
+  const { data, error } = await query.abortSignal(AbortSignal.timeout(QUERY_LIMIT_MS));
   if (error) throw error;
   return data;
 }
@@ -162,11 +167,21 @@ router.get('/', async (req, res) => {
   }
 });
 
-/** What TimesFM says for the same number of days, or `null`. Only somebody who follows the stock may see it. */
-async function secondOpinionFor(userId, symbol, horizon) {
+// Yahoo restates earlier prices when a stock splits, and a saved forecast stays in the old shares. Its last price is the close
+// of its own day, a few cents of correction aside, unless the stock has split.
+const SAME_PRICE = 1.02;
+
+/**
+ * Whether TimesFM expects the stock above or below the last price of `history`, where the call starts, or `null`. A forecast
+ * from before the last two sessions is about other days. Only somebody who follows the stock may see it.
+ */
+async function secondOpinionFor(userId, symbol, horizon, history) {
   const [followed, opinion] = await Promise.all([isFollowedBy(userId, symbol), getSecondOpinion(symbol)]);
   if (!followed || opinion.status !== 'ok') return null;
-  const change = opinion.points[horizon - 1]?.value - opinion.lastClose;
+  const newest = history.filter(hasClose).slice(-2);
+  const madeAt = newest.find((bar) => sessionDate(bar) === opinion.asOf)?.close;
+  if (!madeAt || Math.max(madeAt / opinion.lastClose, opinion.lastClose / madeAt) > SAME_PRICE) return null;
+  const change = opinion.points[horizon - 1]?.value - newest.at(-1).close;
   return change > 0 ? 'up' : change < 0 ? 'down' : null;
 }
 
@@ -184,10 +199,18 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: `A note is text of up to ${NOTE_LENGTH} characters.` });
     }
 
-    const open = await calls().select('id').eq('user_id', req.user.id).is('withdrawn_at', null).is('graded_at', null);
-    if (open.error) throw open.error;
-    if (open.data.length >= OPEN_CAP) {
-      return res.status(400).json({ error: `You have ${open.data.length} open calls, and ${OPEN_CAP} is the most you can have. Withdraw one first.` });
+    const mine = () => calls().select('id').eq('user_id', req.user.id);
+    const [recent, open] = await Promise.all([
+      read(mine().gte('created_at', new Date(Date.now() - DAY_MS).toISOString())),
+      read(mine().is('withdrawn_at', null).is('graded_at', null)),
+    ]);
+    if (recent.length >= DAY_CAP) {
+      return res.status(400).json({
+        error: `You made ${recent.length} calls in the last 24 hours, and ${DAY_CAP} is the most you can make in that time. Withdrawn calls count too. Try again later.`,
+      });
+    }
+    if (open.length >= OPEN_CAP) {
+      return res.status(400).json({ error: `You have ${open.length} open calls, and ${OPEN_CAP} is the most you can have. Withdraw one first.` });
     }
 
     let history;
@@ -220,7 +243,7 @@ router.post('/', async (req, res) => {
       start_price: latest.close * sharesSince(splits, priceDate),
       target_date: addTradingDays(priceDate, horizonDays, tradingCalendar(history)),
       note: note.trim() || null,
-      second_opinion: await secondOpinionFor(req.user.id, symbol, horizonDays),
+      second_opinion: await secondOpinionFor(req.user.id, symbol, horizonDays, history),
     }).select().single();
     if (error?.code === '23505') {
       return res.status(409).json({ error: `You already have an open ${HORIZON_NAMES[horizonDays]} call on ${symbol}. Withdraw it first.` });
@@ -234,7 +257,8 @@ router.post('/', async (req, res) => {
 
 router.post('/:id/withdraw', async (req, res) => {
   try {
-    const { data: call, error } = await calls().select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+    const { data: call, error } = await calls().select('*').eq('id', req.params.id).eq('user_id', req.user.id)
+      .abortSignal(AbortSignal.timeout(QUERY_LIMIT_MS)).maybeSingle();
     // 22P02: the ID is no UUID, so no call has it.
     if (error && error.code !== '22P02') throw error;
     if (!call) return res.status(404).json({ error: 'This call no longer exists.' });
