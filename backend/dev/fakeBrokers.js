@@ -177,7 +177,7 @@ function signIn({ register, authorize, token, seconds, iss }) {
 const requireToken = (refusal) => (req, res, next) => (req.get('Authorization') === `Bearer ${TOKEN}` ? next() : res.status(401).json(refusal));
 
 function moomoo(book) {
-  const questions = new Map(); // the orders that wait for a yes
+  const questions = new Map(); // the order behind each question. It stays after the yes, so that a second yes counts as a second order
   const stocks = (row) => ({ body: { code_list: codes } }, res, name) => res.json({ ret_code: 0, ret_msg: 'success', data: { [name]: codes.map(row) } });
   const no = (res, errmsg) => res.json({ s: 'error', errcode: 1, errmsg, need_order_confirm: false });
   const toOrder = ({ id, symbol, side, quantity, type, limitPrice, isOpen, at }) => ({
@@ -217,7 +217,6 @@ function moomoo(book) {
   });
   router.post('/accounts/:account/order_confirm', ({ body: { confirm_id: id } }, res) => {
     const order = questions.get(id);
-    questions.delete(id);
     return order ? take(order, res) : no(res, 'This question is not open any more.');
   });
   router.delete('/accounts/:account/orders/:id', (req, res) => (book.cancel(req.params.id) ? res.json({ s: 'ok' }) : no(res, 'This order is not open.')));

@@ -207,6 +207,8 @@ it.each([
 });
 
 describe('a broker that asks first', () => {
+  const isYes = (url) => String(url).endsWith('/order_confirm');
+
   it('moomoo gets the order after one yes, and only once', async () => {
     await byName.moomoo.connect();
     const { id } = await reviewed('moomoo', 'ASKS');
@@ -218,6 +220,25 @@ describe('a broker that asks first', () => {
     expect(await twice(() => answer(question))).toEqual(['sending', 'sent']);
     expect(await answer(question)).toMatchObject(SENT);
     expect(practice.orders).toEqual([expect.objectContaining({ symbol: 'US.ASKS', quantity: 2 })]);
+
+    // One order proves one yes only because the practice server counts each yes: the same one again is a second order.
+    await realFetch(...fetch.mock.calls.find(([url]) => isYes(url)));
+    expect(practice.orders).toHaveLength(2);
+  });
+
+  it('moomoo gets the order once when the connection is lost after the yes', async () => {
+    await byName.moomoo.connect();
+    const { id } = await reviewed('moomoo', 'ASKS');
+    const question = await confirm(id);
+    const ask = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, init) => {
+      const response = await ask(url, init);
+      if (isYes(url)) throw new TypeError('fetch failed');
+      return response;
+    });
+    expect(await answer(question)).toMatchObject(LOST);
+    expect(await answer(question)).toMatchObject(LOST);
+    expect(practice.orders).toHaveLength(1);
   });
 
   it('SnapTrade has an order that waits for a yes in the app of the broker', async () => {
