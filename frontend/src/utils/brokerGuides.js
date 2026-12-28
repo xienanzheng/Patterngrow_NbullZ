@@ -111,7 +111,7 @@ const lookAtDraft = (...askForOne) => ({
     step('Open IBKR Mobile, tap the Portfolio icon in the bar at the bottom, and open the AI Instructions tab. If you do not see the tab, swipe the row of tabs sideways.', null, 'phone'),
     step('Open Portfolio in IBKR Desktop and choose the AI Instructions tab.', null, 'desktop'),
     step('In the layout called Mosaic, press the + icon in the Activity panel and add AI Instructions.', null, 'workstation'),
-    step('Compare every line of the draft with what you wanted: the company, buy or sell, the number of shares, Limit or Market, and the price. Day means the order is for today only, and GTC means it stays open until you cancel it.'),
+    step('Compare every line of the draft with what you wanted: the company, buy or sell, the number of shares, Limit or Market, and the price. Day means the order is for one trading day, and GTC means it stays open until you cancel it.'),
     step('If anything is wrong, or you were only trying this out, press Reject. That removes the draft.'),
     step('Only if you want the order to go out for real, press Review & Submit. If an order form opens first, check it once more before you send it.'),
     step('You can also do nothing. A draft that you do not submit ends by itself after 7 days.'),

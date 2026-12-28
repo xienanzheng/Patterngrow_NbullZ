@@ -88,7 +88,7 @@ export function outcomeOf(order, broker) {
 
 const LATER = {
   waiting: () => "This only goes through if you approve it in your broker's app. What became of it is shown there.",
-  drafted: (broker) => `This is only ordered if you submit it at ${broker} within 7 days. What became of it is shown there.`,
+  drafted: (broker) => `This is only ordered if you submit it at ${broker} within 7 days of saving it. What became of it is shown there.`,
   question: () => 'Nothing has been sent yet.',
 };
 

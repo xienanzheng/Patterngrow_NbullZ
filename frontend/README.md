@@ -15,6 +15,6 @@ npm run build        # production build (Vercel uses this)
 npm run preview      # preview production build locally
 ```
 
-Environment variables are defined in `.env.example` and loaded by Vite. Ensure the backend is running on `VITE_API_BASE_URL` (defaults to `http://localhost:4000`).
+Environment variables are defined in `.env.example` and loaded by Vite. Leave `VITE_API_BASE_URL` empty on your computer and run the backend at port 4000: Vite passes `/api` on to it.
 
 Refer to the repository root `README.md` for full-stack setup and deployment instructions.

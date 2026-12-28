@@ -224,7 +224,7 @@ describe('what happened to an order', () => {
   // The site never learns what became of a draft, or of an order that waited, and the list keeps them for weeks.
   it('in the list of earlier orders: words that stay true after the reader has been at the broker', () => {
     const line = (status) => listedLine({ ...order, status, confirmedAt: '2026-12-28T15:00:00.000Z', isPaper: false }, 'Interactive Brokers');
-    expect(line('drafted')).toBe('This is only ordered if you submit it at Interactive Brokers within 7 days. What became of it is shown there.');
+    expect(line('drafted')).toBe('This is only ordered if you submit it at Interactive Brokers within 7 days of saving it. What became of it is shown there.');
     expect(line('waiting')).toBe("This only goes through if you approve it in your broker's app. What became of it is shown there.");
     expect(line('question')).toBe('Nothing has been sent yet.');
     for (const status of ['sent', 'refused', 'declined', 'unknown', 'sending']) expect(line(status)).toBeNull();

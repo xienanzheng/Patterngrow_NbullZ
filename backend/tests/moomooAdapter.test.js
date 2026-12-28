@@ -516,6 +516,7 @@ describe('place', () => {
     // What looks like an address or a key can also be the order itself, and then the reader would not see what the yes is for.
     ['with an order that looks like a password and a host', 'Buy:100@US.AAPL is far from the last price. Do you want to continue?', null],
     ['with an order that looks like a path and a query', 'Sell/short?Type=short of US.AAPL. Do you want to continue?', null],
+    ['with a link right before Chinese words', '详情见https://www.moomoo.com/risk，此订单将卖出您的全部持仓，是否继续？', '详情见 ，此订单将卖出您的全部持仓，是否继续？'],
     ['with a link', 'This fund is risky, see https://www.moomoo.com/test-risk for more. Continue?', 'This fund is risky, see for more. Continue?'],
     ['that comes at the end of a long text', `${'This fund is risky. '.repeat(20)}Do you want to continue?`, null],
   ])('offers a yes only to a question that is shown as a whole: one %s', async (_name, errmsg, question) => {

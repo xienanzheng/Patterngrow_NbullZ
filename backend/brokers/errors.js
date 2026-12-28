@@ -64,7 +64,7 @@ const oneLine = (text) => text.replace(/[\s\p{C}]+/gu, ' ').trim(); // \p{C}: co
 const wordsOf = (value) => (typeof value !== 'string' ? '' : value
   .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
   .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
-  .replace(/(?:https?:\/\/|www\.)\S+/gi, ' '));
+  .replace(/(?:https?:\/\/|www\.)[!-~]+/gi, ' ')); // only the characters of an address: Chinese words can follow it without a space
 
 /** A broker's own words as plain text on one line, short, without web addresses and without anything that looks like a key, token or ID. */
 export function cleanText(value) {
