@@ -57,12 +57,12 @@ const onlyAccount = async () => {
   expect(accounts).toHaveLength(1);
   return accounts[0];
 };
-const preview = async (broker, symbol) => {
+const preview = async (broker, order) => {
   const { id: accountId } = await onlyAccount();
-  return send('post', '/orders/preview', { broker, accountId, symbol, side: 'buy', quantity: '2', type: 'limit', limitPrice: '99.5' });
+  return send('post', '/orders/preview', { broker, accountId, side: 'buy', quantity: '2', type: 'limit', limitPrice: '99.5', ...order });
 };
 const reviewed = async (broker, symbol) => {
-  const res = await preview(broker, symbol);
+  const res = await preview(broker, { symbol });
   expect([res.status, res.body.error]).toEqual([201, undefined]);
   expect(practice.orders).toEqual([]);
   return res.body.order;
@@ -187,6 +187,23 @@ describe.each(BROKERS)('$name', ({ broker, connect, isPaper, spelled, ends, lost
     expect(await confirm(id)).toMatchObject(refused);
     expect(practice.orders).toEqual([]);
   });
+});
+
+// A draft at Interactive Brokers is not an order yet, so it takes no shares.
+it.each([
+  ['Alpaca, real money', 'This order sells more AAPL than this account holds after the sales that are still open. This site sells no borrowed shares.'],
+  ['SnapTrade', 'This order sells more AAPL than this account holds after the sales that are still open or not counted yet. This site sells no borrowed shares.'],
+  ['moomoo', 'You can sell at most 2 shares of AAPL from this account. This site sells no borrowed shares.'],
+])('%s has fewer shares to sell while a sale is waiting', async (name, problem) => {
+  const { broker, connect } = byName[name];
+  await connect();
+  const sell = (quantity) => preview(broker, { symbol: 'AAPL', side: 'sell', quantity, limitPrice: '101' });
+  const { body: { order: first } } = await sell('8');
+  expect(await confirm(first.id)).toMatchObject(SENT);
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 60_000 }); // or the second one comes too soon after the first
+  const { body: { order: second, error } } = await sell('3');
+  expect(second ? (await confirm(second.id)).message : error).toBe(problem); // SnapTrade is asked for this only at the end
+  expect(practice.orders).toEqual([expect.objectContaining({ side: 'sell', quantity: 8 })]);
 });
 
 describe('a broker that asks first', () => {

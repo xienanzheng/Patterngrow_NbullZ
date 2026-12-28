@@ -51,7 +51,7 @@ The practice brokers are a small program that answers as Alpaca, SnapTrade, moom
 4. The page says that real accounts are only for people who are listed. Open **Is this your site?**, copy your user ID, put it in `BROKER_OWNER_IDS` and start the backend again.
 5. Press **Connect a broker**. The window of the practice brokers shows the made-up keys for Alpaca and SnapTrade. moomoo and Interactive Brokers need none.
 6. Look at that window. It must show a line for each request. If it stays empty, the site is not using the practice brokers, so stop and check `BROKER_TEST_SERVER`.
-7. Order something. Every stock costs 100 dollars there. A limit order works at any time. A market order in an account with "real" money works only while the US market is open.
+7. Order something. Each account there has 5,000 dollars and ten shares of AAPL, and every stock costs 100 dollars. Orders are never filled, so you can cancel each one. A limit order works at any time. A market order in an account with "real" money works only while the US market is open.
 
 Four made-up tickers show what happens when something goes wrong:
 
