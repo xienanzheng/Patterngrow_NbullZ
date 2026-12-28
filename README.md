@@ -74,13 +74,13 @@ SUPABASE_ANON_KEY=anon-public-key
 SUPABASE_SERVICE_KEY=service-role-key
 VITE_SUPABASE_URL=https://your-project.supabase.co
 VITE_SUPABASE_ANON_KEY=anon-public-key
-VITE_API_BASE_URL=http://localhost:4000
+VITE_API_BASE_URL=
 ALLOWED_ORIGINS=http://localhost:5173
 SEC_CONTACT=
 ```
 
 - `SUPABASE_SERVICE_KEY` is required only by the backend for authenticated account features.
-- `VITE_*` variables are consumed by the Vite dev server.
+- `VITE_*` variables are consumed by the Vite dev server. Leave `VITE_API_BASE_URL` empty on your computer, because Vite passes `/api` on to the backend at port 4000.
 - `SEC_CONTACT` (server only) turns on company figures from SEC filings. Without it, market cap, P/E, earnings and revenue are mostly blank. The SEC asks automated clients to say how to reach their operator, so set it to an e-mail address you read. It is sent to sec.gov in the `User-Agent` header and nowhere else; it is never logged or returned. Without it no request goes to the SEC. Keep the value out of the repository. The ticker list is cached for 24 hours and company figures for 12, with at most 5 requests a second, per server instance.
 - The assistant uses the reader's own OpenAI or Google key, entered on its page. The server has none: anybody with an account could spend it. `OPENAI_API_KEY` and `GOOGLE_API_KEY` from an older setup are ignored and can be removed.
 

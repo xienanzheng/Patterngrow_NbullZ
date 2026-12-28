@@ -3,8 +3,8 @@ import { keepEarlier } from '../utils/home';
 
 /**
  * Loads something that belongs to the signed-in reader with `load(accessToken)`, each time its section is `shown`, and
- * again when `subject`, a text for what it is about, changes meanwhile. An answer that is younger than `keepMs` is not asked
- * for again then, only by `reload`. `data` is null until it has arrived, and stays when a later load fails; `error` is why
+ * again when `subject`, a text for what it is about, changes meanwhile. An answer that is younger than `keepMs` is then asked
+ * for again only once it is that old, or by `reload`. `data` is null until it has arrived, and stays when a later load fails; `error` is why
  * the last one did, and `loading` is true while one is out. An answer that is `missing` some parts keeps the earlier ones.
  * `setData` is for a change the server has already confirmed.
  */
@@ -36,8 +36,14 @@ export function useAccountData(load, accessToken, shown = true, subject = null, 
 
   // An answer that is on its way when the section is hidden is still kept.
   useEffect(() => {
-    const age = Math.abs(Date.now() - answeredAt.current); // the clock can have been set back
-    if (accessToken && shown && age >= keepMs) reload();
+    if (!accessToken || !shown) return undefined;
+    const wait = keepMs - Math.abs(Date.now() - answeredAt.current); // the clock can have been set back
+    if (wait <= 0) {
+      reload();
+      return undefined;
+    }
+    const timer = setTimeout(reload, wait);
+    return () => clearTimeout(timer);
   }, [accessToken, shown, subject, keepMs, reload]);
 
   return { data, error, loading, reload, setData };

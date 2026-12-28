@@ -340,7 +340,7 @@ Every real order is checked against the cash and the shares in the account just 
 - Modify: `backend/brokers/orderService.js`, `orderRules.js`, `alpaca.js`, `snaptrade.js`
 - Test: `backend/tests/orderService.test.js`, `orderRules.test.js`, `alpacaAdapter.test.js`, `snaptradeAdapter.test.js`
 
-**One at a time.** Right after a real order is claimed, for `confirmOrder` and `answerOrder`, and before any broker is asked: look for another real order of this user at the same broker and account that is `sending` and was confirmed in the last two minutes, or that is `sent`, `waiting` or `unknown` and was confirmed in the last minute. If there is one, this order is `refused` with `Another order at this account went out less than two minutes ago, so nothing was sent. Please wait a moment and review the order again.` Two that are confirmed at the same moment may both be refused; never decide by comparing times. A `drafted` order does not count.
+**One at a time.** Right after a real order is claimed, for `confirmOrder` and `answerOrder`, and before any broker is asked: look for another real order of this user at the same broker and account that is `sending` and was confirmed in the last two minutes, or that became `sent`, `waiting` or `unknown` in the last minute. If there is one, this order is `refused` with `Another order at this account went out less than three minutes ago, so nothing was sent. Please wait a moment and review the order again.` Two that are confirmed at the same moment may both be refused; never decide by comparing times. A `drafted` order does not count.
 
 **Alpaca, `checkFunds`.** A sale compares with `qty_available` of the position ("total number of shares available minus open orders"). A purchase compares with the smaller of `cash` and `non_marginable_buying_power`, less what the open purchases in `GET /v2/orders?status=open&limit=500` still have to pay: `limit_price` times the shares not yet filled, or `notional` less what has been filled. An open purchase whose cost cannot be told (a market or stop order without a limit), or a figure that is missing or not a number, refuses the order: `Another purchase is still open at Alpaca, and its cost is not known yet. Nothing was sent. Please review the order again when it has filled.` or the existing sentence for a missing figure. Do not subtract twice for a figure that Alpaca has already reduced on purpose: the smaller result is the safe one, and a comment says so.
 
@@ -382,7 +382,7 @@ SnapTrade:
 13. A refused limit price is followed only by the warning about the price's age, not by the one about cash (`orderService.js`).
 
 moomoo:
-14. A question that `cleanText` would shorten is not offered for a yes. The order is `refused` with `moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.`
+14. A question that `cleanText` would shorten is not offered for a yes. The order is `refused` with `moomoo asked a question that cannot be shown here in full. Nothing was sent. Place this order in the moomoo app.`
 15. The advice for missing permissions also names Market Quote.
 
 Interactive Brokers:

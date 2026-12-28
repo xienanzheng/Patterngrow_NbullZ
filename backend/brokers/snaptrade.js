@@ -343,7 +343,7 @@ export default {
       const [quantity, price, averageCost] = [units, lastKnown, costOfOne].map(number);
       const [value, cost] = [times(quantity, price), times(quantity, averageCost)];
       const gain = value === null || cost === null ? null : value - cost;
-      const isUs = currency === 'USD' && isUsListing(instrument); // elsewhere the same ticker can be another company
+      const isUs = (currency ?? instrument.currency) === 'USD' && isUsListing(instrument); // elsewhere the same ticker can be another company
       return {
         symbol: isUs ? fromBroker(instrument.symbol) : null,
         name: cleanText(instrument.description) || (isUs ? null : cleanText(instrument.symbol)),

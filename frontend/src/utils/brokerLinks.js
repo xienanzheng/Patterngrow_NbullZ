@@ -53,5 +53,5 @@ export function ownAppWords(name) {
 /** The order in words, for the reader to copy into another app. `ticker` is as that app writes it. */
 export function orderText({ side, quantity, type, limitPrice }, ticker) {
   const price = type === 'limit' ? `, limit ${formatPrice(limitPrice, 'USD')}` : ' at the market price';
-  return `${sideWords(side)} ${formatNumber(quantity)} ${quantity === 1 ? 'share' : 'shares'} of ${ticker}${price}, good for today only`;
+  return `${sideWords(side)} ${formatNumber(quantity)} ${quantity === 1 ? 'share' : 'shares'} of ${ticker}${price}, good for one trading day`;
 }

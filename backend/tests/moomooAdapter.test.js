@@ -513,13 +513,17 @@ describe('place', () => {
   it.each([
     ['with a stock and its price', PRICED, PRICED],
     ['of 300 characters', LONG, LONG], ['of 301', `${LONG}!`, null], ['of 300 and the tags around them', `<p>${LONG}</p>`, LONG],
+    // What looks like an address or a key can also be the order itself, and then the reader would not see what the yes is for.
+    ['with an order that looks like a password and a host', 'Buy:100@US.AAPL is far from the last price. Do you want to continue?', null],
+    ['with an order that looks like a path and a query', 'Sell/short?Type=short of US.AAPL. Do you want to continue?', null],
+    ['with a link', 'This fund is risky, see https://www.moomoo.com/test-risk for more. Continue?', 'This fund is risky, see for more. Continue?'],
     ['that comes at the end of a long text', `${'This fund is risky. '.repeat(20)}Do you want to continue?`, null],
   ])('offers a yes only to a question that is shown as a whole: one %s', async (_name, errmsg, question) => {
     answers[PLACE] = json({ ...QUESTION, errmsg });
     answers[CONFIRM] = answers[PLACE];
     for (const ask of [place, () => moomoo.answer(ctx, ACCOUNT_ID, { code: 'US.AAPL', confirmId: 'test-confirm-0' }, ORDER_ID)]) {
       if (question) expect(await ask()).toMatchObject({ status: 'question', question });
-      else expect(await failure(ask())).toEqual(withCode('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.'));
+      else expect(await failure(ask())).toEqual(withCode('REFUSED', 'moomoo asked a question that cannot be shown here in full. Nothing was sent. Place this order in the moomoo app.'));
     }
   });
 

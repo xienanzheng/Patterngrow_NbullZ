@@ -95,10 +95,10 @@ describe('the card about the own app of a broker', () => {
 
 describe('the order as text to copy', () => {
   it('names side, shares, ticker, price and how long it is good for', () => {
-    expect(orderText({ side: 'buy', quantity: 10, type: 'limit', limitPrice: 580 }, 'BRKB')).toBe('Buy 10 shares of BRKB, limit $580.00, good for today only');
-    expect(orderText({ side: 'sell', quantity: 1, type: 'limit', limitPrice: 0.1234 }, 'ABC')).toBe('Sell 1 share of ABC, limit $0.1234, good for today only');
-    expect(orderText({ side: 'sell', quantity: 1200, type: 'market', limitPrice: null }, 'BRK/B')).toBe('Sell 1,200 shares of BRK/B at the market price, good for today only');
+    expect(orderText({ side: 'buy', quantity: 10, type: 'limit', limitPrice: 580 }, 'BRKB')).toBe('Buy 10 shares of BRKB, limit $580.00, good for one trading day');
+    expect(orderText({ side: 'sell', quantity: 1, type: 'limit', limitPrice: 0.1234 }, 'ABC')).toBe('Sell 1 share of ABC, limit $0.1234, good for one trading day');
+    expect(orderText({ side: 'sell', quantity: 1200, type: 'market', limitPrice: null }, 'BRK/B')).toBe('Sell 1,200 shares of BRK/B at the market price, good for one trading day');
     const { ticker } = brokerLinks('BRK-B', 'Berkshire Hathaway Inc.').find(({ broker }) => broker === 'Interactive Brokers');
-    expect(orderText({ side: 'buy', quantity: 1, type: 'limit', limitPrice: 580 }, ticker)).toBe('Buy 1 share of BRK B, limit $580.00, good for today only');
+    expect(orderText({ side: 'buy', quantity: 1, type: 'limit', limitPrice: 580 }, ticker)).toBe('Buy 1 share of BRK B, limit $580.00, good for one trading day');
   });
 });

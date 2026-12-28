@@ -86,6 +86,15 @@ export function outcomeOf(order, broker) {
   return { title: `${what}: ${orderWords(order)}, ${termsWords(order, 'USD')}`, lines: lines.filter(Boolean) };
 }
 
+const LATER = {
+  waiting: () => "This only goes through if you approve it in your broker's app. What became of it is shown there.",
+  drafted: (broker) => `This is only ordered if you submit it at ${broker} within 7 days. What became of it is shown there.`,
+  question: () => 'Nothing has been sent yet.',
+};
+
+/** What the list of earlier orders says under one that was not finished. This site never learns what became of it at the broker. */
+export const listedLine = ({ status }, broker) => LATER[status]?.(broker) ?? null;
+
 const ASK_EVERY_MS = 3000;
 const GIVE_UP_MS = 2 * 60_000;
 const PREVIEW_MS = 5 * 60_000 + 3 * ASK_EVERY_MS; // the longest that a preview can wait for its yes, and the two looks after that

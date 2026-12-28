@@ -248,9 +248,10 @@ describe('listPositions', () => {
     answers[POSITIONS] = json({ results: [
       abroad('VOD.L', 'VOD', 'GBP', 'Vodafone Group'), abroad('BRK.B', 'BRK.B', 'USD', 'Berkshire Hathaway Inc. Class B'), abroad('VUSD.L', 'VUSD', 'USD', 'Vanguard S&P 500 UCITS ETF'),
       abroad('T', 'T', 'CAD', null), abroad('AAPL', 'AAPL', undefined, 'Apple Inc.'),
+      position({ instrument: { ...named('MSFT', 'stock', 'Microsoft Corp.'), currency: undefined }, currency: null }),
     ] });
     expect((await snaptrade.listPositions(ctx, ACCOUNT_ID)).rows.map(({ symbol, name, currency }) => [symbol, name, currency])).toEqual([
-      [null, 'Vodafone Group', 'GBP'], ['BRK-B', 'Berkshire Hathaway Inc. Class B', 'USD'], [null, 'Vanguard S&P 500 UCITS ETF', 'USD'], [null, 'T', 'CAD'], [null, 'Apple Inc.', null],
+      [null, 'Vodafone Group', 'GBP'], ['BRK-B', 'Berkshire Hathaway Inc. Class B', 'USD'], [null, 'Vanguard S&P 500 UCITS ETF', 'USD'], [null, 'T', 'CAD'], ['AAPL', 'Apple Inc.', null], [null, 'Microsoft Corp.', null],
     ]);
   });
 

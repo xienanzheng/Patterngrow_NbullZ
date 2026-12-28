@@ -58,19 +58,21 @@ const ADDRESSES = [
 ];
 const NAMED_SECRET = /(?<![\w-])[\w-]*(?:code|token|key)=\S*/gi;
 
-/** A broker's own words as plain text on one line, without web addresses and without anything that looks like a key, token or ID. */
-export function plainText(value) {
-  if (typeof value !== 'string') return '';
-  const text = value
-    .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
-    .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
-    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ');
-  return ADDRESSES.reduce((left, address) => left.replace(address, ' '), text)
+const oneLine = (text) => text.replace(/[\s\p{C}]+/gu, ' ').trim(); // \p{C}: control and invisible characters, some of which the database cannot store
+
+/** A broker's own words without tags and links. */
+const wordsOf = (value) => (typeof value !== 'string' ? '' : value
+  .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
+  .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity])
+  .replace(/(?:https?:\/\/|www\.)\S+/gi, ' '));
+
+/** A broker's own words as plain text on one line, short, without web addresses and without anything that looks like a key, token or ID. */
+export function cleanText(value) {
+  const text = ADDRESSES.reduce((left, address) => left.replace(address, ' '), wordsOf(value))
     .replace(NAMED_SECRET, ' ')
-    .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)) // no word has 20 letters
-    .replace(/[\s\p{C}]+/gu, ' ') // \p{C}: control and invisible characters, some of which the database cannot store
-    .trim();
+    .replace(/[\w.+/=-]{20,}/g, (run) => (/\d|[a-z]{20}/i.test(run) ? ' ' : run)); // no word has 20 letters
+  return oneLine(text).slice(0, 300).toWellFormed();
 }
 
-/** The same, as short as the reader sees it. */
-export const cleanText = (value) => plainText(value).slice(0, 300).toWellFormed();
+/** Whether cleanText gives all the words of a broker, apart from links. What it takes for an address or a key can be part of the order. */
+export const isWhole = (value) => cleanText(value) === oneLine(wordsOf(value));

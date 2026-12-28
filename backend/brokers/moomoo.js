@@ -1,5 +1,5 @@
 import { brokerAddress } from './address.js';
-import { BrokerError, cleanText, logCause, plainText } from './errors.js';
+import { BrokerError, cleanText, isWhole, logCause } from './errors.js';
 import { money, number } from './numbers.js';
 import { isOver, noBorrowing, oldPriceWarning, oldSince, orderValue, roomFor } from './orderRules.js';
 import { has, isText, ownPage, refuseOldPrice } from './shared.js';
@@ -102,10 +102,9 @@ async function send(ctx, path, body, ref) {
   const { s, d, errcode, errmsg, need_order_confirm: asks, confirm_id: confirmId, jump_url: page } = answer;
   if (asks === true) {
     if (!isText(confirmId)) throw stop('UNKNOWN_OUTCOME');
-    const question = cleanText(errmsg);
-    // The part that is cut off may be what the reader would say yes to.
-    if (question !== plainText(errmsg)) throw stop('REFUSED', 'moomoo asked a question that is too long to show here. Nothing was sent. Place this order in the moomoo app.');
-    return { status: 'question', question: question || 'moomoo wants you to confirm this order once more, and gave no reason.', ref: { ...ref, confirmId } };
+    // The part that is missing may be what the reader would say yes to.
+    if (!isWhole(errmsg)) throw stop('REFUSED', 'moomoo asked a question that cannot be shown here in full. Nothing was sent. Place this order in the moomoo app.');
+    return { status: 'question', question: cleanText(errmsg) || 'moomoo wants you to confirm this order once more, and gave no reason.', ref: { ...ref, confirmId } };
   }
   if (page) {
     const url = ownPage(page, HOSTS); // where the reader finishes the order

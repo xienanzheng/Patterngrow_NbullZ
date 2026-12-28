@@ -32,7 +32,7 @@ The practice brokers are a small program that answers as Alpaca, SnapTrade, moom
 **Use a second sign-in for this, not your own.** The site on your computer uses the same database as the live site, unless you gave it another one. If you connect a practice broker with your own sign-in, it takes the place of your real connection. If new sign-ups are off, use a second Supabase project instead, with [all the tables](../README.md#supabase-configuration-checklist).
 
 1. Make the tables. In Supabase, open the SQL editor. Copy the whole text of each of these files into it and press **Run**, one after the other: `backend/sql/user_preferences.sql`, `backend/sql/my_page.sql` and `backend/sql/broker_accounts.sql`. You can do this while the earlier version of the site is live, because that version keeps working on the new tables. Each file is safe to run again. If the last one says that `broker_connections` does not exist, run `backend/sql/features.sql` and then that file again.
-2. Put these lines in `backend/.env`. After `BROKER_ENCRYPTION_KEY=` comes the text that the command `openssl rand -base64 32` prints. Make a new one for your computer, and do not copy the one of the live site. `BROKER_OWNER_IDS` stays empty until step 5.
+2. Put these lines in `backend/.env`. After `BROKER_ENCRYPTION_KEY=` comes the text that the command `openssl rand -base64 32` prints. Make a new one for your computer, and do not copy the one of the live site. `BROKER_OWNER_IDS` stays empty until step 5. In `frontend/.env`, `VITE_API_BASE_URL` stays empty, or you end on a page that does not exist when you come back from moomoo or Interactive Brokers.
 
    ```
    BROKER_ENCRYPTION_KEY=
@@ -52,7 +52,10 @@ The practice brokers are a small program that answers as Alpaca, SnapTrade, moom
 
 4. Open `http://localhost:5173/dashboard?tab=trading` in a private window and sign in with the second sign-in. The address has to start with `localhost`. In an ordinary window you may still be signed in as yourself, and opening the page as yourself can be enough to change the Alpaca connection that you saved on the live site.
 5. The page says that real accounts are only for people who are listed. Open **Is this your site?**, press **Copy my user ID**, put the ID in `BROKER_OWNER_IDS`, start the backend again and reload the page.
-6. Press **Connect a broker**. For each broker you want to try, make the choice in this table, press **Show the steps** under the title, and go straight to the part in the last column. The other steps are for the real broker. The window of the practice brokers shows the made-up keys. For the next broker press **All choices**.
+6. Look at the window of the backend. If it warns that this server asks the real brokers, stop and correct `BROKER_TEST_SERVER`.
+7. Press **Connect a broker**. Begin with Alpaca, and then look at the window of the practice brokers. It must show a line for each request. If it stays empty, the site is not using them, so stop and check `BROKER_TEST_SERVER`. Never sign in at a real page of moomoo or Interactive Brokers during this practice.
+
+   For each broker you want to try, make the choice in this table, press **Show the steps** under the title, and go straight to the part in the last column. The other steps are for the real broker. The window of the practice brokers shows the made-up keys. For the next broker press **All choices**.
 
    | Broker | Which broker do you use? | Title | What to do there |
    | --- | --- | --- | --- |
@@ -61,7 +64,6 @@ The practice brokers are a small program that answers as Alpaca, SnapTrade, moom
    | moomoo | **moomoo** | Connect moomoo to this site | Press **Continue to moomoo**. You come back at once |
    | Interactive Brokers | **Interactive Brokers** | Connect Interactive Brokers to this site | Press **Continue to Interactive Brokers**. You come back at once |
 
-7. Look at the window of the practice brokers. It must show a line for each request. If it stays empty, the site is not using them, so stop and check `BROKER_TEST_SERVER`.
 8. Order something. Each account there has 5,000 dollars and ten shares of AAPL, and every stock costs 100 dollars. Orders are never filled, so you can cancel them, except `ASKS` at SnapTrade. A limit order works at any time. A market order in an account with "real" money works only while the US market is open.
 
 Four made-up tickers show what happens when something goes wrong:
@@ -87,7 +89,7 @@ When you are done, press **Disconnect** beside each broker, press it again when 
 - Set `BROKER_ENCRYPTION_KEY`, `LIVE_ORDERS` and `IBKR_DRAFTS` back to empty. Otherwise the site on your computer could change a connection of the live site, and real orders and drafts could go out.
 - If you raised `ORDER_DAILY_MAX_USD`, put the old number back.
 
-**Connect your real accounts on the live site, not from your computer.** There is one connection for each sign-in and broker, and it opens only with the key it was saved with. So a connection from your computer works only there, until you connect again on the live site. At Interactive Brokers each new connection also ends the other one. If you still want to do it from your computer, make a new `BROKER_ENCRYPTION_KEY` for it first.
+**Connect your real accounts on the live site, not from your computer.** There is one connection for each sign-in and broker, and it opens only with the key it was saved with. So a connection from your computer works only there, until you connect again on the live site. At Interactive Brokers each new connection also ends the other one.
 
 ### If the page still says that it is not set up
 
@@ -97,7 +99,7 @@ When you are done, press **Disconnect** beside each broker, press it again when 
 - **The key is missing or not right.** `BROKER_ENCRYPTION_KEY` is the whole text that `openssl rand -base64 32` prints: 44 characters that end in `=`, without quotes or spaces.
 - **The server has not read the key yet.** Start the backend again, or deploy again on the live site.
 
-The log of the server names which one is missing, the tables or the key. It does so once after each start, when somebody who is listed in `BROKER_OWNER_IDS` opens the Trading page. On your computer the log is the window of the backend, and on the live site it is in Vercel under **Logs**.
+The log of the server names which one is missing, the tables or the key. It does so once after each start, when somebody who is listed in `BROKER_OWNER_IDS` opens the Trading page. If you are not listed yet, do step 1 of [Connect your accounts, and only look](#3-connect-your-accounts-and-only-look) first. On your computer the log is the window of the backend, and on the live site it is in Vercel under **Logs**.
 
 ## The settings
 
@@ -145,7 +147,7 @@ Do this before you connect a real Alpaca account. The site keeps one Alpaca conn
 
 1. On the live site, press **Connect a broker**, choose **None yet, let me practise** and press **Show the steps**. An Alpaca practice account is free.
 2. Order one share with a limit far below the price, so that it is not filled.
-3. Find the order in the list on this site and on the website of Alpaca, and cancel it here.
+3. Find the order in the list on this site and on the website of Alpaca, and cancel it here. **Cancel** needs a second press too, when it says **Confirm?**.
 
 ### 3. Connect your accounts, and only look
 
@@ -188,7 +190,7 @@ Your first real orders are limit orders for one share.
 
 ### moomoo
 
-**Use limit orders until you have checked the time of the price.** The site reads the last price of regular hours, with the time that moomoo gives for it. See it once: with `LIVE_ORDERS` on and before 9:30 in New York, review a limit order for one share, and do not confirm it. It should say "This price is from", with a time on the last trading day. Only then can the site tell an old price from a new one, which a market order needs.
+**Use limit orders until you have checked the time of the price.** The site reads the last price of regular hours, with the time that moomoo gives for it. See it once, with `LIVE_ORDERS` on. On a trading day, between 8:00 and 9:30 in the morning in New York, review a limit order for one share of a stock that also trades before the opening, such as AAPL, and do not confirm it. It should say "This price is from", with the end of the trading day before. At a weekend this check proves nothing. Only then can the site tell an old price from a new one, which a market order needs.
 
 **A purchase needs US dollars.** The account must hold enough of them, because the site sends no order with borrowed money. Change money into US dollars in the moomoo app first.
 

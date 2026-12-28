@@ -7,7 +7,7 @@ import { changeDashboardUrl, readSignIn } from '../../frontend/src/utils/dashboa
 import { formatMoment } from '../../frontend/src/utils/format.js';
 import { oneAtATime } from '../../frontend/src/utils/oneRequest.js';
 import {
-  accountLabel, cancelledText, cancelProblem, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, missingOrders,
+  accountLabel, cancelledText, cancelProblem, chooseAccount, declineOrder, earlierOrders, EMPTY_FORM, followOrder, formAfter, latestOf, listedLine, missingOrders,
   moneyWords, orderWords, outcomeOf, readOrder, sendOrder, signInText, statusWords, termsWords, timeLeft, unfinishedOrder, whyBlocked,
 } from '../../frontend/src/utils/trading.js';
 
@@ -219,6 +219,15 @@ describe('what happened to an order', () => {
 
   it('not known, when a newer server gives a status that this page has no words for', () => {
     expect(outcome({ status: 'something new' })).toEqual({ title: 'Not known: Buy 10 AAPL, limit $190.00', lines: [NOT_KNOWN] });
+  });
+
+  // The site never learns what became of a draft, or of an order that waited, and the list keeps them for weeks.
+  it('in the list of earlier orders: words that stay true after the reader has been at the broker', () => {
+    const line = (status) => listedLine({ ...order, status, confirmedAt: '2026-12-28T15:00:00.000Z', isPaper: false }, 'Interactive Brokers');
+    expect(line('drafted')).toBe('This is only ordered if you submit it at Interactive Brokers within 7 days. What became of it is shown there.');
+    expect(line('waiting')).toBe("This only goes through if you approve it in your broker's app. What became of it is shown there.");
+    expect(line('question')).toBe('Nothing has been sent yet.');
+    for (const status of ['sent', 'refused', 'declined', 'unknown', 'sending']) expect(line(status)).toBeNull();
   });
 
   it('a market order has no price', () => {

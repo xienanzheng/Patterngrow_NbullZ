@@ -49,7 +49,7 @@ function Record({ summary }) {
           </div>
         ))}
       </dl>
-      <p className="mt-2 text-xs leading-relaxed text-zinc-400">{note} TimesFM is counted where it had a view when you made the call.</p>
+      <p className="mt-2 text-xs leading-relaxed text-zinc-400">{note} TimesFM is counted where it had a recent forecast when you made the call.</p>
     </>
   );
 }
