@@ -70,7 +70,13 @@ Good to know:
 - The practice brokers forget all orders when you stop them.
 - `BROKER_TEST_SERVER` only takes an `http` address at `localhost` or `127.0.0.1`. On Vercel it is always ignored.
 
-When you are done, press **Disconnect** beside each broker, remove the line `BROKER_TEST_SERVER` and start the backend again. To connect a real moomoo or Interactive Brokers account from your computer after that, first run `delete from public.broker_oauth_clients where redirect_uri like 'http://localhost%';` in the Supabase SQL editor. The site would otherwise introduce itself there with its made-up name.
+When you are done, press **Disconnect** beside each broker. Then change `backend/.env` and start the backend again:
+
+- Remove the line `BROKER_TEST_SERVER`. From then on the site on your computer talks to the real brokers.
+- Set `LIVE_ORDERS` and `IBKR_DRAFTS` back to empty. Real orders and drafts could go out otherwise.
+- If you raised `ORDER_DAILY_MAX_USD`, put the old number back.
+
+To connect a real account from your computer after that, follow [Switch it on, in this order](#switch-it-on-in-this-order) from step 2. The settings then go in `backend/.env`, and where it says redeploy, start the backend again. Before you connect moomoo or Interactive Brokers, run `delete from public.broker_oauth_clients where redirect_uri like 'http://localhost%';` in the Supabase SQL editor. The site would otherwise introduce itself there with its made-up name.
 
 ## The settings
 
