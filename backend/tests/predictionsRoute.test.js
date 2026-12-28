@@ -237,6 +237,21 @@ describe('POST /api/predictions', () => {
     expect(saves).toEqual([]);
   });
 
+  it('does not ask to try again when the chosen price source never lists splits', async () => {
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
+    globalThis.fetch.mockImplementation(twelveDataOnly);
+    const response = await make({ horizonDays: 5 });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      error: "This site's price source does not list stock splits, so predictions cannot be saved.", code: 'PROVIDER_UNAVAILABLE',
+    });
+    expect(saves).toEqual([]);
+    // Yahoo answers when Twelve Data has no prices, and its splits are known.
+    globalThis.fetch.mockImplementation(async (target) => (new URL(target).hostname === 'api.twelvedata.com' ? DOWN() : chart()));
+    expect((await make({ horizonDays: 5 })).status).toBe(201);
+  });
+
   it.each([
     ['BTC-USD', { to: '2026-12-26', zone: 'UTC', opensUtc: 0, weekends: true }, '2026-12-26', '2026-12-31'],
     ['7203.T', { to: '2026-12-25', zone: 'Asia/Tokyo', opensUtc: 0 }, '2026-12-25', '2027-01-01'],

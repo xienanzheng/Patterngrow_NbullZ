@@ -201,7 +201,10 @@ router.post('/', async (req, res) => {
     // nobody knows in which shares this price is.
     if (!history.splits) {
       return res.status(503).json({
-        error: 'It could not be checked whether this stock has split, so your call was not saved. Please try again shortly.', code: 'PROVIDER_UNAVAILABLE',
+        error: process.env.MARKET_DATA_PROVIDER === 'twelvedata'
+          ? "This site's price source does not list stock splits, so predictions cannot be saved."
+          : 'It could not be checked whether this stock has split, so your call was not saved. Please try again shortly.',
+        code: 'PROVIDER_UNAVAILABLE',
       });
     }
     // The browser says what is called. The price and the dates are looked up here, so nobody can call yesterday's move.

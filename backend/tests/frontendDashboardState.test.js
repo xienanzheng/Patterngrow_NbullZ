@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updatePreferences } from '../../frontend/src/services/api.js';
 import {
   ACCOUNT_DEFAULTS,
@@ -28,6 +28,7 @@ import {
   selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
+  signOutAfter,
   stillPending,
   stockToLoad,
   takeReturn,
@@ -305,6 +306,36 @@ describe('saving preferences', () => {
     await updatePreferences(page, 'made-up');
     vi.unstubAllGlobals();
     expect(fetchMock.mock.calls[0]).toEqual(['/api/user/preferences', expect.objectContaining({ method: 'PUT', keepalive: true, body: JSON.stringify(page) })]);
+  });
+});
+
+describe('signing out', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('waits for the save that is on its way, because it needs the session', async () => {
+    const signOut = vi.fn();
+    const done = signOutAfter(new Promise((resolve) => { setTimeout(resolve, 300); }), signOut);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(signOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signOut).toHaveBeenCalledTimes(1);
+    await done;
+  });
+
+  it('waits two seconds at most', async () => {
+    const signOut = vi.fn();
+    signOutAfter(new Promise(() => {}), signOut);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(signOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait when there is nothing to save', async () => {
+    const signOut = vi.fn();
+    await signOutAfter(null, signOut);
+    expect(signOut).toHaveBeenCalledTimes(1);
   });
 });
 

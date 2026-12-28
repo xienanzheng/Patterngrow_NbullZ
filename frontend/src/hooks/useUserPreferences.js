@@ -17,6 +17,7 @@ export function useUserPreferences(accessToken) {
   const [failure, setFailure] = useState(null);
   const [kept, setKept] = useState(null); // see accountKeeps
   const waitingRef = useRef(null); // the delayed save as { prefs, timer }, or null
+  const sendingRef = useRef(null); // the last save that was sent, a promise that never fails, or null
   const savedRef = useRef(null); // the settings of the last request, so the same ones are not sent again
   const pendingRef = useRef({}); // see preferencesToSave
   const tokenRef = useRef(accessToken);
@@ -60,15 +61,16 @@ export function useUserPreferences(accessToken) {
     pendingRef.current = { ...pendingRef.current, ...settings };
   }, []);
 
+  /** Sends the save that waits, if there is one, and gives the last save that was sent. */
   const send = useCallback(() => {
-    if (!waitingRef.current) return;
+    if (!waitingRef.current) return sendingRef.current;
     const { prefs, timer } = waitingRef.current;
     clearTimeout(timer);
     waitingRef.current = null;
     const body = preferencesToSave({ prefs, pending: pendingRef.current, last: savedRef.current });
-    if (!tokenRef.current || !body) return;
+    if (!tokenRef.current || !body) return sendingRef.current;
     savedRef.current = prefs;
-    updatePreferences(body, tokenRef.current)
+    sendingRef.current = updatePreferences(body, tokenRef.current)
       .then((answer) => {
         const keeps = accountKeeps(answer);
         if (keeps) pendingRef.current = stillPending(pendingRef.current, body);
@@ -79,6 +81,7 @@ export function useUserPreferences(accessToken) {
         savedRef.current = null;
         setFailure(NOT_SAVED);
       });
+    return sendingRef.current;
   }, []);
 
   const save = useCallback((prefs) => {
@@ -97,5 +100,5 @@ export function useUserPreferences(accessToken) {
     };
   }, [send]);
 
-  return { ...state, problem: failure ?? (kept === false ? NOT_KEPT : null), kept, save, giveAccount };
+  return { ...state, problem: failure ?? (kept === false ? NOT_KEPT : null), kept, save, send, giveAccount };
 }

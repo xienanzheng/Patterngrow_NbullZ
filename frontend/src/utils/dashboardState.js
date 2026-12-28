@@ -202,6 +202,14 @@ export function preferencesToSave({ prefs, pending, last }) {
   return nothingNew ? null : { ...pending, ...prefs };
 }
 
+const SIGN_OUT_WAIT_MS = 2000;
+
+/** Signs out when the save on its way has its answer, or after two seconds. Signing out ends the session that it needs. */
+export async function signOutAfter(saving, signOut) {
+  await Promise.race([saving, new Promise((resolve) => { setTimeout(resolve, SIGN_OUT_WAIT_MS); })]);
+  await signOut();
+}
+
 /** What is still pending after a save of `sent` succeeded: only what was changed again while it ran. */
 export function stillPending(pending, sent) {
   return Object.fromEntries(Object.entries(pending).filter(([name, value]) => value !== sent[name]));

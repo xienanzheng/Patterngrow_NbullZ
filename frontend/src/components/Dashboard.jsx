@@ -50,6 +50,7 @@ import {
   selectCompareView,
   selectInsightsView,
   shouldSavePreferences,
+  signOutAfter,
   stockToLoad,
 } from '../utils/dashboardState';
 import { DRAWING_TOOLS, loadDrawings, MAX_DRAWINGS, saveDrawings } from '../utils/drawings';
@@ -84,6 +85,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     problem: prefsProblem,
     kept: prefsKept,
     save: savePreferences,
+    send: sendPreferences,
     giveAccount,
   } = useUserPreferences(accessToken);
 
@@ -586,7 +588,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         actions={(
           <>
             {user ? <p className="hidden max-w-56 truncate text-sm text-zinc-300 md:block">{user.user_metadata?.full_name ?? user.email}</p> : null}
-            <button type="button" onClick={onSignOut} className={BUTTON}>Sign out</button>
+            <button type="button" onClick={() => signOutAfter(sendPreferences(), onSignOut)} className={BUTTON}>Sign out</button>
           </>
         )}
       >
