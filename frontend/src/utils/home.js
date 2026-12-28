@@ -147,7 +147,7 @@ export function holdingsView({ broker: atBrokers, typed, failure }) {
     notes: [
       failure ? `${atBrokers ? 'Positions typed on the Portfolio tab could not be loaded, so any that you have are missing here.'
         : 'What you hold at a connected broker could not be checked, so this is only what you typed on the Portfolio tab.'} ${failure}` : null,
-      ...problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`),
+      ...new Set(problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`)), // one for each kind of money
       practice.length ? (real.length ? 'Practice accounts are listed last and are not in the total.' : 'This is practice money.') : null,
       doubtful.length ? `The shares or cost you typed for ${doubtful.join(', ')} may be wrong, and so may the figures here. Open portfolio to check.` : null,
       notInTotal(counted.length - inDollars.length, 'is not given in US dollars', 'are not given in US dollars'),

@@ -574,6 +574,11 @@ describe('your holdings', () => {
     for (const isPaper of [false, null, undefined]) expect(countsTyped({ ...NO_BROKER, problems: down(isPaper) })).toBe(false);
   });
 
+  // The server gives it once for each kind of money.
+  it('tell the same trouble at one broker once', () => {
+    expect(view([], { problems: [...down(true), ...down(false)] }).notes).toEqual(['The holdings at Alpaca are not all here. Try again.']);
+  });
+
   it('say that typed positions are left out also when the real account does not answer', () => {
     expect(view([], { accounts: [], problems: down(false) }).typedNote).toBe(LEFT_OUT);
     expect(view([], { accounts: [], problems: down(null) }).typedNote).toBeNull();
