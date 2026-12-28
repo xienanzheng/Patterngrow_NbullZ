@@ -369,6 +369,12 @@ describe('an order that the list has as on its way', () => {
     for (const status of ['refused', 'declined']) expect(latestOf(at(status, late), [at('sending', late)])).toEqual(at(status, late));
   });
 
+  it('takes the place of an order that is not known when it was confirmed again since', () => {
+    const [unknown, sending] = [at('unknown', '2026-12-28T15:00:00.000Z'), at('sending', '2026-12-28T15:05:00.000Z')];
+    expect(latestOf(unknown, [sending])).toBe(sending);
+    expect(latestOf(at('unknown', sending.confirmedAt), [sending])).toEqual(at('unknown', sending.confirmedAt));
+  });
+
   it('says nothing new about one whose answer was lost, because that is the same yes', () => {
     expect(latestOf(at('unknown', null), [at('sending', late)])).toEqual(at('unknown', null));
   });

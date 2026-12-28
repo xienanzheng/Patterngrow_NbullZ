@@ -130,8 +130,11 @@ export async function declineOrder(before, ask) {
   return { ...before, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' };
 }
 
-/** Whether another tab has confirmed an order after it was refused or declined here. One that was lost is still the same yes. */
-const isSentAgain = (outcome, listed) => outcome.status !== 'unknown'
+/**
+ * Whether an order was confirmed again after the outcome that this page has. One that is not known, and without the time of
+ * its yes, may be that same yes.
+ */
+const isSentAgain = (outcome, listed) => (outcome.status !== 'unknown' || Boolean(outcome.confirmedAt))
   && Date.parse(listed.confirmedAt) > (Date.parse(outcome.confirmedAt) || 0);
 
 /**

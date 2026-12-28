@@ -3,7 +3,7 @@ import { guidesFor } from '../../frontend/src/utils/brokerGuides.js';
 import { brokerLinks, orderText, ownAppWords } from '../../frontend/src/utils/brokerLinks.js';
 
 describe('links to the page of a stock at the reader\'s own broker', () => {
-  it('are the addresses that were checked for AAPL', () => {
+  it('are the addresses that were checked for AAPL, and none at two brokers', () => {
     expect(brokerLinks('AAPL', 'Apple Inc.')).toEqual([
       { broker: 'Robinhood', ticker: 'AAPL', url: 'https://robinhood.com/stocks/AAPL' },
       { broker: 'moomoo', ticker: 'AAPL', url: 'https://www.moomoo.com/stock/AAPL-US' },
@@ -11,6 +11,8 @@ describe('links to the page of a stock at the reader\'s own broker', () => {
       { broker: 'Fidelity', ticker: 'AAPL', url: 'https://digital.fidelity.com/prgw/digital/research/quote/dashboard/summary?symbol=AAPL' },
       { broker: 'E*TRADE', ticker: 'AAPL', url: 'https://www.etrade.wallst.com/etrade-web/snapshot?symbol=AAPL' },
       { broker: 'Public', ticker: 'AAPL', url: 'https://public.com/stocks/aapl' },
+      { broker: 'Webull', ticker: 'AAPL', url: null },
+      { broker: 'Interactive Brokers', ticker: 'AAPL', url: null },
     ]);
   });
 
@@ -22,6 +24,8 @@ describe('links to the page of a stock at the reader\'s own broker', () => {
       'https://digital.fidelity.com/prgw/digital/research/quote/dashboard/summary?symbol=SPY',
       'https://www.etrade.wallst.com/etrade-web/snapshot?symbol=SPY',
       'https://public.com/stocks/spy',
+      null,
+      null,
     ]);
   });
 
@@ -33,6 +37,8 @@ describe('links to the page of a stock at the reader\'s own broker', () => {
       { broker: 'Fidelity', ticker: 'BRKB', url: 'https://digital.fidelity.com/prgw/digital/research/quote/dashboard/summary?symbol=BRKB' },
       { broker: 'E*TRADE', ticker: 'BRK.B', url: 'https://www.etrade.wallst.com/etrade-web/snapshot?symbol=BRK.B' },
       { broker: 'Public', ticker: 'BRK.B', url: 'https://public.com/stocks/brk.b' },
+      { broker: 'Webull', ticker: 'BRK-B', url: null },
+      { broker: 'Interactive Brokers', ticker: 'BRK B', url: null },
     ]);
   });
 
@@ -57,7 +63,7 @@ describe('links to the page of a stock at the reader\'s own broker', () => {
     ['UNFR', 'Uniform Rightsizing Inc.'],
     ['AAPL', null],
   ])('stay for %s, called %s', (symbol, name) => {
-    expect(brokerLinks(symbol, name)).toHaveLength(6);
+    expect(brokerLinks(symbol, name)).toHaveLength(8);
   });
 });
 
@@ -66,7 +72,7 @@ describe('the card about the own app of a broker', () => {
 
   it.each(['Webull', 'Interactive Brokers'])('says that there is no link to a stock at %s, and offers the order as text', (name) => {
     expect(names).toContain(name);
-    expect(brokerLinks('AAPL', 'Apple Inc.').map(({ broker }) => broker)).not.toContain(name);
+    expect(brokerLinks('AAPL', 'Apple Inc.').find(({ broker }) => broker === name).url).toBeNull();
     expect(ownAppWords(name)).toEqual({
       gives: `This site has no link to a stock at ${name}. It gives you the order as text to copy. You place the order there, and this site sees nothing of it.`,
       cost: 'Nothing for the text. The usual fees of your broker apply.',
@@ -92,5 +98,7 @@ describe('the order as text to copy', () => {
     expect(orderText({ side: 'buy', quantity: 10, type: 'limit', limitPrice: 580 }, 'BRKB')).toBe('Buy 10 shares of BRKB, limit $580.00, good for today only');
     expect(orderText({ side: 'sell', quantity: 1, type: 'limit', limitPrice: 0.1234 }, 'ABC')).toBe('Sell 1 share of ABC, limit $0.1234, good for today only');
     expect(orderText({ side: 'sell', quantity: 1200, type: 'market', limitPrice: null }, 'BRK/B')).toBe('Sell 1,200 shares of BRK/B at the market price, good for today only');
+    const { ticker } = brokerLinks('BRK-B', 'Berkshire Hathaway Inc.').find(({ broker }) => broker === 'Interactive Brokers');
+    expect(orderText({ side: 'buy', quantity: 1, type: 'limit', limitPrice: 580 }, ticker)).toBe('Buy 1 share of BRK B, limit $580.00, good for today only');
   });
 });

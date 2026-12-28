@@ -1,9 +1,9 @@
 import { formatNumber, formatPrice } from './format.js';
 import { sideWords } from './trading.js';
 
-// The address of a stock's page at each broker, as it was on 26 December 2026. No broker promises to keep it.
-// `lower` is the ticker in small letters, and `plain` the one without a mark in it. `written` is the mark that a broker
-// puts before a share class, where that is not the point of BRK.B.
+// The address of a stock's page at each broker, as it was on 26 December 2026. No broker promises to keep it. The last two
+// have no `url`, because this site has no link for them. `lower` is the ticker in small letters, and `plain` the one without
+// a mark in it. `written` is the mark that a broker puts before a share class, where that is not the point of BRK.B.
 const BROKERS = [
   { broker: 'Robinhood', url: ({ ticker }) => `https://robinhood.com/stocks/${ticker}` },
   { broker: 'moomoo', url: ({ ticker }) => `https://www.moomoo.com/stock/${ticker}-US` },
@@ -11,9 +11,9 @@ const BROKERS = [
   { broker: 'Fidelity', written: '', url: ({ plain }) => `https://digital.fidelity.com/prgw/digital/research/quote/dashboard/summary?symbol=${plain}` },
   { broker: 'E*TRADE', url: ({ ticker }) => `https://www.etrade.wallst.com/etrade-web/snapshot?symbol=${ticker}` },
   { broker: 'Public', url: ({ lower }) => `https://public.com/stocks/${lower}` },
+  { broker: 'Webull', written: '-' },
+  { broker: 'Interactive Brokers', written: ' ' },
 ];
-
-const WITHOUT_LINK = ['Webull', 'Interactive Brokers']; // brokers that the page asks for by name
 
 /** Many of these look like the ticker of a share, so only the name tells. A partnership such as ET has units that are shares. */
 const isWarrantRightOrUnit = (symbol, name) => /\bwarrants?\b/i.test(name)
@@ -21,19 +21,20 @@ const isWarrantRightOrUnit = (symbol, name) => /\bwarrants?\b/i.test(name)
   || (symbol.endsWith('U') && /\bunits?\b/i.test(name));
 
 /**
- * The pages of a US stock or fund at other brokers, each with the ticker as that broker writes it. `symbol` is in this
- * site's spelling. Empty for everything else, and for warrants, rights and units, as far as the company `name` tells.
+ * The pages of a US stock or fund at other brokers, each with the ticker as that broker writes it. `url` is null at a broker
+ * without a link. `symbol` is in this site's spelling. Empty for everything else, and for warrants, rights and units, as far
+ * as the company `name` tells.
  */
 export function brokerLinks(symbol, name) {
   if (!/^[A-Z]{1,5}(-[AB])?$/.test(symbol) || isWarrantRightOrUnit(symbol, name)) return [];
   const ticker = symbol.replace('-', '.');
   const ways = { ticker, lower: ticker.toLowerCase(), plain: symbol.replace('-', '') };
-  return BROKERS.map(({ broker, written = '.', url }) => ({ broker, ticker: symbol.replace('-', written), url: url(ways) }));
+  return BROKERS.map(({ broker, written = '.', url }) => ({ broker, ticker: symbol.replace('-', written), url: url ? url(ways) : null }));
 }
 
 /** What the reader gets from this site for the own app of a broker, by the `name` of that broker. */
 export function ownAppWords(name) {
-  if (WITHOUT_LINK.includes(name)) {
+  if (BROKERS.some(({ broker, url }) => broker === name && !url)) {
     return {
       gives: `This site has no link to a stock at ${name}. It gives you the order as text to copy. You place the order there, and this site sees nothing of it.`,
       cost: 'Nothing for the text. The usual fees of your broker apply.',
