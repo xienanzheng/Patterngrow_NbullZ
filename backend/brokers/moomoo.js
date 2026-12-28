@@ -1,10 +1,11 @@
+import { brokerAddress } from './address.js';
 import { BrokerError, cleanText, logCause, plainText } from './errors.js';
 import { number } from './numbers.js';
 import { oldPriceWarning, oldSince } from './orderRules.js';
 import { has, isText, ownPage, refuseOldPrice } from './shared.js';
 import { fromBroker, withDot } from './symbols.js';
 
-const API = 'https://webapi.moomoo.com';
+const API = brokerAddress('https://webapi.moomoo.com');
 const HOSTS = ['moomoo.com', 'futunn.com'];
 const WAIT_MS = 20_000;
 const MINUTE = 60_000;

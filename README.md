@@ -138,6 +138,8 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 
    After that, run `backend/sql/my_page.sql` for My page. It is safe to run again. Without it no prediction can be saved. The horizon, the strategy, the score weights and whether the second opinion is shown are not kept in the account, and "Since your last visit" always shows the alerts of the last seven days.
 
+   Then run `backend/sql/broker_accounts.sql` for the Trading page. It needs the tables of `backend/sql/features.sql` ([below](#product-suite-setup-required)) and is safe to run again. Without it no broker can be connected.
+
 3. **Service key** – store the service-role key in Vercel / backend `.env` only.
 4. **Sign-ups** – with Google sign-in on, anybody can make an account. If the site is only for you, sign in once yourself and then turn off new sign-ups (Authentication, Sign In / Providers, "Allow new users to sign up"). If others may join, set `OWNER_USER_IDS` to your user ID, on the server and as a repository secret. Then Telegram and the [daily job](jobs/daily) follow only your watchlist and alerts. Unset, they follow everybody's.
 
@@ -152,8 +154,9 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
    - `CRON_SECRET` (secret, for Production: a long random text, for the scheduled alerts and the daily summary)
    - `SEC_CONTACT` (server only: needed in practice for market cap, P/E, earnings and revenue, because Yahoo mostly refuses its company endpoint; without it the card says that reports are not switched on)
    - optional, server only: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `OWNER_USER_IDS`, `METADATA_ADMIN_USER_IDS`, `POLYGON_API_KEY`
+   - for the Trading page, server only and for **Production only**: `BROKER_ENCRYPTION_KEY` (secret), `BROKER_OWNER_IDS`, `LIVE_ORDERS`, `ORDER_MAX_USD`, `ORDER_DAILY_MAX_USD`, `IBKR_DRAFTS`, `IBKR_DRAFT_SCOPES`. Do not set them all at once: [Setting up the brokers](docs/broker-setup.md) says what each one does and in which order to switch things on
 
-   Loading a long watchlist can take up to 25 seconds, so the function's maximum duration (Settings, Functions) must be 30 seconds or more.
+   Loading a long watchlist can take up to 25 seconds, so the function's maximum duration (Settings, Functions) must be 30 seconds or more. With brokers it must be 120 seconds or more, because an order may wait for a slow broker.
 
 3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
 4. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).
@@ -206,6 +209,7 @@ Feature map:
 - **Alerts** — CRUD under `/api/alerts` (auth), rules: price above/below, confirmed RSI overbought/oversold, and the signal score turning from buy to sell or back (a neutral spell in between does not reset it). Events surface in the Alerts tab and, if `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, on Telegram. The daily summary gives each stock's price, signal score, 80% range and last signal for the first 20 tickers, says how many more there are and which could not be loaded, and answers `sent: true` only if Telegram accepted it.
 - **Ensemble weights** — `?weights={"sma":0.3,...}` on `/insights` and `/evaluate`; `indicator=ensemble` backtests the weighted vote as a strategy (±0.3 score crossings).
 - **Portfolio** — `/api/positions` (auth) with live P&L and a same-period SPY benchmark. Each row has `splitNotice`: `null`, or a sentence when Yahoo lists a stock split after the holding was last saved. Shares are never changed automatically; saving an edit clears the notice. A price quoted in hundredths (London pence, Johannesburg cents, Tel Aviv agorot) is converted to the whole currency, and the cost per share is read in it too. A cost saved in pence before this was so makes the gain read about -99%: such a row has a `costNotice`, and you correct it once with Edit, dividing the cost by 100. `notFound` marks a ticker Yahoo does not know, and `summary.spyNote` says why there is no SPY return.
+- **Trading page** — `/dashboard?tab=trading`, with `/api/broker` (auth): connect Alpaca, SnapTrade, moomoo or Interactive Brokers, see the accounts and holdings there, and send an order. An order goes out only after the reader has seen a preview from the broker and confirmed it, and at most once. If the broker gives no clear answer, the order is "not known" and is never sent a second time. At Interactive Brokers the site only saves a draft, which the reader submits there. Everybody may connect an Alpaca practice account. Real accounts are only for the user IDs in `BROKER_OWNER_IDS`, and real orders also need `LIVE_ORDERS=on`. The keys and sign-ins are stored sealed with `BROKER_ENCRYPTION_KEY`. See [Setting up the brokers](docs/broker-setup.md), also for practice brokers that run on your own computer.
 
 ## Backend tests
 

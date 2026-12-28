@@ -1,9 +1,10 @@
 import { Client, InsufficientScopeError, ProtocolError, StreamableHTTPClientTransport, UnauthorizedError } from '@modelcontextprotocol/client';
+import { brokerAddress } from './address.js';
 import { BrokerError, cleanText } from './errors.js';
 
 // Interactive Brokers' own MCP server, asked by this site and not by an AI.
 
-export const MCP_URL = 'https://api.ibkr.com/v1/api/mcp-public';
+export const MCP_URL = brokerAddress('https://api.ibkr.com/v1/api/mcp-public');
 const WAIT = { timeout: 15_000 };
 const END_WAIT = 3_000; // short, because the reader's answer is there by then
 

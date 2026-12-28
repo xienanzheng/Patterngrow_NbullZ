@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { brokerAddress } from './address.js';
 import { BrokerError, cleanText, logCause } from './errors.js';
 import { DRAFT_TOOLS, draftsOn, HOLDINGS_TOOLS, listTools, MCP_URL, read, withIbkr } from './ibkrClient.js';
 import { number } from './numbers.js';
@@ -9,7 +10,7 @@ import { fromBroker } from './symbols.js';
 // Holdings at Interactive Brokers, and drafts of orders. A draft is no order: the customer opens it there and submits it.
 // IBKR documents none of these names and fields. They are what others saw, so whatever looks different is refused.
 
-const OAUTH = 'https://api.ibkr.com/oauth2';
+const OAUTH = brokerAddress('https://api.ibkr.com/oauth2');
 const ACCOUNT = 'ibkr'; // the customer chooses one account while connecting, and IBKR gives it no ID
 const HOSTS = ['interactivebrokers.com', 'ibkr.com'];
 const LIVE_ORDERS = 'mcp.orders.submit'; // the right to send orders without the customer, which is never asked for

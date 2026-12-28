@@ -1,11 +1,14 @@
+import { brokerAddress } from './address.js';
 import { BrokerError, cleanText } from './errors.js';
 import { number } from './numbers.js';
 import { checkCash, checkHeld, oldPriceProblem, oldPriceWarning, oldSince, openPurchaseProblem } from './orderRules.js';
 import { fromBroker, withDot } from './symbols.js';
 
 const WAIT_MS = 10_000;
-const PRICES = 'https://data.alpaca.markets';
-const api = ({ isPaper }) => (isPaper ? 'https://paper-api.alpaca.markets' : 'https://api.alpaca.markets');
+const PRICES = brokerAddress('https://data.alpaca.markets');
+const PRACTICE = brokerAddress('https://paper-api.alpaca.markets');
+const REAL = brokerAddress('https://api.alpaca.markets');
+const api = ({ isPaper }) => (isPaper ? PRACTICE : REAL);
 
 // Alpaca's own words for the state of an order. The others are rare, and 'other' here.
 const STATUSES = {
