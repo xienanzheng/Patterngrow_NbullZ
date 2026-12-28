@@ -136,7 +136,7 @@ router.post('/seen', async (req, res) => {
 
 router.get('/stocks', homeStocksLimiter, async (req, res) => {
   try {
-    const { symbols, omitted } = await watchlistSymbols(req.user.id);
+    const { symbols, omitted } = await loadWatchlist(req.user.id);
     const rows = await mapWithin(TIME_LIMIT_MS, symbols, REQUESTS_AT_ONCE, getHomeStock, unavailableStock);
     res.json({ rows, omitted, fetchedAt: new Date().toISOString() });
   } catch (error) {

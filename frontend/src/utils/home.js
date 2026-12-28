@@ -138,15 +138,63 @@ export function holdingsView({ broker, typed }) {
   };
 }
 
+/** The saved symbols as one text, whatever the order of the `rows`. Null until the list has loaded. */
+export const symbolsOf = (rows) => rows && rows.map(({ symbol }) => symbol).sort().join(' ');
+
+const SAVED_PARTS = ['secondOpinion', 'news']; // of each stock, in `saved` of /api/home
+
+/** Whether an answer of /api/home has a part. Without the watchlist it has nothing that is saved for its stocks. */
+const hasPart = ({ missing }, part) => !missing.includes(part) && !(SAVED_PARTS.includes(part) && missing.includes('watchlist'));
+
+/** Whether it has the part as it is now, and not from an answer before. */
+const isFresh = (data, part) => hasPart(data, part) && !data.kept?.includes(part);
+
+/**
+ * An answer of /api/home that is `missing` some parts keeps those of the answer `before`, as far as that one had them, and
+ * names them in `kept`. Every other answer stays as it is.
+ */
+export function keepEarlier(before, answer) {
+  if (!before || !answer.missing?.length) return answer;
+  const lost = ['visit', 'alerts', ...SAVED_PARTS].filter((part) => !hasPart(answer, part));
+  const kept = lost.filter((part) => hasPart(before, part));
+  const from = (part) => (kept.includes(part) ? before : answer);
+  const symbols = Object.keys((answer.missing.includes('watchlist') ? before : answer).saved);
+  return {
+    since: from('visit').since,
+    alerts: from('alerts').alerts,
+    saved: Object.fromEntries(symbols.map((symbol) => [
+      symbol, Object.fromEntries(SAVED_PARTS.map((part) => [part, from(part).saved[symbol]?.[part] ?? null])),
+    ])),
+    missing: lost.filter((part) => !kept.includes(part)),
+    kept,
+  };
+}
+
+/** Which days the alerts are from. Without the time of the visit the server looks back 7 days. */
+export function periodText({ since, missing, kept = [] }) {
+  if (!since) return `${missing.includes('visit') ? 'The time of your last visit could not be loaded' : 'This is your first visit'}, so this covers the last 7 days.`;
+  const isWeek = kept.includes('visit') && !kept.includes('alerts');
+  return `Your last visit was ${formatMoment(since)}.${isWeek ? ' This covers the last 7 days.' : ''}`;
+}
+
+/**
+ * How far a visit to My page is, as `{ before, seen }`, now that the page is `shown` or not and /api/home has given `data`.
+ * One opening is seen once: when an answer to it has come, with the newest alerts. What was there `before` it does not count.
+ */
+export function visitAfter({ before, seen }, { shown, data }) {
+  if (!shown) return { before: data, seen: false };
+  return { before, seen: seen || (data !== before && isFresh(data, 'alerts')) };
+}
+
 // The three requests of the page, as `{ data, error }`: `data` is null until it arrives, and stays when a later one fails.
-const hasAlerts = ({ data }) => Boolean(data) && !data.missing.includes('alerts');
+const hasAlerts = ({ data }) => Boolean(data) && hasPart(data, 'alerts');
 
 /**
  * Whether the reader has a stock, a call or an alert. An account counts as in use when that could not be read, and not
  * yet while it is loading.
  */
 export function isInUse({ home, stocks, predictions }) {
-  if (home.error || stocks.error || predictions.error || home.data?.missing.includes('alerts')) return true;
+  if (home.error || stocks.error || predictions.error || (home.data && !hasAlerts(home))) return true;
   // `saved` names the stocks long before their prices are there.
   return [home.data?.alerts, Object.keys(home.data?.saved ?? {}), stocks.data?.rows, predictions.data?.rows].some((list) => list?.length);
 }
@@ -157,7 +205,7 @@ export const failedText = (what, hasFigures) => `${what} could not be ${hasFigur
 /** What attentionList did not have, so that an empty list is not taken for good news. Empty when it had everything. */
 export function uncheckedText({ home, predictions, stocks }) {
   const failed = [
-    { name: 'alerts', failed: home.error || (home.data && !hasAlerts(home)), old: hasAlerts(home) },
+    { name: 'alerts', failed: home.error || (home.data && !isFresh(home.data, 'alerts')), old: hasAlerts(home) },
     { name: 'your calls', failed: predictions.error, old: predictions.data },
     { name: 'prices', failed: stocks.error, old: stocks.data },
     { name: 'some prices', failed: !stocks.error && stocks.data?.rows.some(({ status }) => status === 'unavailable') },
@@ -174,8 +222,8 @@ export function uncheckedText({ home, predictions, stocks }) {
 export function savedProblem({ data, error }, showSecondOpinion) {
   if (!data && !error) return '';
   const parts = [...(showSecondOpinion ? [['secondOpinion', 'TimesFM']] : []), ['news', 'News']];
-  const hasPart = ([part]) => Boolean(data) && !data.missing.some((name) => name === part || name === 'watchlist');
   const names = (list) => list.map(([, name]) => name).join(' and ');
-  const [old, lost] = [parts.filter(hasPart), parts.filter((part) => !hasPart(part))];
-  return [lost.length ? failedText(names(lost), false) : null, error && old.length ? failedText(names(old), true) : null].filter(Boolean).join(' ');
+  const lost = parts.filter(([part]) => !data || !hasPart(data, part));
+  const old = parts.filter((part) => !lost.includes(part) && (error || !isFresh(data, part[0])));
+  return [lost.length ? failedText(names(lost), false) : null, old.length ? failedText(names(old), true) : null].filter(Boolean).join(' ');
 }

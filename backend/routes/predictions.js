@@ -19,7 +19,7 @@ router.use(requireAuth, predictionsLimiter);
 
 const ROW_CAP = 200;
 const OPEN_CAP = 100;
-const PAGE_ROWS = 1000; // the most PostgREST gives in one answer
+const PAGE_ROWS = 1000; // PostgREST can be set to give fewer in one answer
 const NOTE_LENGTH = 280;
 const HORIZON_NAMES = { 5: '1 week', 20: '1 month', 60: '3 month' };
 
@@ -122,7 +122,7 @@ async function loadEveryCall(userId) {
       .order('id')
       .range(rows.length, rows.length + PAGE_ROWS - 1));
     rows.push(...page);
-  } while (page.length === PAGE_ROWS);
+  } while (page.length);
   return rows;
 }
 
@@ -197,11 +197,17 @@ router.post('/', async (req, res) => {
     } catch (error) {
       return sendMarketDataError(res, error, 'The price could not be loaded, so your call was not saved. Please try again shortly.');
     }
+    // Yahoo restates every price as soon as it lists a split, also one for a day after the last price. Without the splits
+    // nobody knows in which shares this price is.
+    if (!history.splits) {
+      return res.status(503).json({
+        error: 'It could not be checked whether this stock has split, so your call was not saved. Please try again shortly.', code: 'PROVIDER_UNAVAILABLE',
+      });
+    }
     // The browser says what is called. The price and the dates are looked up here, so nobody can call yesterday's move.
     const latest = history.findLast(hasClose);
     const priceDate = sessionDate(latest);
-    // Yahoo restates every price as soon as it lists a split, also one for a day after the last price.
-    const splits = splitDays(history.splits ?? [], latest);
+    const splits = splitDays(history.splits, latest);
     const { data, error } = await calls().insert({
       user_id: req.user.id,
       symbol,

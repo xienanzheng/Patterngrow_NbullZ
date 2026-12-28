@@ -9,23 +9,19 @@ import { useAccountData } from '../hooks/useAccountData';
 import { getHome, getHomeStocks, markHomeSeen } from '../services/api';
 import { eventText } from '../utils/alerts';
 import { formatMoment } from '../utils/format';
-import { attentionList, failedText, isInUse, uncheckedText } from '../utils/home';
+import { attentionList, failedText, isInUse, periodText, symbolsOf, uncheckedText, visitAfter } from '../utils/home';
 import { BUTTON, FOCUS } from '../utils/ui';
 
 const NONE = [];
 
-function periodText({ since, missing }) {
-  if (since) return `Your last visit was ${formatMoment(since)}.`;
-  return `${missing.includes('visit') ? 'The time of your last visit could not be loaded' : 'This is your first visit'}, so this covers the last 7 days.`;
-}
-
 function SinceLastVisit({ home, onOpenTab }) {
   const { data, error, reload } = home;
   const lost = data?.missing.includes('alerts');
+  const kept = data?.kept?.includes('alerts');
   return (
     <Card title="Since your last visit" aside={data?.alerts.length ? <button type="button" onClick={() => onOpenTab('alerts')} className={BUTTON}>Open alerts</button> : null}>
       {!data && !error ? <p className="text-sm text-zinc-400">Loading…</p> : null}
-      {error || lost ? (
+      {error || lost || kept ? (
         <div className="mb-3">
           <p role="alert" className="text-sm text-zinc-300">{failedText('Your alerts', data && !lost)} {error}</p>
           <RetryButton onRetry={reload} />
@@ -90,20 +86,16 @@ export default function MyPage({
   shown, accessToken, watchlist, predictions, preferences, preferencesProblem, preferencesKept, onPreferences, onOpenSettings, onSelect, onOpenTab,
 }) {
   const home = useAccountData(getHome, accessToken, shown);
-  const stocks = useAccountData(getHomeStocks, accessToken, shown);
+  // This waits for the watchlist, because the first answer would look like a change of it and load the stocks twice.
+  const listed = Boolean(watchlist.rows || watchlist.error);
+  const stocks = useAccountData(getHomeStocks, accessToken, shown && listed, symbolsOf(watchlist.rows));
   const { reload: reloadCalls } = predictions;
 
-  // One visit for each opening, when /api/home has answered for it. Loading again with a renewed token, about once an
-  // hour, is no new visit.
-  const opening = useRef({ before: null, marked: false }); // `before` is the answer that was there already
+  const visit = useRef({ before: null, seen: false });
   useEffect(() => {
-    if (!shown) {
-      opening.current = { before: home.data, marked: false };
-      return;
-    }
-    const { before, marked } = opening.current;
-    if (marked || home.data === before || home.data.missing.includes('alerts')) return;
-    opening.current.marked = true;
+    const { seen } = visit.current;
+    visit.current = visitAfter(visit.current, { shown, data: home.data });
+    if (seen || !visit.current.seen) return;
     markHomeSeen(accessToken).catch(() => {}); // the next visit then starts from an older one, which hides nothing
   }, [shown, home.data, accessToken]);
 
@@ -116,8 +108,7 @@ export default function MyPage({
 
   const add = async (symbol) => {
     const message = await watchlist.add(symbol);
-    stocks.reload();
-    home.reload();
+    home.reload(); // for what is saved for it
     return message;
   };
 

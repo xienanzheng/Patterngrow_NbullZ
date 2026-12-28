@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getHoldings } from '../../frontend/src/services/api.js';
 import { formatMoment } from '../../frontend/src/utils/format.js';
 import {
-  attentionList, failedText, holdingsView, HORIZON_WORDS, isInUse, myStockRows, savedProblem, uncheckedText,
+  attentionList, failedText, holdingsView, HORIZON_WORDS, isInUse, keepEarlier, myStockRows, periodText, savedProblem, symbolsOf, uncheckedText, visitAfter,
 } from '../../frontend/src/utils/home.js';
 import { adapters } from '../brokers/index.js';
 
@@ -234,6 +234,116 @@ describe('what could not be loaded', () => {
     expect(savedProblem(home([], 'Offline.'), true)).toBe('TimesFM and News could not be refreshed, so what you see is from before.');
     expect(savedProblem(home(['news'], 'Offline.'), true))
       .toBe('News could not be loaded. TimesFM could not be refreshed, so what you see is from before.');
+  });
+});
+
+describe('a refresh that got only some parts', () => {
+  const part = (value) => ({ secondOpinion: `opinion ${value}`, news: `news ${value}` });
+  const before = { since: '2026-12-20T10:00:00Z', alerts: [alert('AAPL')], saved: { AAPL: part(1), MSFT: part(1) }, missing: [] };
+  const after = { since: '2026-12-22T10:00:00Z', alerts: [alert('MSFT')], saved: { AAPL: part(2), KO: part(2) }, missing: [] };
+  const blank = (key) => Object.fromEntries(Object.entries(after.saved).map(([symbol, saved]) => [symbol, { ...saved, [key]: null }]));
+
+  it('is taken as it is when nothing is missing, or when there is nothing from before', () => {
+    expect(keepEarlier(before, after)).toBe(after);
+    const partly = { ...after, alerts: [], missing: ['alerts'] };
+    expect(keepEarlier(null, partly)).toBe(partly);
+    const other = { rows: [] }; // of another request
+    expect(keepEarlier({ rows: [1] }, other)).toBe(other);
+  });
+
+  it('keeps the earlier alerts and the earlier time of the visit', () => {
+    expect(keepEarlier(before, { ...after, alerts: [], missing: ['alerts'] })).toEqual({ ...after, alerts: before.alerts, missing: [], kept: ['alerts'] });
+    expect(keepEarlier(before, { ...after, since: null, missing: ['visit'] })).toEqual({ ...after, since: before.since, missing: [], kept: ['visit'] });
+  });
+
+  it('keeps what was saved for each stock, one part or both', () => {
+    expect(keepEarlier(before, { ...after, saved: blank('news'), missing: ['news'] })).toEqual({
+      ...after, missing: [], kept: ['news'], saved: { AAPL: { secondOpinion: 'opinion 2', news: 'news 1' }, KO: { secondOpinion: 'opinion 2', news: null } },
+    });
+    // Without the watchlist the server does not know the stocks.
+    expect(keepEarlier(before, { ...after, saved: {}, missing: ['watchlist'] })).toEqual({ ...after, saved: before.saved, missing: [], kept: ['secondOpinion', 'news'] });
+  });
+
+  it('still names what was missing before as well, and keeps a part more than once', () => {
+    const lost = { ...before, alerts: [], saved: {}, missing: ['alerts', 'watchlist'] };
+    const again = { since: null, alerts: [], saved: {}, missing: ['visit', 'alerts', 'watchlist'] };
+    expect(keepEarlier(lost, again)).toEqual({ since: before.since, alerts: [], saved: {}, missing: ['alerts', 'secondOpinion', 'news'], kept: ['visit'] });
+    const twice = keepEarlier(keepEarlier(before, again), again);
+    expect(twice).toEqual({ ...before, kept: ['visit', 'alerts', 'secondOpinion', 'news'] });
+  });
+
+  it('is said beside what it kept', () => {
+    const home = (kept) => ({ data: { ...before, kept }, error: null });
+    const text = (kept) => uncheckedText({ home: home(kept), predictions: { data: { rows: [] }, error: null }, stocks: { data: { rows: [] }, error: null } });
+    expect(text(['alerts'])).toBe('Could not be refreshed, so what you see is from before: alerts.');
+    expect(text(['news'])).toBe('');
+    expect(savedProblem(home(['news']), true)).toBe('News could not be refreshed, so what you see is from before.');
+    expect(savedProblem(home(['secondOpinion', 'news']), true)).toBe('TimesFM and News could not be refreshed, so what you see is from before.');
+    expect(savedProblem(home(['secondOpinion']), false)).toBe('');
+  });
+
+  it('says which days the alerts are from', () => {
+    const lastVisit = `Your last visit was ${formatMoment(before.since)}`;
+    expect(periodText(before)).toBe(`${lastVisit}.`);
+    expect(periodText({ ...before, since: null })).toBe('This is your first visit, so this covers the last 7 days.');
+    expect(periodText({ ...before, since: null, missing: ['visit'] })).toBe('The time of your last visit could not be loaded, so this covers the last 7 days.');
+    // The server looks back 7 days when it cannot read the visit.
+    expect(periodText({ ...before, kept: ['visit'] })).toBe(`${lastVisit}. This covers the last 7 days.`);
+    expect(periodText({ ...before, kept: ['visit', 'alerts'] })).toBe(`${lastVisit}.`);
+  });
+});
+
+describe('a visit', () => {
+  const answer = (change) => ({ since: null, alerts: [], saved: {}, missing: [], ...change });
+  /** How often the server is told of a visit while the page goes through these steps: [shown, data]. */
+  const told = (...steps) => {
+    let visit = { before: null, seen: false };
+    let count = 0;
+    for (const [shown, data] of steps) {
+      const next = visitAfter(visit, { shown, data });
+      if (next.seen && !visit.seen) count += 1;
+      visit = next;
+    }
+    return count;
+  };
+  const [first, second, third] = [answer(), answer(), answer()];
+
+  it('counts once for an opening, when its answer is there', () => {
+    expect(told([true, null])).toBe(0);
+    expect(told([true, null], [true, first])).toBe(1);
+    expect(told([true, null], [true, first], [true, second])).toBe(1); // a renewed token loads again
+  });
+
+  it('counts again for the next opening, but not with the answer that was there before', () => {
+    expect(told([true, first], [false, first], [true, first])).toBe(1);
+    expect(told([true, first], [false, first], [true, first], [true, second])).toBe(2);
+  });
+
+  it('does not count while the page is hidden, also when the answer comes then', () => {
+    expect(told([true, null], [false, null], [false, first])).toBe(0);
+    expect(told([true, null], [false, null], [false, first], [true, first], [true, second])).toBe(1);
+  });
+
+  it('does not count without the newest alerts, or the reader would never see them', () => {
+    expect(told([true, answer({ missing: ['alerts'] })])).toBe(0);
+    expect(told([true, first], [false, first], [true, answer({ kept: ['alerts'] })])).toBe(1);
+    expect(told([true, answer({ missing: ['alerts'] })], [true, third])).toBe(1);
+    expect(told([true, answer({ missing: ['visit', 'news'] })])).toBe(1);
+  });
+});
+
+describe('the saved symbols', () => {
+  const rows = (...symbols) => symbols.map((symbol) => ({ symbol }));
+
+  it('are the same whatever the order of the list, and change with a stock', () => {
+    expect(symbolsOf(rows('MSFT', 'AAPL'))).toBe('AAPL MSFT');
+    expect(symbolsOf(rows('AAPL', 'MSFT'))).toBe('AAPL MSFT');
+    expect(symbolsOf(rows('AAPL'))).toBe('AAPL');
+    expect(symbolsOf([])).toBe('');
+  });
+
+  it('are not known until the list has loaded', () => {
+    expect(symbolsOf(null)).toBeNull();
   });
 });
 

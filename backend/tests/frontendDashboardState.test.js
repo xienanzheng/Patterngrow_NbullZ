@@ -310,9 +310,13 @@ describe('saving preferences', () => {
 
 describe('where the settings are kept', () => {
   it('is only known from a saved row: before the SQL has been run it lacks the newer settings', () => {
-    expect(accountKeeps({ last_symbol: 'AAPL', horizon_days: null })).toBe(true); // it could hold one
-    expect(accountKeeps({ last_symbol: 'AAPL' })).toBe(false);
-    expect(accountKeeps(null)).toBeNull(); // nothing saved yet
+    expect(accountKeeps({ preferences: { last_symbol: 'AAPL', horizon_days: null } })).toBe(true); // it could hold one
+    expect(accountKeeps({ preferences: { last_symbol: 'AAPL' } })).toBe(false);
+    expect(accountKeeps({ preferences: null })).toBeNull(); // nothing saved yet
+  });
+
+  it('is not the account when the server says that a part of a save is not set up', () => {
+    expect(accountKeeps({ preferences: { last_symbol: 'AAPL', horizon_days: null }, notSetUp: true })).toBe(false);
   });
 
   it('names what is lost when the account cannot hold it', () => {

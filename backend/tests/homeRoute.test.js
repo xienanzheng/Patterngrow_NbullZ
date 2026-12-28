@@ -385,6 +385,24 @@ describe('GET /api/home/stocks', () => {
     expect(response.body).toEqual({ error: 'Something went wrong on the server. Please try again.' });
   });
 
+  it('is an error when the watchlist does not answer within five seconds', async () => {
+    const now = new Date('2026-12-29T17:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now });
+    const reached = Promise.withResolvers();
+    Object.defineProperty(failures, 'select watchlists', { get: () => { reached.resolve(); return new Promise(() => {}); } });
+    let response;
+    stocks().then((answer) => { response = answer; });
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(4_999);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(response).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(response).toBeDefined());
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Something went wrong on the server. Please try again.' });
+    expect(priced).toEqual([]);
+  });
+
   it('takes 20 requests a minute from one account', async () => {
     for (let i = 0; i < 20; i += 1) expect((await stocks()).status).toBe(200);
     const refused = await stocks();

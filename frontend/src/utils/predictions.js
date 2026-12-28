@@ -59,8 +59,10 @@ export function standingText(row, stock) {
   if (stock.status !== 'ok') return 'The last price could not be loaded.';
   const last = `Last price ${formatPrice(stock.price, stock.currency)}`;
   // The start price is in the shares of its day, the last price in those of today.
-  const start = (stock.splits ?? []).filter(({ date }) => date > row.priceDate).reduce((price, { ratio }) => price / ratio, row.startPrice);
+  const splits = (stock.splits ?? []).filter(({ date }) => date > row.priceDate);
+  const start = splits.reduce((price, { ratio }) => price / ratio, row.startPrice);
+  const counted = splits.length ? ` This counts the stock ${splits.length === 1 ? 'split' : 'splits'} since then.` : '';
   return stock.splits || fitsPrices({ lastClose: start }, { lastClose: stock.price })
-    ? `${last}, ${formatChange((stock.price / start - 1) * 100)} since the call.`
+    ? `${last}, ${formatChange((stock.price / start - 1) * 100)} since the call.${counted}`
     : `${last}. It does not fit the start price, as after a stock split, so no change is shown. The result counts splits.`;
 }

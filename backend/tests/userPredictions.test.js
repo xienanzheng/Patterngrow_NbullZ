@@ -76,6 +76,20 @@ describe('gradePredictions', () => {
     expect(result).toEqual({ id: 'call-1', outcome: 'right', actualPrice: 165, actualDate: '2026-01-12', changePercent: 10 });
   });
 
+  it('takes a move below a millionth of the price for none, because a restated price is rounded', () => {
+    // Called at 100.1 a share, then three shares for one. The price has not moved, but it cannot be written exactly.
+    const splits = [{ date: '2026-01-08T14:30:00.000Z', ratio: 3 }];
+    const outcome = (close, direction, start = 100.1) => gradePredictions([call({ start_price: start, direction })],
+      daily('2026-01-02', '2026-02-27', { '2026-01-12': close }, { splits }), LATER)[0].outcome;
+    for (const direction of ['up', 'down']) {
+      expect(outcome(100.1 / 3, direction)).toBe('unchanged');
+      expect(outcome(33.36666488647461, direction)).toBe('unchanged'); // as Yahoo writes it
+      expect(outcome(100.1, direction, 300.29999999999995)).toBe('unchanged');
+    }
+    expect(outcome(33.3668, 'up')).toBe('right'); // four millionths
+    expect(outcome(33.3665, 'up')).toBe('wrong');
+  });
+
   it('counts a call made at a weekend from Friday', () => {
     // Friday the 9th and five sessions on is Friday the 16th. From Monday the 12th it would be the 20th.
     const history = daily('2026-01-02', '2026-01-30', { '2026-01-09': 50, '2026-01-16': 104, '2026-01-20': 90 });

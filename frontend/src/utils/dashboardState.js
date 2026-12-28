@@ -208,10 +208,14 @@ export function stillPending(pending, sent) {
 }
 
 /**
- * Whether the account can hold the settings that follow it, from the row of preferences the API returned. Before
- * backend/sql/my_page.sql has been run the row lacks them. Without a row it is not known: null.
+ * Whether the account can hold the settings that follow it, from the answer to loading or saving the preferences. Before
+ * backend/sql/my_page.sql has been run the row lacks them, and a save with them is `notSetUp`. Without a row it is not
+ * known: null.
  */
-export const accountKeeps = (preferences) => (preferences ? 'horizon_days' in preferences : null);
+export function accountKeeps(answer) {
+  if (answer?.notSetUp) return false;
+  return answer?.preferences ? 'horizon_days' in answer.preferences : null;
+}
 
 export const NOT_KEPT = 'This site cannot keep all of these in your account yet. The strategy and the second opinion stay in this browser. How far to look ahead and the score weights last until you reload the page.';
 

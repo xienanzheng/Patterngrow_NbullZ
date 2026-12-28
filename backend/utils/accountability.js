@@ -65,6 +65,9 @@ export const splitDays = (splits, bar) => splits.map(({ date, ratio }) => ({ dat
 /** How many shares of today one share of `day` has become. `splits` are from splitDays. */
 export const sharesSince = (splits, day) => splits.filter(({ date }) => date > day).reduce((product, { ratio }) => product * ratio, 1);
 
+// As a part of the price. Anything less comes from rounding, because a price is written anew after a split.
+const SMALLEST_MOVE = 1e-6;
+
 /**
  * Compares saved forecasts, newest first, with what happened. `history` is daily and carries its `splits`.
  * A forecast counts once its target session has closed, and each model once per price date.
@@ -100,7 +103,8 @@ export function gradeSnapshots(snapshots, history, now = new Date()) {
     const [lastClose, base, lower, upper] = [snap.last_close, snap.base, snap.lower, snap.upper].map(restated);
     const actual = closes.get(actualDate);
     // A forecast equal to the last price makes no direction call, and an unchanged price has none to compare.
-    const [called, moved] = [Math.sign(base - lastClose), Math.sign(actual - lastClose)];
+    const called = Math.sign(base - lastClose);
+    const moved = Math.abs(actual - lastClose) < lastClose * SMALLEST_MOVE ? 0 : Math.sign(actual - lastClose);
 
     rows.push({
       snapshotDate: priceDate,

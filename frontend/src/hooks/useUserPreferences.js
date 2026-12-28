@@ -39,7 +39,7 @@ export function useUserPreferences(accessToken) {
       .then((data) => {
         if (cancelled) return;
         setState({ preferences: data?.preferences ?? null, loading: false, loaded: true });
-        setKept(accountKeeps(data?.preferences));
+        setKept(accountKeeps(data));
       })
       .catch(() => {
         // The page runs on defaults and, because nothing was loaded, saves nothing.
@@ -69,8 +69,8 @@ export function useUserPreferences(accessToken) {
     if (!tokenRef.current || !body) return;
     savedRef.current = prefs;
     updatePreferences(body, tokenRef.current)
-      .then(({ preferences }) => {
-        const keeps = accountKeeps(preferences);
+      .then((answer) => {
+        const keeps = accountKeeps(answer);
         if (keeps) pendingRef.current = stillPending(pendingRef.current, body);
         setKept(keeps);
         setFailure(null);
@@ -86,11 +86,15 @@ export function useUserPreferences(accessToken) {
     waitingRef.current = { prefs, timer: setTimeout(send, SAVE_DELAY_MS) };
   }, [send]);
 
-  // A hidden page may be about to close, and a phone can stop it without another event.
+  // A hidden page may be about to close, and a phone can stop it without another event. The reader can also leave for
+  // another page of this site, which only takes this one away.
   useEffect(() => {
     const sendWhenHidden = () => { if (document.visibilityState === 'hidden') send(); };
     document.addEventListener('visibilitychange', sendWhenHidden);
-    return () => document.removeEventListener('visibilitychange', sendWhenHidden);
+    return () => {
+      document.removeEventListener('visibilitychange', sendWhenHidden);
+      send();
+    };
   }, [send]);
 
   return { ...state, problem: failure ?? (kept === false ? NOT_KEPT : null), kept, save, giveAccount };

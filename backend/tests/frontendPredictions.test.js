@@ -105,8 +105,9 @@ describe('how a call stands', () => {
 
   it('counts the splits after the day of the call where they are known', () => {
     const stands = (startPrice, price, splits) => standingText(call({ startPrice }), stock(price, { splits }));
-    expect(stands(100, 80, [{ date: '2026-12-28', ratio: 1.25 }])).toBe('Last price $80.00, 0.00% since the call.');
-    expect(stands(1000, 110, [{ date: '2026-12-28', ratio: 5 }, { date: '2026-12-30', ratio: 2 }])).toBe('Last price $110.00, +10.00% since the call.');
+    expect(stands(100, 80, [{ date: '2026-12-28', ratio: 1.25 }])).toBe('Last price $80.00, 0.00% since the call. This counts the stock split since then.');
+    expect(stands(1000, 110, [{ date: '2026-12-28', ratio: 5 }, { date: '2026-12-30', ratio: 2 }]))
+      .toBe('Last price $110.00, +10.00% since the call. This counts the stock splits since then.');
     // On the day of the call or before it, the start price was in the new shares already.
     expect(stands(100, 80, [{ date: '2026-12-24', ratio: 1.25 }, { date: '2026-03-02', ratio: 4 }])).toBe('Last price $80.00, −20.00% since the call.');
   });

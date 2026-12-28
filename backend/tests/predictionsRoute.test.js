@@ -32,8 +32,7 @@ const blankCall = {
 const call = (changes) => ({ ...blankCall, user_id: user, ...changes });
 const OPEN = { price_date: '2026-12-24', target_date: '2027-01-04' };
 
-// The most rows PostgREST gives in one answer.
-const ANSWER_CAP = 1000;
+let answerCap; // the most rows PostgREST gives in one answer, a setting of the project
 
 /**
  * Answers like the database: filters, sorts, limits and saves, with the rule of one open call per stock and horizon.
@@ -67,7 +66,7 @@ function table(name) {
     }
     found.sort((a, b) => orders.reduce((order, compare) => order || compare(a, b), 0));
     const names = columns === '*' ? null : columns.split(', ');
-    const rows = found.slice(from, Math.min(to, from + ANSWER_CAP));
+    const rows = found.slice(from, Math.min(to, from + answerCap));
     return { data: structuredClone(names ? rows.map((row) => Object.fromEntries(names.map((column) => [column, row[column]]))) : rows), error: null };
   };
   const first = async () => {
@@ -139,6 +138,7 @@ beforeEach(() => {
   asked = [];
   periods = [];
   answers = {};
+  answerCap = 1000;
   vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async () => ({ data: { user: { id: user } }, error: null }));
   vi.spyOn(supabaseAdmin, 'from').mockImplementation(table);
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
@@ -226,10 +226,15 @@ describe('POST /api/predictions', () => {
     expect((await load()).rows[0]).toMatchObject({ status: 'right', startPrice: 1000, actualPrice: 1140, changePercent: expect.closeTo(14, 10) });
   });
 
-  it('saves the price as it is when the provider does not list splits', async () => {
+  it('saves nothing when the provider does not list splits, because the price could be in other shares', async () => {
     vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
     globalThis.fetch.mockImplementation(twelveDataOnly);
-    expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ priceDate: '2026-12-18', startPrice: 10 });
+    const response = await make({ horizonDays: 5 });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      error: 'It could not be checked whether this stock has split, so your call was not saved. Please try again shortly.', code: 'PROVIDER_UNAVAILABLE',
+    });
+    expect(saves).toEqual([]);
   });
 
   it.each([
@@ -452,16 +457,18 @@ describe('POST /api/predictions/:id/withdraw', () => {
   });
 
   it('takes a due call when the prices come without the stock splits, which makes room for a new one', async () => {
-    vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
-    vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
-    globalThis.fetch.mockImplementation(twelveDataOnly);
     tables.user_predictions = [call({ id: 'due' })];
     const refused = await make({ horizonDays: 5 });
     expect(refused.status).toBe(409);
     expect(refused.body).toEqual({ error: 'You already have an open 1 week call on AAPL. Withdraw it first.' });
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'twelvedata');
+    vi.stubEnv('TWELVE_DATA_API_KEY', 'made-up');
+    globalThis.fetch.mockImplementation(twelveDataOnly);
     const response = await withdraw('due');
     expect(response.status).toBe(200);
     expect(response.body.row).toMatchObject({ id: 'due', status: 'withdrawn' });
+    vi.stubEnv('MARKET_DATA_PROVIDER', 'yahoo');
+    globalThis.fetch.mockImplementation(async () => chart());
     expect((await make({ horizonDays: 5 })).status).toBe(201);
   });
 });
@@ -504,6 +511,13 @@ describe('GET /api/predictions', () => {
       open: 0, withdrawn: 2300, graded: 3, right: 1, secondOpinion: { graded: 2, right: 1 }, alwaysUp: { graded: 3, right: 2 },
     });
     expect([rows.length, older]).toEqual([200, 2103]);
+  });
+
+  it('counts every call also when the database gives fewer at once than it is asked for', async () => {
+    answerCap = 400;
+    tables.user_predictions = withdrawnCalls(1300);
+    const { summary, older } = await load();
+    expect([summary.withdrawn, older]).toEqual([1300, 1100]);
   });
 
   it('marks a due call behind 200 newer ones', async () => {
