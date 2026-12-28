@@ -89,7 +89,7 @@ async function askWhyNoDrafts(ctx) {
     const { toolHashes } = ctx.credentials;
     const changed = Object.entries(hashesOf(tools)).filter(([name, hash]) => hash !== toolHashes?.[name]).map(([name]) => name);
     const missing = unusable(tools, DRAFT_TOOLS);
-    // One that was as it is when the reader connected has not changed: Interactive Brokers never took drafts from here.
+    // Tools that are as they were at the last sign-in have not changed: this site could save no drafts then either.
     if (missing.length && !(toolHashes && changed.length)) {
       console.warn('Interactive Brokers does not take drafts from this site. Missing or changed tools:', missing.join(', '));
       return 'Interactive Brokers does not take drafts from this site at the moment.';
