@@ -4,7 +4,7 @@ import { deleteConnection, listConnections, saveConnection } from '../brokers/co
 import { BrokerError, logCause, sendBrokerError } from '../brokers/errors.js';
 import { adapterFor, adapters, openBroker, requireRealAccounts } from '../brokers/index.js';
 import { finishSignIn, revokeAccess, startSignIn } from '../brokers/oauth.js';
-import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
+import { answerOrder, confirmOrder, declineOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { isSecretBoxReady } from '../brokers/secretBox.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { brokerReadLimiter, cancelLimiter, orderLimiter, publicLimiter } from '../utils/rateLimits.js';
@@ -39,6 +39,17 @@ const route = (handler) => async (req, res) => {
 // Everybody may connect a practice account here. The other brokers are for users who may use real accounts.
 const PRACTICE_BROKER = 'alpaca';
 
+let isLogged = false;
+/** Tells the owner of the site, once per start of the server, why no broker can be connected. The page only says that it is not set up. */
+function logMissing(hasTables) {
+  if (isLogged) return;
+  isLogged = true;
+  const missing = [];
+  if (!hasTables) missing.push('the tables of backend/sql/broker_accounts.sql');
+  if (!isSecretBoxReady()) missing.push('a BROKER_ENCRYPTION_KEY that this server can read');
+  console.warn('No broker can be connected yet. Missing:', missing.join(' and '));
+}
+
 router.get('/connections', route(async (req, res) => {
   const userId = req.user.id;
   const [connections, spent] = await Promise.all([
@@ -49,12 +60,15 @@ router.get('/connections', route(async (req, res) => {
     }),
   ]);
   const realAccounts = mayUseRealAccounts(userId);
+  const ready = isSecretBoxReady() && spent !== null;
+  if (!ready && realAccounts) logMissing(spent !== null);
   res.json({
-    ready: isSecretBoxReady() && spent !== null,
+    ready,
     realAccounts,
-    liveOrders: liveOrdersOn(),
+    // Only for those who may use real accounts. Nobody else needs to know whether real money moves here, or how much.
+    liveOrders: realAccounts && liveOrdersOn(),
     userId,
-    limits: { ...orderLimits(), spent },
+    limits: realAccounts ? { ...orderLimits(), spent } : null,
     connections,
     brokers: adapters
       .filter(({ id }) => realAccounts || id === PRACTICE_BROKER)
@@ -115,16 +129,19 @@ router.post('/connections/:broker/portal', brokerReadLimiter, route(async (req, 
   res.json({ url: await opened.ask('portalLink', { returnUrl: `${site}/dashboard?tab=trading`, reconnect }) });
 }));
 
-/** What `task` gives, or null with the reason in `problems`, so one broker's trouble never hides the rest. */
-async function attempt(problems, broker, task) {
+/**
+ * What `task` gives, or null with the reason in `problems`, so one broker's trouble never hides the rest. `isPaper` is whether
+ * it is about practice money, null when that is not known.
+ */
+async function attempt(problems, { broker, isPaper = null }, task) {
   try {
     return await task();
   } catch (error) {
     logCause(error);
     if (!(error instanceof BrokerError)) console.error(`Broker ${broker} failed:`, error?.message ?? error);
     const { code, message } = error instanceof BrokerError ? error : new BrokerError('UNREACHABLE');
-    const isTold = problems.some((problem) => problem.broker === broker && problem.message === message);
-    if (!isTold) problems.push({ broker, code, message });
+    const isTold = problems.some((problem) => problem.broker === broker && problem.isPaper === isPaper && problem.message === message);
+    if (!isTold) problems.push({ broker, isPaper, code, message });
     return null;
   }
 }
@@ -132,7 +149,7 @@ async function attempt(problems, broker, task) {
 /** Every account at every connected broker, each with the open connection it came from. */
 async function loadAccounts(userId, problems) {
   const connections = await listConnections(userId);
-  const found = await Promise.all(connections.map(({ broker }) => attempt(problems, broker, async () => {
+  const found = await Promise.all(connections.map(({ broker, isPaper }) => attempt(problems, { broker, isPaper }, async () => {
     const opened = await openBroker(userId, broker);
     return (await opened.ask('listAccounts')).map((account) => ({ opened, account: { broker, ...account } }));
   })));
@@ -150,14 +167,14 @@ router.get('/accounts/:broker/:accountId', brokerReadLimiter, route(async (req, 
   const opened = await openBroker(req.user.id, broker);
   const problems = [];
   const [positions, orders] = await Promise.all(['listPositions', 'listOrders']
-    .map((method) => attempt(problems, broker, () => opened.ask(method, accountId))));
+    .map((method) => attempt(problems, { broker, isPaper: opened.isPaper }, () => opened.ask(method, accountId))));
   res.json({ positions: positions?.rows ?? null, omitted: positions?.omitted ?? null, orders, problems });
 }));
 
 router.get('/holdings', brokerReadLimiter, route(async (req, res) => {
   const problems = [];
   const found = await loadAccounts(req.user.id, problems);
-  const lists = (await Promise.all(found.map(({ opened, account: { broker, id } }) => attempt(problems, broker, async () => {
+  const lists = (await Promise.all(found.map(({ opened, account: { broker, id, isPaper } }) => attempt(problems, { broker, isPaper }, async () => {
     const { rows, omitted } = await opened.ask('listPositions', id);
     return { rows: rows.map((position) => ({ broker, accountId: id, ...position })), omitted };
   })))).filter(Boolean);
@@ -180,6 +197,10 @@ router.post('/orders/:id/confirm', orderLimiter, route(async (req, res) => {
 
 router.post('/orders/:id/answer', orderLimiter, route(async (req, res) => {
   res.json({ order: await answerOrder(req.user, req.params.id, req.body?.questionId) });
+}));
+
+router.post('/orders/:id/decline', orderLimiter, route(async (req, res) => {
+  res.json({ order: await declineOrder(req.user, req.params.id, req.body?.questionId) });
 }));
 
 router.get('/orders/:id', route(async (req, res) => {

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { saveConnection } from '../brokers/connections.js';
 import { BrokerError } from '../brokers/errors.js';
 import { adapters } from '../brokers/index.js';
-import { answerOrder, confirmOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
+import { DELAYED_PRICE, oldPriceWarning } from '../brokers/orderRules.js';
+import { answerOrder, confirmOrder, declineOrder, getOrder, listSiteOrders, previewOrder, spentLastDay } from '../brokers/orderService.js';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
 import { brokerTables, namesOneUser } from './brokerTables.js';
 
@@ -21,7 +22,8 @@ const TOO_LONG = `This took too long, so nothing was sent. ${REVIEW_AGAIN}`;
 const NO_CASH = 'With the cash in this account you can buy at most 1 share of AAPL.';
 const NOT_REACHED = `The broker could not be reached, so nothing was sent. ${REVIEW_AGAIN}`;
 const FAILED = `Something went wrong on the server, so nothing was sent. ${REVIEW_AGAIN}`;
-const ANOTHER = 'Another order at this account went out less than two minutes ago, so nothing was sent. Please wait a moment and review the order again.';
+const ANOTHER = 'Another order at this account went out less than three minutes ago, so nothing was sent. Please wait a moment and review the order again.';
+const WAITS = 'The US market is closed. This order waits at your broker and can trade on the next trading day.';
 
 const LIMIT = { broker: 'fake', accountId: 'acc-1', symbol: 'AAPL', side: 'buy', quantity: '2', type: 'limit', limitPrice: '99.5' };
 const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
@@ -44,8 +46,10 @@ const usePaper = async () => {
   fake.listAccounts.mockResolvedValue([account({ isPaper: true })]);
 };
 const changeOrders = (change) => stored().forEach((row) => Object.assign(row, change));
-/** Another order like the first one in the table, confirmed `seconds` before NOW. */
-const addOrder = (status, seconds, change) => stored().push({ ...stored()[0], id: 'another', status, confirmed_at: at(-1000 * seconds), ...change });
+/** Another order like the first one in the table, confirmed `seconds` before NOW and changed last at the same time. */
+const addOrder = (status, seconds, change) => stored().push({
+  ...stored()[0], id: 'another', status, confirmed_at: at(-1000 * seconds), updated_at: at(-1000 * seconds), ...change,
+});
 const setTime = (time) => vi.setSystemTime(Date.parse(time));
 
 beforeEach(async () => {
@@ -165,6 +169,26 @@ describe('previewOrder', () => {
     expect(await confirmOrder(USER, id)).toMatchObject({ isPaper: true, status: 'sent' });
   });
 
+  it.each([
+    ['2026-12-28T14:29:59Z', true], ['2026-12-28T14:30:00Z', false], ['2026-12-28T20:59:59Z', false], ['2026-12-28T21:00:00Z', true], ['2026-12-26T15:00:00Z', true],
+  ])('says at %s that the order waits for the market, with real and with practice money: %j', async (time, isClosed) => {
+    setTime(time);
+    const warnings = ['The market is closed.', ...(isClosed ? [WAITS] : [])];
+    expect((await previewOrder(USER, LIMIT)).warnings).toEqual(warnings);
+    await usePaper();
+    expect((await previewOrder(USER, LIMIT)).warnings).toEqual(warnings);
+    expect((await previewOrder(USER, MARKET)).warnings).toEqual(warnings);
+  });
+
+  it('does not say so of a draft at Interactive Brokers, which waits for the reader', async () => {
+    setTime('2026-12-26T15:00:00Z');
+    const ibkr = adapters.find(({ id }) => id === 'ibkr');
+    vi.spyOn(ibkr, 'listAccounts').mockResolvedValue([account()]);
+    vi.spyOn(ibkr, 'preview').mockResolvedValue(preview());
+    await saveConnection(USER.id, 'ibkr', { credentials: { accessToken: 'test-value', expiresAt: NOW + 72 * HOUR }, isPaper: false });
+    expect((await previewOrder(USER, { ...LIMIT, broker: 'ibkr' })).warnings).toEqual(['The market is closed.']);
+  });
+
   it('counts a sale at the market price when its limit is lower', async () => {
     fake.preview.mockResolvedValue(preview({ price: 10 }));
     const sale = { ...LIMIT, side: 'sell', limitPrice: '9' };
@@ -177,7 +201,7 @@ describe('previewOrder', () => {
   });
 
   it('says with a limit that is far off how old the price is', async () => {
-    const old = 'This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.';
+    const old = oldPriceWarning('Dec 24, 2026, 12:59 PM');
     fake.preview.mockResolvedValue(preview({ price: 90, warnings: [old] }));
     await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('REFUSED', `Your limit of $99.50 is more than 10% above the last price of $90.00. ${old}`));
     fake.preview.mockResolvedValue(preview({ price: 90, warnings: [] }));
@@ -185,14 +209,14 @@ describe('previewOrder', () => {
   });
 
   it('says nothing else with a limit that is far off, because the rest is about an order that is not made', async () => {
-    const old = 'This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.';
+    const old = oldPriceWarning('Dec 24, 2026, 12:59 PM');
     const warnings = [
-      'Fees are not included. moomoo gives them after the order.', old, 'This price may be delayed.',
+      'Fees are not included. moomoo gives them after the order.', old, DELAYED_PRICE,
       'SnapTrade last read this account at 9:00 AM New York time. Newer trades are not counted.', 'After this order, this account would have about $1,199.75 in cash.',
     ];
     fake.preview.mockResolvedValue(preview({ price: 90, warnings }));
     await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode(
-      'REFUSED', `Your limit of $99.50 is more than 10% above the last price of $90.00. ${old} This price may be delayed.`,
+      'REFUSED', `Your limit of $99.50 is more than 10% above the last price of $90.00. ${old} ${DELAYED_PRICE}`,
     ));
   });
 
@@ -260,6 +284,48 @@ describe('previewOrder', () => {
     db.fail = ({ table }) => (table === 'broker_orders' ? { code, message: 'no table' } : null);
     await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('NOT_SET_UP'));
     await expect(listSiteOrders(USER)).rejects.toThrow(withCode('NOT_SET_UP'));
+  });
+
+  describe('and the rows it leaves behind', () => {
+    const rows = (count, change) => Array.from({ length: count }, (_, i) => ({ ...stored()[0], id: `old-${i}`, status: 'sent', created_at: at(-HOUR), ...change }));
+
+    it('removes the previews of this user that ended more than ten minutes ago, and nothing else', async () => {
+      await previewOrder(USER, LIMIT);
+      const row = (id, change) => rows(1, { id, status: 'previewed', expires_at: at(-10 * MINUTE - 1), ...change })[0];
+      db.rows.broker_orders = [
+        row('over'), row('just over', { expires_at: at(-10 * MINUTE) }), row('open', { expires_at: at(MINUTE) }), row('of another user', { user_id: 'user-2' }),
+        ...['sending', 'sent', 'waiting', 'question', 'drafted', 'refused', 'unknown'].map((status) => row(status, { status })),
+      ];
+      const { id } = await previewOrder(USER, LIMIT);
+      expect(stored().map((one) => one.id)).toEqual([
+        'just over', 'open', 'of another user', 'sending', 'sent', 'waiting', 'question', 'drafted', 'refused', 'unknown', id,
+      ]);
+    });
+
+    it('goes on when they cannot be removed, and logs that', async () => {
+      db.fail = ({ table, action }) => (table === 'broker_orders' && action === 'delete' ? { code: 'XX000', message: 'database busy' } : null);
+      expect(await previewOrder(USER, LIMIT)).toMatchObject({ status: 'previewed' });
+      expect(console.warn.mock.calls).toEqual([['Old previews could not be removed:', 'database busy']]);
+    });
+
+    it('takes at most 300 in 24 hours, practice orders too, and does not ask the broker for one more', async () => {
+      await usePaper();
+      await previewOrder(USER, LIMIT);
+      db.rows.broker_orders = [...rows(298, { created_at: at(-24 * HOUR) }), ...rows(5, { created_at: at(-24 * HOUR - 1) }), ...rows(5, { user_id: 'user-2' }), ...rows(1, { status: 'refused' })];
+      expect(await previewOrder(USER, LIMIT)).toMatchObject({ status: 'previewed' }); // the 300th
+      fake.preview.mockClear();
+      await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('RATE_LIMITED',
+        'This site takes at most 300 orders and previews from you in 24 hours. Please try again later.'));
+      expect(fake.preview).not.toHaveBeenCalled();
+      vi.setSystemTime(NOW + 1);
+      expect(await previewOrder(USER, LIMIT)).toMatchObject({ status: 'previewed' });
+    });
+
+    it('stores nothing when they cannot be counted', async () => {
+      db.fail = ({ head }) => (head ? { code: 'XX000', message: 'database busy' } : null);
+      await expect(previewOrder(USER, LIMIT)).rejects.toThrow();
+      expect(stored()).toEqual([]);
+    });
   });
 
   it('works without an encryption key when there is nothing to seal', async () => {
@@ -419,6 +485,28 @@ describe('confirmOrder', () => {
       vi.setSystemTime(NOW + 61_000); // the refused one does not count
       expect(await confirmOrder(USER, third.id)).toMatchObject({ status: 'sent' });
       expect(fake.place).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['is sent', async () => ({ status: 'sent', brokerOrderId: 'b-1', url: null })], ['waits', async () => ({ status: 'waiting', brokerOrderId: 'b-1', url: null })],
+      ['is not known', async () => { throw new BrokerError('UNKNOWN_OUTCOME'); }],
+    ])('counts the minute from the outcome of one that %s, which may come long after its yes', async (_name, outcome) => {
+      const [first, second, third] = [await previewOrder(USER, LIMIT), await previewOrder(USER, LIMIT), await previewOrder(USER, LIMIT)];
+      fake.place.mockImplementationOnce(async () => { vi.setSystemTime(NOW + 70_000); return outcome(); });
+      await confirmOrder(USER, first.id);
+      vi.setSystemTime(NOW + 71_000);
+      expect(await confirmOrder(USER, second.id)).toMatchObject({ status: 'refused', message: ANOTHER });
+      vi.setSystemTime(NOW + 131_000);
+      expect(await confirmOrder(USER, third.id)).toMatchObject({ status: 'sent' });
+      expect(fake.place).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['sent', 60, true], ['sent', 61, false], ['sending', 1, false],
+    ])('that was confirmed 121 seconds ago, is %s and changed last %i seconds ago: held back is %j', async (status, seconds, isHeldBack) => {
+      const { id } = await previewOrder(USER, LIMIT);
+      addOrder(status, 121, { updated_at: at(-1000 * seconds) });
+      expect(await confirmOrder(USER, id)).toMatchObject(isHeldBack ? { status: 'refused', message: ANOTHER } : { status: 'sent' });
     });
 
     it.each([
@@ -921,6 +1009,74 @@ describe('answerOrder', () => {
     expect(await getOrder(USER, id)).toMatchObject({ status: 'sending', message: null });
     vi.setSystemTime(NOW + 3 * MINUTE);
     expect(await getOrder(USER, id)).toMatchObject({ status: 'unknown', message: UNKNOWN });
+  });
+});
+
+describe('declineOrder', () => {
+  const NOT_SENT = 'You chose not to send it, so nothing was ordered.';
+  const question = (text) => ({ status: 'question', question: text, ref: { confirmId: 'test-ref-2' } });
+  /** An order at which the broker asked something. The broker is not asked again from here on. */
+  const askedOrder = async () => {
+    fake.place.mockResolvedValueOnce(question('Do you want to continue?'));
+    const order = await confirmOrder(USER, (await previewOrder(USER, LIMIT)).id);
+    fake.listAccounts.mockClear();
+    return order;
+  };
+
+  it('stores the no, so that a yes from another tab sends nothing', async () => {
+    const order = await askedOrder();
+    vi.setSystemTime(NOW + MINUTE);
+    const refused = { ...order, status: 'refused', message: NOT_SENT, questionId: null };
+    expect(await declineOrder(USER, order.id, order.questionId)).toEqual(refused);
+    expect(stored()[0]).toMatchObject({ status: 'refused', message: NOT_SENT, confirmed_at: at(0), updated_at: at(MINUTE) });
+    expect(await answerOrder(USER, order.id, order.questionId)).toEqual(refused);
+    expect(await confirmOrder(USER, order.id)).toEqual(refused);
+    expect(await declineOrder(USER, order.id, order.questionId)).toEqual(refused);
+    for (const method of ['answer', 'listAccounts']) expect(fake[method]).not.toHaveBeenCalled();
+    expect(await spentLastDay(USER.id)).toBe(0);
+  });
+
+  it('comes too late after a yes, and tells how the order stands', async () => {
+    const { id, questionId } = await askedOrder();
+    const sent = await answerOrder(USER, id, questionId);
+    expect(await declineOrder(USER, id, questionId)).toEqual(sent);
+    expect(sent).toMatchObject({ status: 'sent', brokerOrderId: 'b-2' });
+  });
+
+  it('changes nothing when the yes comes while the no is being stored', async () => {
+    const { id, questionId } = await askedOrder();
+    db.fail = ({ action }) => { if (action === 'update') changeOrders({ status: 'sending', message: null, confirmed_at: at(0) }); return null; };
+    expect(await declineOrder(USER, id, questionId)).toMatchObject({ status: 'sending', message: null });
+  });
+
+  it('is a no to one question only', async () => {
+    const { id, questionId } = await askedOrder();
+    fake.answer.mockResolvedValueOnce(question('Really?'));
+    const second = await answerOrder(USER, id, questionId);
+    for (const old of [questionId, 'test', '00000000-0000-4000-8000-000000000002']) expect(await declineOrder(USER, id, old)).toEqual(second);
+    expect(second).toMatchObject({ status: 'question', message: 'Really?' });
+    expect(db.calls.flatMap(({ filters }) => filters)).not.toContainEqual(['eq', 'question_id', 'test']); // Postgres would call this an error
+    db.fail = ({ action }) => { if (action === 'update') changeOrders({ question_id: 'the next one' }); return null; };
+    expect(await declineOrder(USER, id, second.questionId)).toMatchObject({ status: 'question', questionId: 'the next one' });
+  });
+
+  it.each([undefined, null, '', 1, {}])('does not guess the question when it gets %j', async (questionId) => {
+    const { id } = await askedOrder();
+    await expect(declineOrder(USER, id, questionId)).rejects.toThrow(withCode('BAD_REQUEST'));
+    expect(stored()[0]).toMatchObject({ status: 'question' });
+  });
+
+  it('is only for the user whose order it is', async () => {
+    const { id, questionId } = await askedOrder();
+    await expect(declineOrder({ id: 'user-2' }, id, questionId)).rejects.toThrow(withCode('NOT_FOUND'));
+    await expect(declineOrder(USER, 'preview', questionId)).rejects.toThrow(withCode('NOT_FOUND'));
+    expect(stored()[0]).toMatchObject({ status: 'question' });
+  });
+
+  it('does not say that it was stored when it was not', async () => {
+    const { id, questionId } = await askedOrder();
+    db.fail = ({ action }) => (action === 'update' ? { code: 'XX000', message: 'database unavailable' } : null);
+    await expect(declineOrder(USER, id, questionId)).rejects.toThrow('database unavailable');
   });
 });
 

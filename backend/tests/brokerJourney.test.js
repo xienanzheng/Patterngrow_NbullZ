@@ -69,6 +69,7 @@ const reviewed = async (broker, symbol) => {
 };
 const confirm = async (id) => (await send('post', `/orders/${id}/confirm`)).body.order;
 const answer = async ({ id, questionId }) => (await send('post', `/orders/${id}/answer`, { questionId })).body.order;
+const decline = async ({ id, questionId }) => (await send('post', `/orders/${id}/decline`, { questionId })).body.order;
 /** The same press in two tabs. Neither request goes on before the other has arrived, so both find the order as it was. */
 const twice = async (press) => {
   const signedIn = await supabaseAdmin.auth.getUser();
@@ -228,6 +229,21 @@ describe('a broker that asks first', () => {
     // One order proves one yes only because the practice server counts each yes: the same one again is a second order.
     await realFetch(...fetch.mock.calls.find(([url]) => isYes(url)));
     expect(practice.orders).toHaveLength(2);
+  });
+
+  it('moomoo gets nothing after a no, also when a yes follows from another tab', async () => {
+    await byName.moomoo.connect();
+    const { id } = await reviewed('moomoo', 'ASKS');
+    const question = await confirm(id);
+    fetch.mockClear();
+    const declined = { id, status: 'refused', message: 'You chose not to send it, so nothing was ordered.', questionId: null };
+    expect(await decline(question)).toMatchObject(declined);
+    expect(await answer(question)).toMatchObject(declined);
+    expect(await confirm(id)).toMatchObject(declined);
+    expect(fetch).not.toHaveBeenCalled(); // no broker was asked
+    expect(practice.orders).toEqual([]);
+    expect(practice.placings).toHaveLength(1); // the order that led to the question
+    expect((await get('/orders')).orders).toEqual([expect.objectContaining(declined)]);
   });
 
   it('moomoo gets the order once when the connection is lost after the yes', async () => {

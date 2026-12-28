@@ -73,7 +73,7 @@ beforeEach(() => {
     '/v2/positions': json([{ symbol: 'AAPL', asset_class: 'us_equity', qty: '3', avg_entry_price: '190', current_price: '200', market_value: '600', unrealized_pl: '30', unrealized_plpc: '0.05' }]),
     '/v2/orders': json([]),
     '/v2/assets/AAPL': json({ symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', tradable: true }),
-    '/v2/stocks/AAPL/trades/latest': json({ trade: { p: 191, t: new Date().toISOString() } }),
+    '/v2/stocks/AAPL/trades/latest': () => json({ trade: { p: 191, t: new Date().toISOString() } })(),
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
     const answer = answers[new URL(url).pathname];
@@ -104,7 +104,7 @@ describe('every route', () => {
     ['get', '/connections'], ['put', '/connections/alpaca'], ['delete', '/connections/alpaca'], ['get', '/accounts'], ['get', '/accounts/alpaca/acc-1'],
     ['get', '/holdings'], ['post', '/orders/preview'], ['post', '/orders/o-1/confirm'], ['get', '/orders/o-1'], ['get', '/orders'],
     ['post', '/accounts/alpaca/acc-1/orders/o-1/cancel'], ['post', '/connections/snaptrade/portal'], ['post', '/connections/moomoo/start'],
-    ['post', '/orders/o-1/answer'],
+    ['post', '/orders/o-1/answer'], ['post', '/orders/o-1/decline'],
   ])('%s %s needs a sign-in', async (method, path) => {
     const res = await request(app)[method](`/api/broker${path}`).send(method === 'get' ? undefined : {});
     expect(res.status).toBe(401);
@@ -136,9 +136,16 @@ describe('GET /connections', () => {
     const res = await send('get', '/connections');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      ready: true, realAccounts: false, liveOrders: false, userId, limits: { perOrder: 1000, perDay: 3000, spent: 0 },
+      ready: true, realAccounts: false, liveOrders: false, userId, limits: null,
       connections: [], brokers: [{ ...ALPACA, paperOnly: true }],
     });
+  });
+
+  it('tells a user who is not listed nothing about real orders', async () => {
+    vi.stubEnv('LIVE_ORDERS', 'on');
+    vi.stubEnv('ORDER_MAX_USD', '50000');
+    vi.stubEnv('BROKER_OWNER_IDS', 'somebody-else');
+    expect((await send('get', '/connections')).body).toMatchObject({ ready: true, realAccounts: false, liveOrders: false, limits: null });
   });
 
   it('offers every broker to a listed user', async () => {
@@ -158,14 +165,43 @@ describe('GET /connections', () => {
     isClean(res.text);
   });
 
-  it('is not ready without an encryption key, and before the SQL has been run', async () => {
-    vi.stubEnv('BROKER_ENCRYPTION_KEY', '');
-    expect((await send('get', '/connections')).body).toMatchObject({ ready: false, limits: { spent: 0 } });
-    vi.stubEnv('BROKER_ENCRYPTION_KEY', Buffer.alloc(32, 1).toString('base64'));
-    db.fail = ({ table }) => (table === 'broker_orders' ? { code: 'PGRST205', message: 'no table' } : null);
-    const res = await send('get', '/connections');
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ ready: false, limits: { spent: null } });
+  describe('is not ready without an encryption key, and before the SQL has been run', () => {
+    const noTables = () => { db.fail = ({ table }) => (table === 'broker_orders' ? { code: 'PGRST205', message: 'no table' } : null); };
+
+    it('and says so to everybody', async () => {
+      vi.stubEnv('BROKER_ENCRYPTION_KEY', '');
+      expect((await send('get', '/connections')).body).toMatchObject({ ready: false, limits: null });
+      vi.stubEnv('BROKER_OWNER_IDS', userId);
+      expect((await send('get', '/connections')).body).toMatchObject({ ready: false, limits: { spent: 0 } });
+      vi.stubEnv('BROKER_ENCRYPTION_KEY', Buffer.alloc(32, 1).toString('base64'));
+      noTables();
+      const res = await send('get', '/connections');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ready: false, limits: { spent: null } });
+    });
+
+    const [TABLES, KEY] = ['the tables of backend/sql/broker_accounts.sql', 'a BROKER_ENCRYPTION_KEY that this server can read'];
+    it.each([
+      ['the tables', noTables, TABLES], ['the key', () => vi.stubEnv('BROKER_ENCRYPTION_KEY', ''), KEY],
+      ['a key of 32 bytes', () => vi.stubEnv('BROKER_ENCRYPTION_KEY', 'test-secret-that-is-too-short'), KEY],
+      ['both', () => { noTables(); vi.stubEnv('BROKER_ENCRYPTION_KEY', ''); }, `${TABLES} and ${KEY}`],
+    ])('and logs once per start what is missing, for a listed user only: %s', async (_name, take, missing) => {
+      vi.resetModules(); // the server starts again
+      const [{ default: started }, { supabaseAdmin: client }] = await Promise.all([import('../index.js'), import('../utils/supabaseClient.js')]);
+      vi.spyOn(client, 'from').mockImplementation(db.from);
+      vi.spyOn(client.auth, 'getUser').mockImplementation(async () => ({ data: { user: { id: userId } }, error: null }));
+      const ask = async () => (await request(started).get('/api/broker/connections').set('Authorization', 'Bearer test-token')).body.ready;
+
+      vi.stubEnv('BROKER_OWNER_IDS', userId);
+      expect(await ask()).toBe(true);
+      take();
+      vi.stubEnv('BROKER_OWNER_IDS', '');
+      expect(await ask()).toBe(false);
+      expect(console.warn).not.toHaveBeenCalled();
+      vi.stubEnv('BROKER_OWNER_IDS', userId);
+      expect([await ask(), await ask()]).toEqual([false, false]);
+      expect(console.warn.mock.calls).toEqual([['No broker can be connected yet. Missing:', missing]]);
+    });
   });
 });
 
@@ -361,7 +397,7 @@ describe('GET /accounts', () => {
     fake.listAccounts.mockRejectedValue(error);
     const res = await send('get', '/accounts');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ accounts: [PAPER_ACCOUNT], problems: [{ broker: 'fake', code, message }] });
+    expect(res.body).toEqual({ accounts: [PAPER_ACCOUNT], problems: [{ broker: 'fake', isPaper: false, code, message }] });
     expect((await send('get', '/connections')).body.connections.map((one) => one.needsSignIn)).toEqual([false, code === 'SIGN_IN_AGAIN']);
   });
 
@@ -384,7 +420,7 @@ describe('GET /accounts', () => {
     vi.stubEnv('BROKER_OWNER_IDS', '');
     const res = await send('get', '/accounts');
     expect(res.body).toEqual({
-      accounts: [PAPER_ACCOUNT], problems: [{ broker: 'fake', code: 'REFUSED', message: 'Your sign-in can only use practice accounts on this site.' }],
+      accounts: [PAPER_ACCOUNT], problems: [{ broker: 'fake', isPaper: false, code: 'REFUSED', message: 'Your sign-in can only use practice accounts on this site.' }],
     });
     expect(fake.listAccounts).not.toHaveBeenCalled();
   });
@@ -418,7 +454,7 @@ describe('GET /accounts/:broker/:accountId', () => {
   it('has null for a list the broker did not deliver, which is not an empty one', async () => {
     await connectAlpaca();
     answers['/v2/orders'] = json({}, 500);
-    const problem = { broker: 'alpaca', code: 'UNREACHABLE', message: 'The broker could not be reached. Please try again.' };
+    const problem = { broker: 'alpaca', isPaper: true, code: 'UNREACHABLE', message: 'The broker could not be reached. Please try again.' };
     expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: [POSITION], omitted: 0, orders: null, problems: [problem] });
     answers['/v2/positions'] = json({}, 500);
     expect((await send('get', '/accounts/alpaca/acc-1')).body).toEqual({ positions: null, omitted: null, orders: null, problems: [problem] });
@@ -450,12 +486,29 @@ describe('GET /holdings', () => {
     expect(res.body.accounts).toHaveLength(2);
     expect(res.body.positions.map((position) => position.broker)).toEqual(['alpaca']);
     expect(res.body.omitted).toBe(0);
-    expect(res.body.problems).toEqual([{ broker: 'fake', code: 'RATE_LIMITED', message: 'The broker is getting too many requests. Please try again shortly.' }]);
+    expect(res.body.problems).toEqual([{ broker: 'fake', isPaper: false, code: 'RATE_LIMITED', message: 'The broker is getting too many requests. Please try again shortly.' }]);
+  });
+
+  it('says of each problem whether it is about practice money, and says the same thing once for each kind', async () => {
+    await connectBoth();
+    const message = 'The broker could not be reached. Please try again.';
+    fake.listAccounts.mockResolvedValue([true, false, false, undefined, null].map((isPaper, i) => ({ ...FAKE_ACCOUNT, id: `fake-${i}`, isPaper })));
+    fake.listPositions.mockRejectedValue(new BrokerError('UNREACHABLE'));
+    expect((await send('get', '/holdings')).body.problems).toEqual([true, false, null].map((isPaper) => ({ broker: 'fake', isPaper, code: 'UNREACHABLE', message })));
+
+    for (const path of ['/v2/account', '/v2/positions']) answers[path] = json({}, 500);
+    fake.listAccounts.mockRejectedValue(new BrokerError('UNREACHABLE'));
+    const { problems } = (await send('get', '/holdings')).body; // the faster broker is first
+    expect(Object.fromEntries(problems.map(({ broker, isPaper }) => [broker, isPaper]))).toEqual({ alpaca: true, fake: false });
+    expect(problems).toHaveLength(2);
   });
 });
 
 describe('orders', () => {
+  const whileOpen = () => vi.useFakeTimers({ now: Date.parse('2026-12-28T15:00:00Z'), toFake: ['Date'] });
+
   it('go from a preview to a confirm, and are listed', async () => {
+    whileOpen();
     await connectAlpaca();
     const previewed = await send('post', '/orders/preview', ORDER);
     expect(previewed.status).toBe(201);
@@ -478,6 +531,7 @@ describe('orders', () => {
   });
 
   it('go to a brokerage behind SnapTrade, and say when its answer names another order', async () => {
+    whileOpen();
     vi.stubEnv('BROKER_OWNER_IDS', userId);
     vi.stubEnv('LIVE_ORDERS', 'on');
     await connectSnaptrade();
@@ -509,7 +563,7 @@ describe('orders', () => {
   });
 
   it('go to moomoo with a token that is renewed between the preview and the confirm, and wait for the answer to its question', async () => {
-    vi.useFakeTimers({ now: Date.parse('2026-12-28T15:00:00Z'), toFake: ['Date'] });
+    whileOpen();
     vi.stubEnv('BROKER_OWNER_IDS', userId);
     vi.stubEnv('LIVE_ORDERS', 'on');
     const credentials = { clientId: 'client-1', accessToken: 'test-key-1', refreshToken: 'test-secret-1', scope: 'quote:read trade:read trade:write accid:1' };
@@ -577,6 +631,26 @@ describe('orders', () => {
     }
   });
 
+  it('are not sent after a no to the question of the broker', async () => {
+    await connectAlpaca();
+    const { order: { id } } = (await send('post', '/orders/preview', ORDER)).body;
+    const questionId = '00000000-0000-4000-8000-000000000001';
+    Object.assign(db.rows.broker_orders[0], { status: 'question', message: 'Continue?', question_id: questionId, updated_at: new Date().toISOString() });
+    const decline = (body) => send('post', `/orders/${id}/decline`, body);
+    for (const body of [undefined, {}, { questionId: null }]) {
+      const unclear = await decline(body);
+      expect([unclear.status, unclear.body]).toEqual([400, { error: 'The request could not be read.', code: 'BAD_REQUEST' }]);
+    }
+    const reader = userId;
+    userId = 'somebody-else';
+    expect((await decline({ questionId })).status).toBe(404);
+    userId = reader;
+    const declined = await decline({ questionId });
+    expect([declined.status, declined.body]).toEqual([200, { order: expect.objectContaining({ id, status: 'refused', message: 'You chose not to send it, so nothing was ordered.' }) }]);
+    expect((await send('post', `/orders/${id}/answer`, { questionId })).body).toEqual(declined.body);
+    isClean(declined.text);
+  });
+
   it('are cancelled at the broker', async () => {
     await connectBoth();
     const res = await send('post', '/accounts/fake/fake-1/orders/b-1/cancel');
@@ -602,10 +676,10 @@ describe('orders', () => {
 });
 
 describe('limits for one user in one minute', () => {
-  it('are 20 previews, confirms and answers together', async () => {
+  it('are 20 previews, confirms and answers together, a no included', async () => {
     const statuses = [];
-    const paths = ['/orders/preview', '/orders/o-1/confirm', '/orders/o-1/answer'];
-    for (let i = 0; i < 21; i += 1) statuses.push((await send('post', paths[i % 3], {})).status);
+    const paths = ['/orders/preview', '/orders/o-1/confirm', '/orders/o-1/answer', '/orders/o-1/decline'];
+    for (let i = 0; i < 21; i += 1) statuses.push((await send('post', paths[i % 4], {})).status);
     expect(statuses).toEqual([...Array(20).fill(404), 429]);
     expect((await send('get', '/accounts')).status).toBe(200); // reading has a limit of its own
   });

@@ -44,8 +44,11 @@ export function brokerTables() {
     const { table, action, values, filters } = call;
     const rows = db.rows[table];
     const error = db.fail(call) ?? (table === 'broker_orders' && values ? badOrder(values, action === 'insert') : null);
+    // The answer to a HEAD request has no body, so no code either, and the client takes a table that is missing for no answer.
+    if (error && call.head) return { data: null, count: null, error: ['PGRST205', '42P01'].includes(error.code) ? null : { message: '' } };
     if (error) return { data: null, error };
     let found = rows.filter((row) => filters.every((filter) => fits(row, filter)));
+    if (call.head) return { data: null, count: found.length, error: null };
     if (action === 'insert') rows.push({ created_at: new Date().toISOString(), ...values });
     if (action === 'update') found.forEach((row) => Object.assign(row, values));
     if (action === 'delete') db.rows[table] = rows.filter((row) => !found.includes(row));
@@ -69,7 +72,7 @@ export function brokerTables() {
     db.calls.push(call);
     const set = (change) => { Object.assign(call, change); return query; };
     const query = {
-      select: () => query,
+      select: (_columns, { head = false } = {}) => set({ head }),
       insert: (values) => set({ action: 'insert', values }),
       update: (values) => set({ action: 'update', values }),
       upsert: (values, options) => set({ action: 'upsert', values, options }),
