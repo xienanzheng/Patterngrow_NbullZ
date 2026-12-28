@@ -60,8 +60,8 @@ export function useWatchlist(accessToken, pricesShown) {
     load();
   };
 
-  // Runs one change and says how it went. The list is read again even after a failure, because half of it may be done.
-  // Nothing waits for the prices.
+  // Runs one change, and says and gives back how it went. The list is read again even after a failure, because half of it
+  // may be done. Nothing waits for the prices.
   const change = async (work, done) => {
     setMessage('');
     let result = done;
@@ -73,6 +73,7 @@ export function useWatchlist(accessToken, pricesShown) {
     setRound((count) => count + 1);
     await load();
     setMessage(result);
+    return result;
   };
 
   const has = (symbol) => Boolean(saved?.some((row) => row.symbol === normalizeTicker(symbol)));

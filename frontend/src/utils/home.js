@@ -1,4 +1,4 @@
-// What My page shows first, and the rows of the reader's stocks.
+// What My page shows first, the rows of the reader's stocks, and what they hold.
 import { formatChange, formatDay, formatMoment, formatNumber } from './format.js';
 import { fitsPrices } from './secondOpinion.js';
 
@@ -77,6 +77,61 @@ export function myStockRows({ stocks, saved, horizonDays }) {
       news: news?.sentiment ?? null,
     };
   });
+}
+
+// By the ID that the server gives them.
+const BROKERS = { alpaca: 'Alpaca', snaptrade: 'SnapTrade', moomoo: 'moomoo', ibkr: 'Interactive Brokers' };
+
+/** Whether the answer of /api/broker/holdings is about a connected broker. One that did not answer is among its problems. */
+export const hasBroker = ({ accounts, problems }) => accounts.length + problems.length > 0;
+
+const plus = (a, b) => (a == null || b == null ? null : a + b);
+
+/**
+ * One row for each stock, added up over accounts and purchases. Not over two currencies, and not practice money with real
+ * money. Without a ticker nobody knows whether two holdings are the same stock.
+ */
+function addUp(holdings) {
+  const rows = [];
+  for (const { symbol, name, quantity, value, gain, currency, isPaper } of holdings) {
+    const same = symbol && rows.find((row) => row.symbol === symbol && row.currency === currency && row.isPaper === isPaper);
+    if (same) Object.assign(same, { quantity: plus(same.quantity, quantity), value: plus(same.value, value), gain: plus(same.gain, gain) });
+    else rows.push({ symbol, name, quantity, value, gain, currency, isPaper });
+  }
+  return rows;
+}
+
+const notInTotal = (count, one, many) => (count
+  ? `${count} ${count === 1 ? `holding ${one}, so it is` : `holdings ${many}, so they are`} not in the total.` : null);
+
+/**
+ * What the reader holds, from what getHoldings gives: at the connected brokers, or as typed on the Portfolio tab. The total
+ * is of the real accounts in US dollars, or of the practice accounts when there is nothing else. `notes` say what is missing.
+ */
+export function holdingsView({ broker, typed }) {
+  const isConnected = hasBroker(broker);
+  const accountOf = (position) => broker.accounts.find((account) => account.broker === position.broker && account.id === position.accountId);
+  const all = addUp(isConnected
+    ? broker.positions.map((position) => ({ ...position, isPaper: accountOf(position).isPaper }))
+    : typed.rows.map(({ symbol, shares, value, pnl, currency }) => ({ symbol, name: null, quantity: shares, value, gain: pnl, currency, isPaper: false })));
+  const [real, practice] = [all.filter(({ isPaper }) => !isPaper), all.filter(({ isPaper }) => isPaper)];
+  const counted = real.length ? real : practice;
+  const inDollars = counted.filter(({ currency }) => currency === 'USD');
+  const priced = inDollars.filter(({ value }) => value != null);
+  const { omitted, problems } = broker;
+  return {
+    source: isConnected ? 'broker' : all.length ? 'typed' : 'none',
+    total: priced.length ? priced.reduce((sum, { value }) => sum + value, 0) : null,
+    currency: 'USD',
+    rows: [...real, ...practice],
+    notes: [
+      ...problems.map(({ broker: id, message }) => `The holdings at ${BROKERS[id]} are not all here. ${message}`),
+      practice.length ? (real.length ? 'Practice accounts are listed last and are not in the total.' : 'This is practice money.') : null,
+      notInTotal(counted.length - inDollars.length, 'is not given in US dollars', 'are not given in US dollars'),
+      notInTotal(inDollars.length - priced.length, 'has no price right now', 'have no price right now'),
+      omitted ? `${omitted} other ${omitted === 1 ? 'holding is' : 'holdings are'} not shown here, so this is not everything in your accounts.` : null,
+    ].filter(Boolean),
+  };
 }
 
 // The three requests of the page, as `{ data, error }`: `data` is null until it arrives, and stays when a later one fails.

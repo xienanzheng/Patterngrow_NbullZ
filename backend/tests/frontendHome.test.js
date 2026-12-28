@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getHoldings } from '../../frontend/src/services/api.js';
 import { formatMoment } from '../../frontend/src/utils/format.js';
-import { attentionList, failedText, HORIZON_WORDS, isInUse, myStockRows, savedProblem, uncheckedText } from '../../frontend/src/utils/home.js';
+import {
+  attentionList, failedText, holdingsView, HORIZON_WORDS, isInUse, myStockRows, savedProblem, uncheckedText,
+} from '../../frontend/src/utils/home.js';
+import { adapters } from '../brokers/index.js';
 
 // Wednesday. The last price of a US stock is of the same day.
 const TODAY = '2026-12-23';
@@ -230,5 +234,164 @@ describe('what could not be loaded', () => {
     expect(savedProblem(home([], 'Offline.'), true)).toBe('TimesFM and News could not be refreshed, so what you see is from before.');
     expect(savedProblem(home(['news'], 'Offline.'), true))
       .toBe('News could not be loaded. TimesFM could not be refreshed, so what you see is from before.');
+  });
+});
+
+// Two real accounts and a practice one, as /api/broker/holdings gives them.
+const ACCOUNTS = [
+  { broker: 'snaptrade', id: 'one', institution: 'Robinhood', isPaper: false },
+  { broker: 'ibkr', id: 'two', institution: 'Interactive Brokers', isPaper: false },
+  { broker: 'alpaca', id: 'practice', institution: 'Alpaca', isPaper: true },
+];
+const held = (accountId, symbol, change) => ({
+  broker: ACCOUNTS.find(({ id }) => id === accountId).broker, accountId, symbol, name: null,
+  quantity: 10, averageCost: 90, price: 100, value: 1000, gain: 100, gainPercent: 11.1, currency: 'USD', ...change,
+});
+const atBrokers = (positions, change) => ({ accounts: ACCOUNTS, positions, omitted: 0, problems: [], asOf: '2026-12-23T21:00:00.000Z', ...change });
+const NO_BROKER = atBrokers([], { accounts: [] });
+const typedRow = (symbol, change) => ({
+  id: `${symbol} 1`, symbol, shares: 2, costBasis: 150, openedAt: null, currency: 'USD', price: 200, notFound: false, cost: 300, value: 400, pnl: 100, pnlPct: 33.3, ...change,
+});
+const NOTHING_TYPED = { rows: [], summary: {} };
+const row = (symbol, change) => ({ symbol, name: null, quantity: 10, value: 1000, gain: 100, currency: 'USD', isPaper: false, ...change });
+
+describe('your holdings', () => {
+  const view = (positions, change) => holdingsView({ broker: atBrokers(positions, change), typed: null });
+
+  it('have one row for a stock that is held in two accounts', () => {
+    expect(view([
+      held('one', 'AAPL', { name: 'Apple Inc.' }), held('one', 'MSFT'), held('two', 'AAPL', { quantity: 2.5, value: 251, gain: -40 }),
+    ])).toEqual({
+      source: 'broker',
+      total: 2251,
+      currency: 'USD',
+      rows: [row('AAPL', { name: 'Apple Inc.', quantity: 12.5, value: 1251, gain: 60 }), row('MSFT')],
+      notes: [],
+    });
+  });
+
+  it('never add practice money to real money', () => {
+    expect(view([held('practice', 'AAPL', { value: 5000 }), held('one', 'AAPL')])).toEqual({
+      source: 'broker',
+      total: 1000,
+      currency: 'USD',
+      rows: [row('AAPL'), row('AAPL', { value: 5000, isPaper: true })],
+      notes: ['Practice accounts are listed last and are not in the total.'],
+    });
+  });
+
+  it('have a total of practice money when there is no other, and say so', () => {
+    expect(view([held('practice', 'AAPL'), held('practice', 'MSFT')])).toMatchObject({ total: 2000, notes: ['This is practice money.'] });
+  });
+
+  it('list other currencies and leave them out of the total', () => {
+    const toronto = { value: 700, gain: 70, currency: 'CAD' };
+    expect(view([held('one', 'RY.TO', toronto), held('one', 'AAPL')])).toMatchObject({
+      total: 1000,
+      rows: [row('RY.TO', toronto), row('AAPL')],
+      notes: ['1 holding is not given in US dollars, so it is not in the total.'],
+    });
+    expect(view([held('one', 'RY.TO', toronto), held('one', 'TD.TO', toronto)])).toMatchObject({
+      total: null, notes: ['2 holdings are not given in US dollars, so they are not in the total.'],
+    });
+  });
+
+  it('are not added up over two currencies', () => {
+    const { total, rows } = view([held('one', 'SHOP'), held('two', 'SHOP', { currency: 'CAD' })]);
+    expect([total, rows.map(({ currency, value }) => [currency, value])]).toEqual([1000, [['USD', 1000], ['CAD', 1000]]]);
+  });
+
+  // T is AT&T in New York and Telus in Toronto, so what has no ticker of this site may be two stocks with one name.
+  it('are never added up without a ticker', () => {
+    const foreign = { name: 'T', currency: 'CAD' };
+    expect(view([held('two', null, foreign), held('two', null, foreign), held('one', 'T')]).rows)
+      .toEqual([row(null, foreign), row(null, foreign), row('T')]);
+  });
+
+  it('count shares that were sold short against the others', () => {
+    const short = { quantity: -4, value: -400, gain: 20 };
+    expect(view([held('one', 'TSLA', short), held('one', 'AAPL', short), held('two', 'AAPL')])).toMatchObject({
+      total: 200, rows: [row('TSLA', short), row('AAPL', { quantity: 6, value: 600, gain: 120 })], notes: [],
+    });
+  });
+
+  it('do not guess a figure that a broker leaves out', () => {
+    const unknown = { price: null, value: null, gain: null };
+    expect(view([held('one', 'AAPL'), held('two', 'AAPL', unknown), held('one', 'MSFT')])).toMatchObject({
+      total: 1000,
+      rows: [row('AAPL', { quantity: 20, value: null, gain: null }), row('MSFT')],
+      notes: ['1 holding has no price right now, so it is not in the total.'],
+    });
+    expect(view([held('one', 'AAPL', unknown), held('one', 'MSFT', unknown)])).toMatchObject({
+      total: null, notes: ['2 holdings have no price right now, so they are not in the total.'],
+    });
+  });
+
+  it('name a broker that did not answer, beside the holdings at the others', () => {
+    const problems = [{ broker: 'ibkr', code: 'UNREACHABLE', message: 'The broker could not be reached. Please try again.' }];
+    const notes = ['The holdings at Interactive Brokers are not all here. The broker could not be reached. Please try again.'];
+    expect(view([held('one', 'AAPL')], { problems })).toMatchObject({ source: 'broker', total: 1000, rows: [row('AAPL')], notes });
+    // Alone too: this reader has a broker, so what was typed is not what they hold.
+    expect(holdingsView({ broker: { ...NO_BROKER, problems }, typed: { rows: [typedRow('AAPL')] } }))
+      .toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes });
+  });
+
+  it('know the name of every broker', () => {
+    for (const { id, name } of adapters) {
+      expect(view([], { problems: [{ broker: id, code: 'UNREACHABLE', message: 'Try again.' }] }).notes).toEqual([`The holdings at ${name} are not all here. Try again.`]);
+    }
+  });
+
+  it('say how many the server left out', () => {
+    expect(view([held('one', 'AAPL')], { omitted: 3 }).notes).toEqual(['3 other holdings are not shown here, so this is not everything in your accounts.']);
+    expect(view([held('one', 'AAPL')], { omitted: 1 }).notes).toEqual(['1 other holding is not shown here, so this is not everything in your accounts.']);
+  });
+
+  it('are the ones typed by hand when no broker is connected', () => {
+    const typed = { rows: [typedRow('AAPL'), typedRow('RY.TO', { currency: 'CAD' }), typedRow('AAPL', { shares: 1, value: 200, pnl: -20 }), typedRow('GONE', { price: null, value: null, pnl: null })] };
+    expect(holdingsView({ broker: NO_BROKER, typed })).toEqual({
+      source: 'typed',
+      total: 600,
+      currency: 'USD',
+      rows: [
+        row('AAPL', { quantity: 3, value: 600, gain: 80 }), row('RY.TO', { quantity: 2, value: 400, currency: 'CAD' }),
+        row('GONE', { quantity: 2, value: null, gain: null }),
+      ],
+      notes: ['1 holding is not given in US dollars, so it is not in the total.', '1 holding has no price right now, so it is not in the total.'],
+    });
+  });
+
+  it('are nothing at all without a broker and without a typed one', () => {
+    expect(holdingsView({ broker: NO_BROKER, typed: NOTHING_TYPED })).toEqual({ source: 'none', total: null, currency: 'USD', rows: [], notes: [] });
+    // An account that is connected and empty is not the same.
+    expect(view([])).toEqual({ source: 'broker', total: null, currency: 'USD', rows: [], notes: [] });
+  });
+});
+
+describe('loading your holdings', () => {
+  const serve = (answers) => vi.stubGlobal('fetch', vi.fn(async (path) => {
+    const [status, body] = answers[path];
+    return new Response(JSON.stringify(body), { status });
+  }));
+  const asked = () => fetch.mock.calls.map(([path, { headers }]) => [path, headers.Authorization]);
+  const failed = { ...NO_BROKER, problems: [{ broker: 'alpaca', code: 'UNREACHABLE', message: 'Try again.' }] };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks the brokers first, and for what was typed only when none is connected', async () => {
+    const typed = { rows: [typedRow('AAPL')], summary: {} };
+    serve({ '/api/broker/holdings': [200, NO_BROKER], '/api/positions': [200, typed] });
+    expect(await getHoldings('token-1')).toEqual({ broker: NO_BROKER, typed });
+    expect(asked()).toEqual([['/api/broker/holdings', 'Bearer token-1'], ['/api/positions', 'Bearer token-1']]);
+    for (const broker of [atBrokers([held('one', 'AAPL')]), failed]) {
+      serve({ '/api/broker/holdings': [200, broker] });
+      expect(await getHoldings('token-1')).toEqual({ broker, typed: null });
+    }
+  });
+
+  // Whether a broker is connected is not known then, so what was typed may not be what the reader holds.
+  it('fails when the brokers cannot be asked', async () => {
+    serve({ '/api/broker/holdings': [500, { error: 'Something went wrong.' }], '/api/positions': [200, NOTHING_TYPED] });
+    await expect(getHoldings('token-1')).rejects.toThrow('Something went wrong.');
+    expect(asked()).toHaveLength(1);
   });
 });

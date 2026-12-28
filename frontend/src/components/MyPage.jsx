@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Card, RetryButton } from './Card';
+import HoldingsCard from './HoldingsCard';
 import MarketOverviewPanel from './MarketOverviewPanel';
 import MyStocks from './MyStocks';
 import PredictionsCard from './PredictionsCard';
@@ -114,9 +115,10 @@ export default function MyPage({
   }, [shown, reloadCalls]);
 
   const add = async (symbol) => {
-    await watchlist.add(symbol);
+    const message = await watchlist.add(symbol);
     stocks.reload();
     home.reload();
+    return message;
   };
 
   const lines = attentionList({
@@ -156,7 +158,7 @@ export default function MyPage({
         onSelect={onSelect}
         onOpenTab={onOpenTab}
       />
-      {/* The card for holdings goes here. */}
+      <HoldingsCard shown={shown} accessToken={accessToken} watchlist={watchlist} onAdd={add} onSelect={onSelect} onOpenTab={onOpenTab} />
       {inUse ? (
         <>
           <PredictionsCard shown={shown} predictions={predictions} stocks={stocks} horizonDays={preferences.horizonDays} onSelect={onSelect} />
