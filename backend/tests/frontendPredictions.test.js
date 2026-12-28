@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPrediction, withdrawPrediction } from '../../frontend/src/services/api.js';
-import { olderText, predictionText, recordText, standingText, withRow } from '../../frontend/src/utils/predictions.js';
+import { olderText, predictionText, recordText, savedText, standingText, withRow } from '../../frontend/src/utils/predictions.js';
 
 const call = (change = {}) => ({
   id: 'call-1', symbol: 'AAPL', direction: 'up', horizonDays: 20, priceDate: '2026-12-24', startPrice: 190.2, targetDate: '2027-01-27',
@@ -76,6 +76,14 @@ describe('one call', () => {
 
   it('has a price without a currency when that is not known, never a guessed one', () => {
     expect(predictionText(call({ horizonDays: 60 }))).toBe('Up over 3 months from 190.20, due Jan 27, 2027');
+  });
+});
+
+describe('a call that was just saved', () => {
+  // The answer has no currency, and the list below the message gives the price with one.
+  it('is named without its price', () => {
+    expect(savedText(call())).toBe('Saved AAPL: Up over 1 month, due Jan 27, 2027.');
+    expect(savedText(call({ symbol: 'VOD.L', direction: 'down', horizonDays: 5, targetDate: '2027-01-04' }))).toBe('Saved VOD.L: Down over 1 week, due Jan 4, 2027.');
   });
 });
 

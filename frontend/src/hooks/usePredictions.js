@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { createPrediction, getPredictions, withdrawPrediction } from '../services/api';
 import { callName } from '../utils/home';
-import { predictionText, withRow } from '../utils/predictions';
+import { savedText, withRow } from '../utils/predictions';
 import { useAccountData } from './useAccountData';
 
 /**
@@ -33,7 +33,7 @@ export function usePredictions(accessToken) {
     return saved;
   };
 
-  const add = (call) => change(call.symbol, () => createPrediction(call, accessToken), (row) => `Saved ${row.symbol}: ${predictionText(row)}.`);
+  const add = (call) => change(call.symbol, () => createPrediction(call, accessToken), savedText);
 
   const withdraw = async (id) => {
     const { symbol, horizonDays } = data.rows.find((row) => row.id === id);

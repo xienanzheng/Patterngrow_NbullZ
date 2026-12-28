@@ -21,6 +21,7 @@ import SettingsDrawer from './SettingsDrawer';
 import ToggleButton from './ToggleButton';
 import TrackRecordPanel from './TrackRecordPanel';
 import WatchlistTable from './WatchlistTable';
+import { useOneRequest } from '../hooks/useOneRequest';
 import { usePredictions } from '../hooks/usePredictions';
 import { useRecents } from '../hooks/useRecents';
 import { useSecondOpinion } from '../hooks/useSecondOpinion';
@@ -164,6 +165,7 @@ export default function Dashboard({ user, session, onSignOut }) {
     if (readSignIn(location.search)) navigate(changeDashboardUrl(location.search, {}), { replace: true });
   }, [location.search, navigate]);
 
+  const [signingOut, runSignOut] = useOneRequest(); // it can wait two seconds for a save
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false); // on phones; wider screens always show the tools
   const [showForecast, setShowForecast] = useState(true);
@@ -588,7 +590,7 @@ export default function Dashboard({ user, session, onSignOut }) {
         actions={(
           <>
             {user ? <p className="hidden max-w-56 truncate text-sm text-zinc-300 md:block">{user.user_metadata?.full_name ?? user.email}</p> : null}
-            <button type="button" onClick={() => signOutAfter(sendPreferences(), onSignOut)} className={BUTTON}>Sign out</button>
+            <button type="button" aria-disabled={signingOut} onClick={() => runSignOut(() => signOutAfter(sendPreferences(), onSignOut))} className={BUTTON}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
           </>
         )}
       >
