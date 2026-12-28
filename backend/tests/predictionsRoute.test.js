@@ -11,6 +11,8 @@ let saves; // what was written to user_predictions, in order
 let asked; // the tickers of the price requests
 let periods; // and the range and interval of each
 let answers; // ticker: what the provider answers, a chart by default
+let isStuck; // the database takes every question and never answers
+let limited; // the queries that are given up after a while, as 'select user_predictions'
 
 // What is kept for five minutes is kept here for each test by itself, so that all of them can use AAPL.
 vi.mock('../utils/requestCache.js', async (importOriginal) => {
@@ -44,10 +46,17 @@ function table(name) {
   let columns = '*';
   let values;
   let owner = null;
+  let limit = null;
   let [from, to] = [0, Infinity];
   const orders = [];
   const where = (test) => { found = found.filter(test); return query; };
-  const run = () => {
+  const run = async () => {
+    if (limit) limited.push(`${action} ${name}`);
+    if (isStuck) {
+      return new Promise((resolve) => {
+        if (limit?.aborted) resolve({ data: null, error: { code: '', message: 'AbortError: This operation was aborted' } });
+      });
+    }
     if (name !== 'model_forecasts' && (action === 'insert' ? values.user_id : owner) !== user) throw new Error(`${action} ${name} for any user`);
     const error = failures[`${action} ${name}`];
     if (error) return { data: null, error };
@@ -70,7 +79,7 @@ function table(name) {
     return { data: structuredClone(names ? rows.map((row) => Object.fromEntries(names.map((column) => [column, row[column]]))) : rows), error: null };
   };
   const first = async () => {
-    const { data, error } = run();
+    const { data, error } = await run();
     return { data: data?.[0] ?? null, error };
   };
   const query = {
@@ -83,6 +92,7 @@ function table(name) {
     },
     is: (column, value) => where((row) => row[column] === value),
     lte: (column, value) => where((row) => row[column] <= value),
+    gte: (column, value) => where((row) => Date.parse(row[column]) >= Date.parse(value)),
     match: (filters) => where((row) => Object.entries(filters).every(([column, value]) => row[column] === value)),
     order: (column, { ascending = true } = {}) => {
       orders.push((a, b) => (ascending ? 1 : -1) * a[column].localeCompare(b[column]));
@@ -90,7 +100,7 @@ function table(name) {
     },
     limit: (count) => { to = count; return query; },
     range: (first, last) => { [from, to] = [first, last + 1]; return query; },
-    abortSignal: () => query,
+    abortSignal: (signal) => { limit = signal; return query; },
     single: first,
     maybeSingle: first,
     then: (resolve, reject) => Promise.resolve().then(run).then(resolve, reject),
@@ -139,6 +149,8 @@ beforeEach(() => {
   periods = [];
   answers = {};
   answerCap = 1000;
+  isStuck = false;
+  limited = [];
   vi.spyOn(supabaseAdmin.auth, 'getUser').mockImplementation(async () => ({ data: { user: { id: user } }, error: null }));
   vi.spyOn(supabaseAdmin, 'from').mockImplementation(table);
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (target) => {
@@ -335,6 +347,27 @@ describe('POST /api/predictions', () => {
     expect(saves).toHaveLength(1);
   });
 
+  it('takes 100 calls in 24 hours, withdrawn ones included', async () => {
+    const early = '2026-12-25T13:00:00+00:00'; // 23 hours ago
+    tables.user_predictions = [
+      ...Array.from({ length: 99 }, (_, i) => call({ id: `withdrawn-${i}`, created_at: early, withdrawn_at: '2026-12-25T13:01:00Z' })),
+      call({ id: 'before', created_at: '2026-12-25T11:59:59+00:00', withdrawn_at: '2026-12-25T13:01:00Z' }),
+      call({ id: 'theirs', user_id: 'somebody-else', created_at: early, ...OPEN }),
+    ];
+    expect((await make()).status).toBe(201);
+    expect((await withdraw('new-call')).status).toBe(200);
+    const refused = await make({ symbol: 'MSFT' });
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({
+      error: 'You made 100 calls in the last 24 hours, and 100 is the most you can make in that time. Withdrawn calls count too. Try again later.',
+    });
+    expect(asked).toEqual(['AAPL']);
+    // They stay in the record, and make room only when a day has passed.
+    expect((await load()).summary.withdrawn).toBe(101);
+    vi.setSystemTime(new Date('2026-12-26T13:00:01Z'));
+    expect((await make({ symbol: 'MSFT' })).status).toBe(201);
+  });
+
   describe('beside TimesFM', () => {
     // Its price is 100 on the 23rd, and it says up for a week, down for a month and nothing for three months.
     const value = (day) => (day <= 5 ? 104 : day <= 20 ? 97 : 100);
@@ -350,6 +383,51 @@ describe('POST /api/predictions', () => {
     it.each([[5, 'up'], [20, 'down'], [60, null]])('saves what it says for %s days', async (horizonDays, view) => {
       expect((await make({ horizonDays })).body.row.secondOpinion).toBe(view);
       expect(saves[0].second_opinion).toBe(view);
+    });
+
+    it('compares its price for the due day with the price of the call, not with its own last price', async () => {
+      // It said 101 from 100. The call starts at 105, so that is a fall, and the price ends between the two.
+      tables.model_forecasts = [forecast({ points: Array.from({ length: 60 }, () => ({ value: 101 })) })];
+      answers.AAPL = () => chart({ '2026-12-24': 105 });
+      expect((await make({ direction: 'down', horizonDays: 5 })).body.row).toMatchObject({ startPrice: 105, secondOpinion: 'down' });
+      vi.setSystemTime(new Date('2027-01-05T12:00:00Z'));
+      answers.AAPL = () => chart({ '2027-01-04': 102 }, { to: '2027-01-04' });
+      expect((await load()).summary).toMatchObject({
+        graded: 1, right: 1, secondOpinion: { graded: 1, right: 1 }, alwaysUp: { graded: 1, right: 0 },
+      });
+    });
+
+    it.each([
+      ['the day of the price', '2026-12-24', 'up'],
+      ['the session before', '2026-12-23', 'up'],
+      ['two sessions before', '2026-12-22', null],
+      ['three sessions before', '2026-12-21', null],
+    ])('with a forecast from %s (%s) saves %s', async (_label, asOf, view) => {
+      tables.model_forecasts = [forecast({ as_of: asOf })];
+      expect((await make({ horizonDays: 5 })).status).toBe(201);
+      expect(saves[0].second_opinion).toBe(view);
+    });
+
+    it('goes by the sessions of the stock, so that a holiday and a weekend do not make a forecast older', async () => {
+      // Friday the 25th was a holiday, so for Monday the 28th Thursday the 24th is the session before.
+      vi.setSystemTime(new Date('2026-12-28T16:00:00Z'));
+      answers.AAPL = () => chart({ '2026-12-25': null }, { to: '2026-12-28' });
+      tables.model_forecasts = [forecast({ as_of: '2026-12-24' })];
+      expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ priceDate: '2026-12-28', secondOpinion: 'up' });
+    });
+
+    it('has no view when the stock has split since its forecast', async () => {
+      // It said 1,040 from 1,000. Since the split the same price is 100, which its 1,040 cannot be compared with.
+      tables.model_forecasts = [forecast({ last_close: 1000, points: Array.from({ length: 60 }, () => ({ value: 1040 })) })];
+      answers.AAPL = () => chart({}, { splits: tenForOne('2026-12-24') });
+      expect((await make({ horizonDays: 5 })).status).toBe(201);
+      expect(saves[0]).toMatchObject({ start_price: 100, second_opinion: null });
+    });
+
+    it('is compared in the same shares when a split is listed for a later day', async () => {
+      // The call is saved at 1,000, in the shares of its day. The prices of today and the forecast are in the new ones.
+      answers.AAPL = () => chart({}, { splits: tenForOne('2026-12-28') });
+      expect((await make({ horizonDays: 5 })).body.row).toMatchObject({ startPrice: 1000, secondOpinion: 'up' });
     });
 
     it.each([
@@ -704,6 +782,30 @@ describe('GET /api/predictions', () => {
     expect(answered).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect((await response).rows.map((row) => [row.id, row.status])).toEqual([['AAPL', 'right'], ['SLOW', 'waiting']]);
+  });
+});
+
+describe('when the database does not answer', () => {
+  it.each([
+    ['loading the calls', () => signedIn(request(app).get('/api/predictions'))],
+    ['saving a call', () => make()],
+    ['withdrawing one', () => withdraw('mine')],
+  ])('gives up after five seconds: %s', { timeout: 1000 }, async (_label, ask) => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    isStuck = true;
+    const response = await ask();
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Something went wrong on the server. Please try again.' });
+    expect(new Set(AbortSignal.timeout.mock.calls.flat())).toEqual(new Set([5000]));
+  });
+
+  it('waits for a call or a withdrawal to be saved, which may have happened when the answer is late', async () => {
+    expect((await make()).status).toBe(201);
+    expect((await withdraw('new-call')).status).toBe(200);
+    expect(saves).toHaveLength(2);
+    expect(limited).toContain('select user_predictions');
+    expect(limited).not.toContain('insert user_predictions');
+    expect(limited).not.toContain('update user_predictions');
   });
 });
 

@@ -138,7 +138,7 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 
    After that, run `backend/sql/my_page.sql` for My page. It is safe to run again. Without it no prediction can be saved. The horizon, the strategy, the score weights and whether the second opinion is shown are not kept in the account, and "Since your last visit" always shows the alerts of the last seven days.
 
-   Then run `backend/sql/broker_accounts.sql` for the Trading page. It needs the tables of `backend/sql/features.sql` ([below](#product-suite-setup-required)) and is safe to run again. Without it no broker can be connected.
+   Then run `backend/sql/broker_accounts.sql` for the Trading page. It needs the tables of `backend/sql/features.sql` ([below](#product-suite-setup-required)) and is safe to run again. Without it no broker can be connected and no order can be placed.
 
 3. **Service key** – store the service-role key in Vercel / backend `.env` only.
 4. **Sign-ups** – with Google sign-in on, anybody can make an account. If the site is only for you, sign in once yourself and then turn off new sign-ups (Authentication, Sign In / Providers, "Allow new users to sign up"). If others may join, set `OWNER_USER_IDS` to your user ID, on the server and as a repository secret. Then Telegram and the [daily job](jobs/daily) follow only your watchlist and alerts. Unset, they follow everybody's.
@@ -158,8 +158,9 @@ The React app proxies API requests to `http://localhost:4000/api/*` by default (
 
    Loading a long watchlist can take up to 25 seconds, so the function's maximum duration (Settings, Functions) must be 30 seconds or more. With brokers it must be 120 seconds or more, because an order may wait for a slow broker.
 
-3. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
-4. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).
+3. Run the scripts of the [checklist](#supabase-configuration-checklist) before a new version goes live, also on a site that is live already. For My page and the brokers these are `backend/sql/user_preferences.sql`, `backend/sql/my_page.sql` and `backend/sql/broker_accounts.sql`, in this order. The version before them keeps working on the new tables. The other way round, no prediction can be saved and no order can be placed until the scripts have run, not even in a practice account that is connected already.
+4. Vercel detects `vercel.json` and builds the frontend via `frontend/package.json`. The backend is exposed as serverless functions mounted under `/api/*`.
+5. Add OAuth redirect URLs to Supabase for the deployed domain (e.g., `https://your-vercel-app.vercel.app/*`).
 
 ## API security
 
