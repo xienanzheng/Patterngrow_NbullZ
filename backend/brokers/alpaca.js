@@ -158,6 +158,7 @@ export default {
       isPaper: ctx.isPaper,
       canTrade,
       reason: canTrade ? null : 'Alpaca does not allow orders in this account at the moment.',
+      note: null, // the amounts come with the account
     }];
   },
 

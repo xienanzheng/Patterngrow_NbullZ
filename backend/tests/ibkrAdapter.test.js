@@ -265,8 +265,9 @@ describe('listAccounts', () => {
   const list = async () => ibkr.listAccounts(ctx);
   const ACCOUNT = {
     id: 'ibkr', name: 'Interactive Brokers account', institution: 'Interactive Brokers', lastDigits: null, currency: 'SGD', totalValue: 2900.5, cash: 1305, buyingPower: null,
-    isPaper: false, canTrade: true, reason: null,
+    isPaper: false, canTrade: true, reason: null, note: null,
   };
+  const NO_AMOUNTS = { currency: null, totalValue: null, cash: null, note: 'Interactive Brokers did not give the cash and value just now. Refresh in a minute.' };
 
   it('has the one account of the connection, in its own currency', async () => {
     expect(await list()).toEqual([ACCOUNT]);
@@ -337,12 +338,12 @@ describe('listAccounts', () => {
     ['a no', () => refusal('Not now.')], ['another shape', () => ({ balances: 'none' })], ['rows that are none', () => ({ balances: [null] })],
   ])('has no amounts after %s', async (_name, answer) => {
     server.answers.get_account_balances = answer;
-    expect(await list()).toEqual([{ ...ACCOUNT, currency: null, totalValue: null, cash: null }]);
+    expect(await list()).toEqual([{ ...ACCOUNT, ...NO_AMOUNTS }]);
   });
 
   it.each([[{}], [{ currency: 5 }], [{ currency: 'BASE' }]])('has no amounts when the currency is not known (%j)', async (summary) => {
     server.answers.get_account_summary = () => summary;
-    expect(await list()).toEqual([{ ...ACCOUNT, currency: null, totalValue: null, cash: null }]);
+    expect(await list()).toEqual([{ ...ACCOUNT, ...NO_AMOUNTS }]);
   });
 
   it('has null for what IBKR leaves out', async () => {

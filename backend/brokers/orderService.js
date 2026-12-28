@@ -70,6 +70,8 @@ function toOrder(row, warnings = []) {
     brokerOrderId: row.broker_order_id ?? null,
     url: row.url ?? null,
     expiresAt: row.expires_at,
+    // For the page to count from, because the clock of the reader's computer may be wrong.
+    secondsLeft: status === 'previewed' ? Math.max(0, Math.floor((Date.parse(row.expires_at) - Date.now()) / 1000)) : null,
     confirmedAt: row.confirmed_at ?? null,
   };
 }

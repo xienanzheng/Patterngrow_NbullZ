@@ -87,7 +87,7 @@ describe('previewOrder', () => {
       id: expect.stringMatching(UUID), broker: 'fake', accountId: 'acc-1', accountName: 'My account', isPaper: false, symbol: 'AAPL',
       instrument: { symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', currency: 'USD' }, side: 'buy', quantity: 2, type: 'limit', limitPrice: 99.5,
       price: 100, value: 199, fees: 1, warnings: ['The market is closed.'], status: 'previewed', message: null, questionId: null, brokerOrderId: null, url: null,
-      expiresAt: at(5 * MINUTE), confirmedAt: null,
+      expiresAt: at(5 * MINUTE), secondsLeft: 300, confirmedAt: null,
     });
     expect(fake.preview).toHaveBeenCalledExactlyOnceWith(
       { credentials: { token: 'test-value' }, isPaper: false, save: expect.any(Function) },
@@ -106,6 +106,20 @@ describe('previewOrder', () => {
   it.each([[2 * MINUTE, 2 * MINUTE], [20 * MINUTE, 5 * MINUTE]])('lives until the quote of the broker ends, and at most five minutes (%i ms)', async (quote, life) => {
     fake.preview.mockResolvedValue(preview({ expiresAt: at(quote) }));
     expect((await previewOrder(USER, LIMIT)).expiresAt).toBe(at(life));
+  });
+
+  it.each([
+    [0, 300], [1, 299], [1000, 299], [299_000, 1], [299_001, 0], [5 * MINUTE, 0], [HOUR, 0],
+  ])('says after %i ms that %i whole seconds are left', async (passed, secondsLeft) => {
+    const { id } = await previewOrder(USER, LIMIT);
+    vi.setSystemTime(NOW + passed);
+    expect(await getOrder(USER, id)).toMatchObject({ status: 'previewed', secondsLeft });
+  });
+
+  it.each(['sending', 'sent', 'waiting', 'question', 'drafted', 'refused', 'unknown'])('has no seconds left once it is %s', async (status) => {
+    const { id } = await previewOrder(USER, LIMIT);
+    changeOrders({ status, confirmed_at: at(0), updated_at: at(0) });
+    expect(await getOrder(USER, id)).toMatchObject({ status, secondsLeft: null, expiresAt: fromDatabase(5 * MINUTE) });
   });
 
   it.each([{ symbol: 'RY.TO' }, { symbol: 'BTC-USD' }, { quantity: '0' }, { quantity: '1e3' }, { limitPrice: '' }, { limitPrice: '99.123' }])('refuses %j before the broker is asked', async (change) => {
@@ -257,7 +271,7 @@ describe('confirmOrder', () => {
     const order = await confirmOrder(USER, shown.id);
     expect(order).toEqual({
       ...shown, warnings: [], status: 'waiting', brokerOrderId: 'b-1', url: 'https://broker.test/orders/b-1',
-      expiresAt: fromDatabase(5 * MINUTE), confirmedAt: fromDatabase(MINUTE),
+      expiresAt: fromDatabase(5 * MINUTE), secondsLeft: null, confirmedAt: fromDatabase(MINUTE),
     });
     expect(warnings).toHaveLength(1); // they belong to the preview
     expect(fake.place).toHaveBeenCalledExactlyOnceWith(

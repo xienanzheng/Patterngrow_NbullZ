@@ -92,12 +92,12 @@ async function askWhyNoDrafts(ctx) {
   }
 }
 
-/** The total and the cash in the currency of the account, which only the summary names. */
+/** The total and the cash in the currency of the account, which only the summary names, as part of the account. */
 async function amounts(call) {
   const [{ balances }, { currency }] = await Promise.all([call('get_account_balances'), call('get_account_summary')]);
   const total = list(balances).find((row) => row.currency === 'BASE');
   if (!/^[A-Z]{3}$/.test(currency)) throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'NO_CURRENCY' } });
-  return { currency, totalValue: number(total?.net_liquidation_value), cash: number(total?.cash_balance) };
+  return { currency, totalValue: number(total?.net_liquidation_value), cash: number(total?.cash_balance), note: null };
 }
 
 /** The US stock or fund. Never a guess between two. */
@@ -312,7 +312,8 @@ export default {
       read(ctx, amounts).catch((error) => {
         if (error.code === 'SIGN_IN_AGAIN') throw error;
         logCause(error);
-        return { currency: null, totalValue: null, cash: null }; // the account is still there, with amounts nobody knows
+        // The account is still there, with amounts nobody knows.
+        return { currency: null, totalValue: null, cash: null, note: 'Interactive Brokers did not give the cash and value just now. Refresh in a minute.' };
       }),
       askWhyNoDrafts(ctx),
     ]);

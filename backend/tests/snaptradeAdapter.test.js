@@ -144,7 +144,7 @@ describe('listAccounts', () => {
     answers[ACCOUNTS] = json({ results: [account(), account({ kind: 'bank', id: 'bank-1' }), account({ kind: 'credit', id: 'credit-1' })] });
     expect(await list()).toEqual([{
       id: ACCOUNT_ID, name: 'Individual', institution: 'Webull', lastDigits: '8443', currency: 'USD', totalValue: 84213.55, cash: 1500.25, buyingPower: 1200,
-      isPaper: false, canTrade: true, reason: null, reconnect: null,
+      isPaper: false, canTrade: true, reason: null, note: null, reconnect: null,
     }]);
     expect(requests()).toEqual([[PARTNERS], [CONNECTIONS], [ACCOUNTS], [BALANCES]]);
   });
@@ -190,12 +190,17 @@ describe('listAccounts', () => {
   it('leaves unknown what SnapTrade does not say', async () => {
     answers[ACCOUNTS] = json({ results: [account({ display_name: null, masked_account_number: null })] });
     answers[BALANCES] = json({ net_value: { amount: null, currency: 'USD' }, cash: [{ currency: 'CAD', amount: '7.00' }], buying_power: null });
-    expect(await list()).toEqual([expect.objectContaining({ name: 'Webull', lastDigits: null, currency: 'USD', totalValue: null, cash: null, buyingPower: null })]);
+    expect(await list()).toEqual([expect.objectContaining({ name: 'Webull', lastDigits: null, currency: 'USD', totalValue: null, cash: null, buyingPower: null, note: null })]);
   });
 
-  it('still has the account when its balance cannot be read, and says why in the log', async () => {
+  it('gives a total without a currency none from the cash, because it may be another one', async () => {
+    answers[BALANCES] = json({ ...BALANCE, net_value: { amount: '900', currency: null } });
+    expect(await list()).toEqual([expect.objectContaining({ currency: null, totalValue: 900, cash: null })]);
+  });
+
+  it('still has the account when its balance cannot be read, says so, and has the reason in the log', async () => {
     answers[BALANCES] = json({ detail: 'Request was throttled.', code: 'throttled' }, 429);
-    expect(await list()).toEqual([expect.objectContaining({ id: ACCOUNT_ID, currency: null, totalValue: null, cash: null, buyingPower: null, canTrade: true })]);
+    expect(await list()).toEqual([expect.objectContaining({ id: ACCOUNT_ID, currency: null, totalValue: null, cash: null, buyingPower: null, canTrade: true, reason: null, note: 'SnapTrade did not give the cash and value just now. Refresh in a minute.' })]);
     expect(console.warn.mock.calls).toEqual([['Broker error RATE_LIMITED:', 'HTTP 429, code throttled']]);
   });
 

@@ -291,21 +291,22 @@ export default {
       const reason = whyNoOrders(partner, connection, account);
       const balances = await read(ctx, account.id, 'balances/v2').catch((error) => {
         logCause(error);
-        return {}; // the account is still there, with amounts nobody knows
+        return null; // the account is still there, with amounts nobody knows
       });
-      const currency = balances.net_value?.currency ?? null;
+      const currency = balances?.net_value?.currency ?? null;
       return {
         id: account.id,
         name: cleanText(account.display_name) || institution,
         institution,
         lastDigits: /\w{1,4}$/.exec(account.masked_account_number ?? '')?.[0] ?? null,
         currency,
-        totalValue: number(balances.net_value?.amount),
-        cash: amountIn(currency, balances.cash),
-        buyingPower: amountIn(currency, balances.buying_power),
+        totalValue: number(balances?.net_value?.amount),
+        cash: amountIn(currency, balances?.cash),
+        buyingPower: amountIn(currency, balances?.buying_power),
         isPaper: account.is_paper === true,
         canTrade: reason === null,
         reason,
+        note: balances ? null : 'SnapTrade did not give the cash and value just now. Refresh in a minute.',
         reconnect: connection && canRepair(connection) ? connection.id : null,
       };
     }));

@@ -242,6 +242,7 @@ export default {
         isPaper: false,
         canTrade: reason === null,
         reason,
+        note: funds ? null : 'moomoo did not give the cash and value just now. Refresh in a minute.',
       };
     }));
   },

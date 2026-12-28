@@ -33,7 +33,7 @@ const SNAPTRADE_KEYS = { clientId: 'test-key-client', consumerKey: 'test-secret-
 const ACCOUNT = { id: 'acc-1', account_number: 'PA3TEST1234', status: 'ACTIVE', currency: 'USD', equity: '10250.50', cash: '250.5', buying_power: '500' };
 const PAPER_ACCOUNT = {
   broker: 'alpaca', id: 'acc-1', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', currency: 'USD',
-  totalValue: 10250.5, cash: 250.5, buyingPower: 500, isPaper: true, canTrade: true, reason: null,
+  totalValue: 10250.5, cash: 250.5, buyingPower: 500, isPaper: true, canTrade: true, reason: null, note: null,
 };
 const POSITION = { symbol: 'AAPL', name: null, quantity: 3, averageCost: 190, price: 200, value: 600, gain: 30, gainPercent: 5, currency: 'USD' };
 const FAKE_ACCOUNT = { ...PAPER_ACCOUNT, id: 'fake-1', name: 'Fake account', institution: 'Fake', isPaper: false };

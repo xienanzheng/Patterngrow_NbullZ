@@ -90,7 +90,7 @@ describe('listAccounts', () => {
     answers = { [url]: json(ACCOUNT), [`${LIVE_API}/v2/account`]: json({ ...ACCOUNT, buying_power: null, cash: '', equity: 'n/a' }) };
     const account = {
       id: 'acc-1', name: 'Practice account', institution: 'Alpaca', lastDigits: '1234', currency: 'USD',
-      totalValue: 10250.5, cash: -12.25, buyingPower: 20000, isPaper: true, canTrade: true, reason: null,
+      totalValue: 10250.5, cash: -12.25, buyingPower: 20000, isPaper: true, canTrade: true, reason: null, note: null,
     };
     expect(await alpaca.listAccounts(PAPER)).toEqual([account]);
     expect(await alpaca.listAccounts(LIVE)).toEqual([{ ...account, name: 'Real account', isPaper: false, totalValue: null, cash: null, buyingPower: null }]);
