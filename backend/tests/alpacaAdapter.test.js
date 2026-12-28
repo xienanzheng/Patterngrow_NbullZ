@@ -109,14 +109,15 @@ describe('listPositions and listOrders', () => {
   const positions = `${LIVE_API}/v2/positions`;
   const orders = `${LIVE_API}/v2/orders?status=all&limit=25&direction=desc`;
 
-  it('reads positions in the spelling of this site', async () => {
+  it('reads positions in the spelling of this site, and counts what is no stock', async () => {
+    const held = { asset_class: 'us_equity', qty: '1.5', avg_entry_price: '400', current_price: '410.2', market_value: '615.3', unrealized_pl: '15.3', unrealized_plpc: '0.025' };
     answers = {
       [positions]: json([
-        { symbol: 'BRK.B', qty: '1.5', avg_entry_price: '400', current_price: '410.2', market_value: '615.3', unrealized_pl: '15.3', unrealized_plpc: '0.025' },
-        { symbol: 'AAPL', qty: '-3', avg_entry_price: '190', current_price: null, market_value: null, unrealized_pl: null, unrealized_plpc: null },
+        { ...held, symbol: 'BRK.B' }, { ...held, symbol: 'BTCUSD', asset_class: 'crypto' }, { ...held, symbol: 'AAPL270115C00200000', asset_class: 'us_option' },
+        { ...held, symbol: 'AAPL', qty: '-3', avg_entry_price: '190', current_price: null, market_value: null, unrealized_pl: null, unrealized_plpc: null },
       ]),
     };
-    expect(await alpaca.listPositions(LIVE, 'acc-1')).toEqual({ omitted: 0, rows: [
+    expect(await alpaca.listPositions(LIVE, 'acc-1')).toEqual({ omitted: 2, rows: [
       { symbol: 'BRK-B', name: null, quantity: 1.5, averageCost: 400, price: 410.2, value: 615.3, gain: 15.3, gainPercent: 2.5, currency: 'USD' },
       { symbol: 'AAPL', name: null, quantity: -3, averageCost: 190, price: null, value: null, gain: null, gainPercent: null, currency: 'USD' },
     ] });
@@ -255,8 +256,27 @@ describe('preview and latestPrice', () => {
     it('refuses a purchase that costs more than the cash of a real account, whatever its buying power', async () => {
       Object.assign(answers, cash('380.99'));
       expect(await failure(preview(order))).toEqual(withCode('REFUSED', NOT_ENOUGH('$380.99'))); // 2 at $190.50
-      Object.assign(answers, cash('824.67'));
-      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', NOT_ENOUGH('$824.67'))); // 2 at $412.34
+    });
+
+    // 2 at $412.34, which is $824.68, and 2% of it.
+    const MAY_COST_MORE = 'This order may cost more than this account has in cash, which is $841.17. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.';
+
+    it('takes a market purchase that the cash also covers at 2% above the last price', async () => {
+      Object.assign(answers, cash('841.18'));
+      expect(await preview(MARKET)).toMatchObject({ price: 412.34 });
+      Object.assign(answers, cash('841.17'));
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', MAY_COST_MORE));
+    });
+
+    it('goes by the smaller of the shares held and those that are free, and needs both', async () => {
+      for (const [held, free] of [['-10', '10'], ['10', '-10'], ['1', '2'], ['2', '1']]) {
+        answers[POSITIONS_URL] = json([holding(held, free)]);
+        expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', expect.stringMatching(/^This order sells more BRK-B than this account holds/)));
+      }
+      for (const [held, free] of [[null, '10'], ['10', null], ['', '10']]) {
+        answers[POSITIONS_URL] = json([holding(held, free)]);
+        expect(await failure(preview(SALE))).toEqual(withCode('REFUSED', 'The broker did not say how much BRK-B this account holds, so this order cannot be sent.'));
+      }
     });
 
     it('refuses when the holdings or the cash are not known', async () => {
@@ -271,11 +291,11 @@ describe('preview and latestPrice', () => {
     });
 
     it('is asked about once more before it goes out', async () => {
-      answers = { ...cash('824.67'), [POSITIONS_URL]: json([holding('2')]) };
+      answers = { ...cash('841.17'), [POSITIONS_URL]: json([holding('2')]) };
       await check(order, 412.34); // 2 at $190.50
       await check(MARKET, 412.33);
       await check(SALE, 412.34);
-      expect(await failure(check(MARKET, 412.34))).toEqual(withCode('REFUSED', NOT_ENOUGH('$824.67')));
+      expect(await failure(check(MARKET, 412.34))).toEqual(withCode('REFUSED', MAY_COST_MORE));
       answers[POSITIONS_URL] = json([]);
       expect(await failure(check(SALE, 412.34))).toEqual(withCode('REFUSED', TOO_MANY));
       const purchase = [OPEN_ORDERS, ACCOUNT_URL]; // in this order, so that one that is filled in between is counted twice and not left out

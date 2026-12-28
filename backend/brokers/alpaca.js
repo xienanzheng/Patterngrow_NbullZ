@@ -107,7 +107,9 @@ async function refuseBorrowing(ctx, order, price) {
   let priceOfShares = null;
   if (order.side === 'sell') {
     const position = (await askList(ctx, '/v2/positions')).find(({ symbol }) => fromBroker(symbol) === order.symbol);
-    problem = position ? checkHeld(order, number(position.qty), number(position.qty_available)) : checkHeld(order, 0);
+    const [held, free] = position ? [position.qty, position.qty_available].map(number) : [0, 0];
+    // Both, because Alpaca may give the free shares of a short position without a sign.
+    problem = checkHeld(order, held, held === null || free === null ? null : Math.min(held, free));
     priceOfShares = number(position?.current_price);
   } else {
     // Before the cash, so that a purchase that is filled in between counts twice and is not left out.
@@ -167,7 +169,8 @@ export default {
 
   async listPositions(ctx) {
     const positions = await askList(ctx, '/v2/positions');
-    const rows = positions.map((position) => {
+    const shown = positions.filter(({ asset_class: kind }) => kind === 'us_equity');
+    const rows = shown.map((position) => {
       const gainShare = number(position.unrealized_plpc); // 0.025 is 2.5%
       return {
         symbol: fromBroker(position.symbol),
@@ -181,7 +184,7 @@ export default {
         currency: 'USD',
       };
     });
-    return { rows, omitted: 0 };
+    return { rows, omitted: positions.length - shown.length };
   },
 
   async listOrders(ctx) {

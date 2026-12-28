@@ -162,6 +162,7 @@ describe('listAccounts', () => {
   it.each([
     [NO_KEY, null, { partner: { can_access_trades: false } }],
     [NO_KEY, null, { partner: { can_access_trades: undefined } }],
+    ['Your SnapTrade key cannot read recent orders, so this site cannot check an order before sending it.', null, { partner: { can_access_orders: false } }],
     [NOT_HERE, null, { partner: { allowed_brokerages: [{ slug: 'SANDBOX' }] } }],
     [NOT_HERE, null, { partner: { allowed_brokerages: undefined } }],
     [AGAIN, CONNECTION_ID, { connection: { disabled: true, disabled_date: '2026-12-20T10:00:00Z' } }],
@@ -223,11 +224,11 @@ describe('listAccounts', () => {
 });
 
 describe('listPositions', () => {
-  it('has stocks and funds, and counts the rest', async () => {
+  it('has stocks, funds and depositary receipts, and counts the rest', async () => {
     answers[POSITIONS] = json({
       results: [
         position(), position({ kind: 'option' }), position({ instrument: named('BRK.B', 'etf', 'Berkshire'), units: '-3', price: '90', cost_basis: '100' }),
-        position({ kind: 'crypto' }), position({ instrument: { kind: 'stock' } }), position({ instrument: named('RY.TO', 'stock', null), currency: 'CAD', price: null, cost_basis: null }),
+        position({ kind: 'crypto' }), position({ instrument: { kind: 'stock' } }), position({ instrument: named('TSM', 'adr', null), price: null, cost_basis: null }),
       ],
     });
     expect(await snaptrade.listPositions(ctx, ACCOUNT_ID)).toEqual({
@@ -235,11 +236,22 @@ describe('listPositions', () => {
         { symbol: 'AAPL', name: 'Apple Inc.', quantity: 10.5, averageCost: 100, price: 124, value: 1302, gain: 252, gainPercent: 24, currency: 'USD' },
         // Sold short at 100, now at 90.
         { symbol: 'BRK-B', name: 'Berkshire', quantity: -3, averageCost: 100, price: 90, value: -270, gain: 30, gainPercent: 10, currency: 'USD' },
-        { symbol: 'RY.TO', name: null, quantity: 10.5, averageCost: null, price: null, value: null, gain: null, gainPercent: null, currency: 'CAD' },
+        { symbol: 'TSM', name: null, quantity: 10.5, averageCost: null, price: null, value: null, gain: null, gainPercent: null, currency: 'USD' },
       ],
       omitted: 3,
     });
     expect(requests()).toEqual([[POSITIONS]]);
+  });
+
+  it('gives a holding listed abroad its name and no symbol, because VOD.L is no share class of a US stock', async () => {
+    const abroad = (symbol, raw_symbol, currency, description) => position({ instrument: { ...named(symbol, 'stock', description), raw_symbol }, currency });
+    answers[POSITIONS] = json({ results: [
+      abroad('VOD.L', 'VOD', 'GBP', 'Vodafone Group'), abroad('BRK.B', 'BRK.B', 'USD', 'Berkshire Hathaway Inc. Class B'), abroad('VUSD.L', 'VUSD', 'USD', 'Vanguard S&P 500 UCITS ETF'),
+      abroad('T', 'T', 'CAD', null), abroad('AAPL', 'AAPL', undefined, 'Apple Inc.'),
+    ] });
+    expect((await snaptrade.listPositions(ctx, ACCOUNT_ID)).rows.map(({ symbol, name, currency }) => [symbol, name, currency])).toEqual([
+      [null, 'Vodafone Group', 'GBP'], ['BRK-B', 'Berkshire Hathaway Inc. Class B', 'USD'], [null, 'Vanguard S&P 500 UCITS ETF', 'USD'], [null, 'T', 'CAD'], [null, 'Apple Inc.', null],
+    ]);
   });
 
   it('gives no percentage of a cost of nothing', async () => {
@@ -381,20 +393,25 @@ describe('preview', () => {
   it('names no price for a market order, and does not compare one', async () => {
     answers[POSITIONS] = json({ results: [position()] });
     answers[IMPACT] = json(impact({ trade: { order_type: 'Market', action: 'SELL', price: 149 } }));
-    expect(await preview({ ...MARKET, side: 'sell' })).toMatchObject({ price: 150.31, fees: 0 });
+    expect(await preview({ ...MARKET, side: 'sell' })).toMatchObject({
+      price: 150.31, fees: 0,
+      warnings: [DELAYED, 'SnapTrade gives no time with this price, so an old price or a halted stock cannot be seen. A limit order is safer.', LEFT],
+    });
     expect(requests()[3]).toEqual([IMPACT, { account_id: ACCOUNT_ID, action: 'SELL', universal_symbol_id: STOCK_ID, order_type: 'Market', time_in_force: 'Day', units: 2 }]);
   });
 
   it.each(['cs', 'et', 'ad'])('takes the type %s, and only the listing in US dollars', async (code) => {
     answers[SEARCH] = json([
-      found({ id: 'mx', symbol: 'AAPL.MX', currency: { code: 'MXN' } }), found({ type: { code } }), found({ id: 'long', symbol: 'AAPLX' }),
+      found({ id: 'mx', symbol: 'AAPL.MX', currency: { code: 'MXN' } }), found({ type: { code } }), found({ id: 'long', symbol: 'AAPLX', raw_symbol: 'AAPLX' }),
       found({ id: 'cad', currency: { code: 'CAD' } }), found({ id: 'warrant', type: { code: 'wt' } }),
     ]);
     expect((await preview()).ref).toEqual({ universalSymbolId: STOCK_ID });
   });
 
   it('asks for a share class with a dot, and has it back with a hyphen', async () => {
-    answers[SEARCH] = json([found({ id: 'brk-a', symbol: 'BRK.A' }), found({ symbol: 'BRK.B', description: 'Berkshire Hathaway Inc. Class B', exchange: undefined })]);
+    answers[SEARCH] = json([
+      found({ id: 'brk-a', symbol: 'BRK.A', raw_symbol: 'BRK.A' }), found({ symbol: 'BRK.B', raw_symbol: 'BRK.B', description: 'Berkshire Hathaway Inc. Class B', exchange: undefined }),
+    ]);
     expect((await preview({ ...LIMIT, symbol: 'BRK-B' })).instrument).toEqual({ symbol: 'BRK-B', name: 'Berkshire Hathaway Inc. Class B', exchange: null, currency: 'USD' });
     expect(requests()[0]).toEqual([SEARCH, { substring: 'BRK.B' }]);
   });
@@ -411,6 +428,12 @@ describe('preview', () => {
     answers[SEARCH] = json([]);
     answers[ANY_SEARCH] = json(rows); // under the same rules
     expect(await failure(preview())).toEqual(withCode('NOT_TRADABLE', message));
+  });
+
+  it('refuses a listing in London, also when it is priced in US dollars', async () => {
+    const fund = { symbol: 'VUSD.L', raw_symbol: 'VUSD', description: 'Vanguard S&P 500 UCITS ETF', type: { code: 'et' }, exchange: { name: 'London Stock Exchange', suffix: '.L' } };
+    for (const address of [SEARCH, ANY_SEARCH]) answers[address] = json([found(fund)]);
+    expect(await failure(preview({ ...LIMIT, symbol: 'VUSD-L' }))).toEqual(withCode('NOT_TRADABLE', NONE.replace('AAPL', 'VUSD-L')));
   });
 
   it.each([['is empty', []], ['has nothing that fits', [found({ id: 'mx', symbol: 'AAPL.MX' }), found({ id: 'cad', currency: { code: 'CAD' } })]]])('asks the general search once when the one of the account %s', async (_name, rows) => {
@@ -489,6 +512,17 @@ describe('preview', () => {
       answers[IMPACT] = json(impact({ remaining_cash: -50.5, trade: { action: 'SELL' } }));
       expect((await preview({ ...LIMIT, side: 'sell' })).warnings).toEqual([DELAYED, 'After this order, this account would have about -$50.50 in cash.']);
     });
+
+    it('wants 2% of a market purchase to be left, and nothing after a limit order', async () => {
+      const leaves = (remaining_cash, order_type = 'Market') => { answers[IMPACT] = json(impact({ remaining_cash, trade: { order_type, price: null } })); };
+      leaves(6.02); // 2 at $150.31 are $300.62, and 2% of that is $6.0124
+      expect(await preview(MARKET)).toMatchObject({ price: 150.31, fees: 0 });
+      leaves(6.01);
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED',
+        'This order may cost more than the cash in this account, which would be at $6.01 after it. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.'));
+      leaves(0, 'Limit');
+      expect(await preview()).toMatchObject({ price: 150.31 });
+    });
   });
 
   describe('of a sale', () => {
@@ -506,12 +540,13 @@ describe('preview', () => {
     });
 
     it.each([
-      ['a depositary receipt, which the list of holdings leaves out', 'AAPL', [position({ kind: 'adr', units: '2' })]],
+      ['a depositary receipt', 'AAPL', [position({ kind: 'adr', units: '2' })]],
       ['a share class', 'BRK-B', [position({ instrument: named('BRK.B', 'stock'), units: '2' })]],
       ['two lots together', 'AAPL', [position({ units: '1' }), position({ units: '1' })]],
     ])('counts %s', async (_name, symbol, results) => {
       hold(...results);
-      answers[SEARCH] = json([found({ symbol: symbol.replace('-', '.') })]);
+      const theirs = symbol.replace('-', '.');
+      answers[SEARCH] = json([found({ symbol: theirs, raw_symbol: theirs })]);
       expect((await sell(2, { symbol })).ref).toEqual({ universalSymbolId: STOCK_ID });
       expect(await failure(sell(3, { symbol }))).toEqual(withCode('REFUSED', TOO_MANY.replace('AAPL', symbol)));
     });
@@ -547,6 +582,7 @@ describe('preview', () => {
 
   describe('of a purchase when the broker does not say how much cash would be left', () => {
     const NOT_ENOUGH = (cash) => `This order costs more than this account has in cash, which is ${cash}. This site sends no orders with borrowed money.`;
+    const MAY_COST_MORE = (cash) => `This order may cost more than this account has in cash, which is ${cash}. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.`;
     const NOT_SAID = 'The broker did not say how much cash this account has, so this order cannot be sent.';
     const have = (cash) => { answers[BALANCES] = json({ ...BALANCE, cash }); };
     const SILENT = [
@@ -563,7 +599,7 @@ describe('preview', () => {
       ctx = newClient();
       have([{ currency: 'USD', amount: '300.50' }]);
       expect((await preview()).ref).toEqual({ universalSymbolId: STOCK_ID });
-      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', NOT_ENOUGH('$300.50'))); // 2 at $150.31
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', MAY_COST_MORE('$300.50'))); // 2 at $150.31, and 2% of that
     });
 
     it.each([[[]], [null], [[{ currency: 'CAD', amount: '9000' }]], [[{ currency: 'USD', amount: null }]]])('refuses when the cash is not known either (%j)', async (cash) => {
@@ -633,11 +669,11 @@ describe('checkFunds', () => {
     const have = (amount) => { answers[BALANCES] = json({ ...BALANCE, cash: [{ currency: 'USD', amount }] }); };
     answers[IMPACT] = json({}, 503);
     await snaptrade.listAccounts(ctx); // $1,500.25, which is kept for a minute
-    have('300.61');
+    have('306.62');
     await check();
-    await check(MARKET, 150.3);
+    await check(MARKET, 150.3); // $300.60, and 2% of that
     expect(await failure(check(MARKET, 150.31))).toEqual(withCode('REFUSED',
-      'This order costs more than this account has in cash, which is $300.61. This site sends no orders with borrowed money.'));
+      'This order may cost more than this account has in cash, which is $306.62. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.'));
   });
 
   it('compares a sale with what the account holds at this moment, and asks for nothing but that and the orders before it', async () => {
@@ -701,7 +737,8 @@ describe('checkFunds', () => {
     });
 
     it.each([
-      ['how many shares it is for', { total_quantity: null }], ['which of its parts is how large', { legs: [leg('SELL'), leg('BUY_TO_CLOSE', { instrument: { kind: 'option', symbol: 'AAPL  270115C00200000' } })] }],
+      ['how many shares it is for', { total_quantity: null }], ['that it is for any', { total_quantity: '0' }], ['a number of shares that can be', { total_quantity: '-10' }],
+      ['how many of nothing were filled', { status: 'EXECUTED', total_quantity: '0', filled_quantity: null, time_executed: NOW.replace('15:00', '15:01') }], ['which of its parts is how large', { legs: [leg('SELL'), leg('BUY_TO_CLOSE', { instrument: { kind: 'option', symbol: 'AAPL  270115C00200000' } })] }],
     ])('sells nothing beside one that does not say %s', async (_name, change) => {
       waiting(sale(change));
       expect(await failure(sell(1))).toEqual(withCode('REFUSED', NOT_SAID));
@@ -818,6 +855,16 @@ describe('checkFunds', () => {
       expect(await failure(check())).toEqual(withCode('REFUSED', 'The broker did not say how much cash this account has, so this order cannot be sent.'));
     });
 
+    it('takes the purchases that wait and 2% of a market order from what the broker says is left', async () => {
+      const answer = (remaining_cash) => { answers[IMPACT] = json(impact({ remaining_cash, trade: { order_type: 'Market', price: null } })); };
+      waiting(purchase());
+      answer(1006.02);
+      await check(MARKET);
+      answer(1006.01);
+      expect(await failure(check(MARKET))).toEqual(withCode('REFUSED',
+        `This order may cost more than the cash in this account, which would be at $6.01 after it and the purchases that are still open. A market order can cost more than the last price, so this site counts 2% more for it. ${BORROWED}`));
+    });
+
     it.each([
       ['a sale', purchase({ legs: [leg('SELL')] })], ['a filled one', purchase({ status: 'EXECUTED', order_type: { kind: 'market' }, filled_quantity: '10' })],
       ['a market order of which the rest was cancelled', purchase({ status: 'PARTIAL_CANCELED', order_type: { kind: 'market' }, filled_quantity: '4', canceled_quantity: '6' })],
@@ -838,7 +885,8 @@ describe('checkFunds', () => {
 
     it.each([
       ['a market order', { order_type: { kind: 'market' } }], ['a stop order', { order_type: { kind: 'stop', stop_price: '105' } }], ['no type', { order_type: null }],
-      ['a limit of 0', { order_type: { kind: 'market', limit_price: '0' } }], ['no number of shares', { total_quantity: null }], ['nothing about what it is', { legs: [] }],
+      ['a limit of 0', { order_type: { kind: 'market', limit_price: '0' } }], ['no number of shares', { total_quantity: null }], ['no shares', { total_quantity: '0' }], ['less than none', { total_quantity: '-10' }],
+      ['nothing about what it is', { legs: [] }],
       ['an option, which costs a hundred times its price', { legs: [leg('BUY_TO_OPEN', { instrument: { kind: 'option', symbol: 'AAPL  270115C00200000' } })] }],
       ['an order of several parts', { legs: [leg('SELL_TO_OPEN'), leg('BUY_TO_OPEN')] }],
     ])('buys nothing beside a purchase whose cost is not known: %s', async (_name, change) => {
@@ -850,6 +898,8 @@ describe('checkFunds', () => {
     it('says "your broker" when SnapTrade has no name for it', async () => {
       waiting(purchase({ order_type: { kind: 'market' } }));
       answers[CONNECTIONS] = json([connection({ brokerage: { display_name: null } })]);
+      expect(await failure(check())).toEqual(withCode('REFUSED', NOT_KNOWN.replace('Webull', 'your broker')));
+      answers[CONNECTIONS] = json({ detail: 'busy' }, 503); // which must not take the place of the reason
       expect(await failure(check())).toEqual(withCode('REFUSED', NOT_KNOWN.replace('Webull', 'your broker')));
     });
 
@@ -870,13 +920,19 @@ describe('checkFunds', () => {
     });
   });
 
+  const NO_LIST = "SnapTrade cannot read the open orders of this account, so this order cannot be sent from here. Nothing was sent. Please use your broker's app.";
   it.each([
     ['is not there in time', timeout, 'UNREACHABLE'], ['is a 503', json({}, 503), 'UNREACHABLE'], ['is a 429', json({}, 429), 'RATE_LIMITED'],
-    ['is not offered by the brokerage', json({ error: 'not yet implemented' }, 501), 'REFUSED'], ['has another shape', json([]), 'UNREACHABLE'],
-  ])('lets nothing go out when the list of orders %s', async (_name, answer, code) => {
+    ['is not offered by the brokerage', json({ error: 'not yet implemented' }, 501), 'REFUSED', NO_LIST], ['is not allowed for the key', json({ detail: 'Feature is not enabled' }, 403), 'REFUSED', NO_LIST],
+    ['has another shape', json([]), 'UNREACHABLE'],
+  ])('lets nothing go out when the list of orders %s', async (_name, answer, code, message) => {
     answers[POSITIONS] = json({ results: [position()] });
     answers[ORDERS] = answer;
-    for (const side of ['buy', 'sell']) expect(await failure(check({ side }))).toEqual(withCode(code));
+    for (const side of ['buy', 'sell']) {
+      const error = await failure(check({ side }));
+      expect(error).toEqual(withCode(code, message));
+      if (message) expect(error.cause.code).toMatch(/^HTTP (501|403), code none$/); // for the log
+    }
     expect(requests()).toEqual([RECENT, RECENT]);
   });
 });

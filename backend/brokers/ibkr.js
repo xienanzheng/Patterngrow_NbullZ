@@ -86,12 +86,14 @@ async function askWhyNoDrafts(ctx) {
   if (reason) return reason;
   try {
     const [tools] = await Promise.all([listTools(ctx), read(ctx, requireReview)]);
+    const { toolHashes } = ctx.credentials;
+    const changed = Object.entries(hashesOf(tools)).filter(([name, hash]) => hash !== toolHashes?.[name]).map(([name]) => name);
     const missing = unusable(tools, DRAFT_TOOLS);
-    if (missing.length) {
+    // One that was as it is when the reader connected has not changed: Interactive Brokers never took drafts from here.
+    if (missing.length && !(toolHashes && changed.length)) {
       console.warn('Interactive Brokers does not take drafts from this site. Missing or changed tools:', missing.join(', '));
       return 'Interactive Brokers does not take drafts from this site at the moment.';
     }
-    const changed = Object.entries(hashesOf(tools)).filter(([name, hash]) => hash !== ctx.credentials.toolHashes[name]).map(([name]) => name);
     if (!changed.length) return null;
     console.warn('Drafts are off, because these tools of Interactive Brokers are not as they were at the last sign-in:', changed.join(', '));
     return 'Interactive Brokers has changed its tools, so this site saves no drafts until its owner has checked them.';
@@ -244,7 +246,10 @@ async function readBack(call, draft, id, url) {
   return { status: 'unknown', brokerOrderId: id, url, message };
 }
 
-/** Sends the draft, once. Unless IBKR says no and shows no new draft, it may have been saved, whatever goes wrong. `known` are the drafts there were before. */
+/**
+ * Sends the draft, once. It may have been saved, whatever goes wrong, unless IBKR says no and twice lists the drafts there were
+ * before, which are `known`, and no new one.
+ */
 async function save(call, draft, known) {
   const sentAt = Date.now();
   let answer = {};
@@ -257,14 +262,17 @@ async function save(call, draft, known) {
   }
   if (isText(answer.id)) return readBack(call, draft, answer.id, ownPage(answer.url, HOSTS));
 
-  let listsWithoutNew = 0;
+  let sameLists = 0;
   const saved = await lookTwice(call, (drafts) => {
     const added = drafts.filter(({ id }) => !known.includes(id));
-    if (!added.length) listsWithoutNew += 1;
+    if (!added.length && drafts.length === known.length) sameLists += 1; // one that lacks an old draft may lack the new one too
     return added.find((listed) => Date.parse(listed.creation_time) >= sentAt - CLOCK_BEHIND && differences(listed, draft).length === 0);
   });
   if (saved) return drafted(saved.id, null);
-  if (refusal && listsWithoutNew === 2) throw refusal;
+  if (refusal && sameLists === 2) {
+    const sentence = refusal.message.replace(/[^.!?]$/, '$&.');
+    throw new BrokerError('REFUSED', `${sentence} Look at Interactive Brokers under ${PLACE}, before you review the order again.`, { cause: refusal.cause });
+  }
   const reason = refusal?.cause.reason;
   return { status: 'unknown', brokerOrderId: null, url: null, message: reason ? `${UNKNOWN} Interactive Brokers answered: ${reason}` : UNKNOWN };
 }
@@ -381,7 +389,7 @@ export default {
     const savedAt = (draft) => Date.parse(draft.creation_time) || 0;
     return drafts.toSorted((a, b) => savedAt(b) - savedAt(a)).slice(0, 25).map((draft) => ({
       id: draft.id,
-      symbol: fromBroker(draft.symbol),
+      symbol: isText(draft.symbol) ? fromBroker(draft.symbol) : null,
       side: word(draft.side)?.toLowerCase() ?? null,
       quantity: number(draft.quantity),
       type: word(draft.order_type)?.toLowerCase() ?? null,

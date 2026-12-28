@@ -86,7 +86,7 @@ const twice = async (press) => {
 beforeEach(() => {
   users += 1;
   userId = `journey-user-${users}`;
-  practice.orders.length = 0;
+  for (const list of [practice.orders, practice.placings]) list.length = 0;
   vi.stubEnv('BROKER_ENCRYPTION_KEY', Buffer.alloc(32, 1).toString('base64'));
   vi.stubEnv('BROKER_OWNER_IDS', userId);
   for (const name of ['LIVE_ORDERS', 'IBKR_DRAFTS']) vi.stubEnv(name, 'on');
@@ -182,10 +182,12 @@ describe.each(BROKERS)('$name', ({ broker, connect, isPaper, spelled, ends, lost
   it('says why the broker refused an order', { timeout: 15_000 }, async () => {
     await connect();
     const { id } = await reviewed(broker, 'NOPE');
-    const refused = { status: 'refused', message: 'This practice broker refuses every order for this stock.' };
+    const look = ends === DRAFTED ? ' Look at Interactive Brokers under Orders & Trades, AI Instructions, before you review the order again.' : '';
+    const refused = { status: 'refused', message: `This practice broker refuses every order for this stock.${look}` };
     expect(await confirm(id)).toMatchObject(refused);
     expect(await confirm(id)).toMatchObject(refused);
     expect(practice.orders).toEqual([]);
+    expect(practice.placings).toHaveLength(1);
   });
 });
 
@@ -216,10 +218,12 @@ describe('a broker that asks first', () => {
     expect(question).toMatchObject({ status: 'question', message: 'This is a practice question. Do you want to continue?', questionId: expect.any(String) });
     expect(await confirm(id)).toMatchObject({ status: 'question' });
     expect(practice.orders).toEqual([]);
+    expect(practice.placings).toHaveLength(1);
 
     expect(await twice(() => answer(question))).toEqual(['sending', 'sent']);
     expect(await answer(question)).toMatchObject(SENT);
     expect(practice.orders).toEqual([expect.objectContaining({ symbol: 'US.ASKS', quantity: 2 })]);
+    expect(practice.placings).toHaveLength(2); // the order, and one yes
 
     // One order proves one yes only because the practice server counts each yes: the same one again is a second order.
     await realFetch(...fetch.mock.calls.find(([url]) => isYes(url)));
@@ -239,6 +243,7 @@ describe('a broker that asks first', () => {
     expect(await answer(question)).toMatchObject(LOST);
     expect(await answer(question)).toMatchObject(LOST);
     expect(practice.orders).toHaveLength(1);
+    expect(practice.placings).toHaveLength(2);
   });
 
   it('SnapTrade has an order that waits for a yes in the app of the broker', async () => {
@@ -246,6 +251,7 @@ describe('a broker that asks first', () => {
     const { id } = await reviewed('snaptrade', 'ASKS');
     expect(await confirm(id)).toMatchObject({ status: 'waiting' });
     expect(practice.orders).toHaveLength(1);
+    expect(practice.placings).toHaveLength(1);
     const { id: accountId } = await onlyAccount();
     expect((await get(`/accounts/snaptrade/${accountId}`)).orders).toEqual([expect.objectContaining({ symbol: 'ASKS', status: 'waiting for you' })]);
   });

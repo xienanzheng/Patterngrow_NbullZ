@@ -1,7 +1,7 @@
 import { brokerAddress } from './address.js';
 import { BrokerError, cleanText, logCause, plainText } from './errors.js';
-import { number } from './numbers.js';
-import { oldPriceWarning, oldSince } from './orderRules.js';
+import { money, number } from './numbers.js';
+import { isOver, noBorrowing, oldPriceWarning, oldSince, orderValue, roomFor } from './orderRules.js';
 import { has, isText, ownPage, refuseOldPrice } from './shared.js';
 import { fromBroker, withDot } from './symbols.js';
 
@@ -144,20 +144,46 @@ async function describe(ctx, code) {
   return stock;
 }
 
-/** The last price in regular hours. `since` is its time in words when it is old. */
+/**
+ * The last price in regular hours. `since` is its time in words when it is old. moomoo's snapshot has the same price with a
+ * time that also counts trades before and after regular hours, so an old price looks new there.
+ */
 async function lastPrice(ctx, code) {
-  const { snapshot_list: snapshots } = await quotes(ctx, 'POST', '/quote/snapshot', { body: { code_list: [code] } });
-  const { last_price: last, update_time: updated } = list(snapshots).find((one) => one.code === code) ?? {};
+  const { quote_list: quoted } = await quotes(ctx, 'POST', '/quote/stock-quote', { body: { code_list: [code] } });
+  const { last_price: last, data_time: updated, open_price: open } = list(quoted).find((one) => one.code === code) ?? {};
   const [price, time] = [last, updated].map(number); // moomoo writes 0 for what it does not know
   // Without a time that can be true, nobody knows how old the price is, so that is no price.
   if (!price || !time || time > Date.now() + MINUTE) return { price: null, since: null };
-  return { price, since: oldSince(time) };
+  return { price, since: oldSince(time), hasOpened: number(open) > 0 };
+}
+
+/** Stops a market order at the last close, which moomoo gives until the first trade of the day, or at another old price. */
+function requireNewPrice(symbol, { price, since, hasOpened }) {
+  if (price && !hasOpened) throw new BrokerError('REFUSED', `${symbol} has not traded today yet, so there is no price for a market order. Use a limit order.`);
+  refuseOldPrice(symbol, since);
+}
+
+/** What is in an account, in US dollars. Null when moomoo does not say. */
+function fundsOf(ctx, accountId) {
+  return trading(ctx, 'GET', inAccount(accountId, 'funds'), { query: { currency: 'USD' } }).catch((error) => {
+    if (error.code === 'SIGN_IN_AGAIN') throw error;
+    logCause(error);
+    return null;
+  });
 }
 
 /** Asks how much this very order could be for. moomoo would lend a margin account money and shares for more. */
-async function refuseBorrowing(ctx, accountId, order, code) {
+async function refuseBorrowing(ctx, accountId, order, code, price) {
   const { symbol, side, quantity } = order;
-  const answer = await trading(ctx, 'GET', inAccount(accountId, 'acctradinginfo'), { query: termsOf(order, code) });
+  const [answer, funds] = await Promise.all([
+    trading(ctx, 'GET', inAccount(accountId, 'acctradinginfo'), { query: termsOf(order, code) }),
+    side === 'buy' ? fundsOf(ctx, accountId) : null,
+  ]);
+  // moomoo does not say which currencies max_cash_buy counts, and an account may hold none in US dollars.
+  const dollars = number(funds?.us_net_cash_power);
+  if (dollars !== null && isOver(orderValue(order, price) + roomFor(order, price), dollars)) {
+    throw new BrokerError('REFUSED', `This account does not have enough US dollars for this order. It has ${money(dollars)}. ${noBorrowing(order)} You can change money into US dollars in the moomoo app first.`);
+  }
   const most = number(side === 'buy' ? answer?.max_cash_buy : answer?.max_position_sell);
   if (most === null) {
     throw new BrokerError('REFUSED', `moomoo did not say how many shares of ${symbol} this account can trade without borrowing, so this order cannot be sent.`);
@@ -217,11 +243,7 @@ export default {
     return Promise.all(inUs.map(async (account) => {
       const id = account.account_id_str; // account_id is a number too large for JavaScript, which would round it
       if (!isText(id) || !/^\d+$/.test(id)) throw new BrokerError('UNREACHABLE');
-      const funds = await trading(ctx, 'GET', inAccount(id, 'funds'), { query: { currency: 'USD' } }).catch((error) => {
-        if (error.code === 'SIGN_IN_AGAIN') throw error;
-        logCause(error);
-        return null; // the account is still there, with amounts nobody knows
-      });
+      const funds = await fundsOf(ctx, id); // without them the account is still there, with amounts nobody knows
       const reason = whyNoOrders(account, ctx.credentials.scope);
       return {
         id,
@@ -285,9 +307,10 @@ export default {
 
   async preview(ctx, accountId, order) {
     const code = await findCode(ctx, order.symbol);
-    const [stock, { price, since }] = await Promise.all([describe(ctx, code), lastPrice(ctx, code)]);
-    if (order.type === 'market') refuseOldPrice(order.symbol, since);
-    await refuseBorrowing(ctx, accountId, order, code);
+    const [stock, last] = await Promise.all([describe(ctx, code), lastPrice(ctx, code)]);
+    const { price, since } = last;
+    if (order.type === 'market') requireNewPrice(order.symbol, last);
+    await refuseBorrowing(ctx, accountId, order, code, price);
     return {
       // moomoo names no currency: what it lists in the US is in US dollars.
       instrument: { symbol: fromCode(stock.code), name: cleanText(stock.name), exchange: cleanText(stock.exchange), currency: 'USD' },
@@ -300,15 +323,15 @@ export default {
   },
 
   /** Asked just before a real order, or the yes to a question about it, goes out. */
-  async checkFunds(ctx, accountId, order, { ref }) {
-    await refuseBorrowing(ctx, accountId, order, ref.code);
+  async checkFunds(ctx, accountId, order, { price, ref }) {
+    await refuseBorrowing(ctx, accountId, order, ref.code, price);
   },
 
   /** Only asked for market orders. */
   async latestPrice(ctx, _accountId, { instrument, ref }) {
-    const { price, since } = await lastPrice(ctx, ref.code);
-    refuseOldPrice(instrument.symbol, since);
-    return price;
+    const last = await lastPrice(ctx, ref.code);
+    requireNewPrice(instrument.symbol, last);
+    return last.price;
   },
 
   async place(ctx, accountId, order, { ref }, orderId) {

@@ -11,7 +11,7 @@ const HOME = `/api/v1.0/accounts/${ACCOUNT_ID}`;
 const ACCOUNTS = 'GET /api/v1.0/accounts/authorized_trd_accs';
 const [FUNDS, POSITIONS, ORDERS, MOST] = ['funds', 'positions', 'orders', 'acctradinginfo'].map((what) => `GET ${HOME}/${what}`);
 const [PLACE, DETAIL, CONFIRM, CANCEL] = [`POST ${HOME}/orders`, `POST ${HOME}/orders/detail`, `POST ${HOME}/order_confirm`, `DELETE ${HOME}/orders/FH1D5B797DAC864000`];
-const [SEARCH, BASIC, SNAPSHOT] = ['GET /api/v1.0/quote/search-quote', 'POST /api/v1.0/quote/stock-basicinfo', 'POST /api/v1.0/quote/snapshot'];
+const [SEARCH, BASIC, QUOTE] = ['GET /api/v1.0/quote/search-quote', 'POST /api/v1.0/quote/stock-basicinfo', 'POST /api/v1.0/quote/stock-quote'];
 
 const LIMIT = { symbol: 'AAPL', side: 'buy', quantity: 2, type: 'limit', limitPrice: 150.25 };
 const MARKET = { ...LIMIT, type: 'market', limitPrice: null };
@@ -38,7 +38,7 @@ const listed = (change) => ({
 });
 const found = (change) => ({ code: 'US.AAPL', market: 'US', name: 'Apple', sec_type: 'STOCK', stock_id: 205189, ...change });
 const basic = (change) => ({ code: 'US.AAPL', exchange: 'NASDAQ', name: 'Apple', state: 'NORMAL', stock_type: 'STOCK', suspension: false, lot_size: 1, ...change });
-const price = (change) => ({ code: 'US.AAPL', name: 'Apple', update_time: NOW - 1000, last_price: 150.31, prev_close_price: 149, pre_price: 0, sec_status: 'NORMAL', ...change });
+const price = (change) => ({ code: 'US.AAPL', name: 'Apple', data_time: NOW - 1000, last_price: 150.31, open_price: 149.5, prev_close_price: 149, sec_status: 'NORMAL', suspension: false, ...change });
 const most = (change) => ({ max_cash_buy: '3700', max_cash_and_margin_buy: '3900', max_position_sell: '2100', max_sell_short: '4300', max_buy_back: '0', ...change });
 const QUESTION = {
   s: 'error', errcode: 108330261, need_order_confirm: true, confirm_id: 'test-confirm-1',
@@ -73,7 +73,7 @@ beforeEach(() => {
   ctx = { credentials: { accessToken: 'test-access', scope: ALL }, isPaper: false, save: vi.fn() };
   answers = {
     [ACCOUNTS]: ok({ accounts: [row()] }), [FUNDS]: ok(FUNDS_OK), [POSITIONS]: ok([]), [ORDERS]: ok({ orders: [], page_flag: '', completed: true }),
-    [SEARCH]: quotes({ items: [found()] }), [BASIC]: quotes({ basic_list: [basic()] }), [SNAPSHOT]: quotes({ snapshot_list: [price()] }), [MOST]: ok(most()),
+    [SEARCH]: quotes({ items: [found()] }), [BASIC]: quotes({ basic_list: [basic()] }), [QUOTE]: quotes({ quote_list: [price()] }), [MOST]: ok(most()),
     [PLACE]: ok({ order_id: 'FH1D5B797DAC864000' }), [CONFIRM]: ok({ order_id: 'FH1D5A40DCB7B63000' }),
     [DETAIL]: ok([listed({ order_id: 'FH1D5B797DAC864000', exchange: 'US' })]), [CANCEL]: json({ s: 'ok' }),
   };
@@ -253,8 +253,8 @@ describe('preview', () => {
       instrument: { symbol: 'AAPL', name: 'Apple', exchange: 'NASDAQ', currency: 'USD' }, price: 150.31, fees: null, warnings: [FEES], expiresAt: null, ref: { code: 'US.AAPL' },
     });
     expect(requests()).toEqual([
-      [SEARCH, { keyword: 'AAPL', page_size: '100' }], [BASIC, { code_list: ['US.AAPL'] }], [SNAPSHOT, { code_list: ['US.AAPL'] }],
-      [MOST, { code: 'US.AAPL', order_type: 'LIMIT', price: '150.25', session: 'RTH' }],
+      [SEARCH, { keyword: 'AAPL', page_size: '100' }], [BASIC, { code_list: ['US.AAPL'] }], [QUOTE, { code_list: ['US.AAPL'] }],
+      [MOST, { code: 'US.AAPL', order_type: 'LIMIT', price: '150.25', session: 'RTH' }], [FUNDS, { currency: 'USD' }],
     ]);
   });
 
@@ -266,7 +266,7 @@ describe('preview', () => {
   it('finds a share class in the spelling of moomoo', async () => {
     answers[SEARCH] = quotes({ items: [found({ code: 'US.BRK.A' }), found({ code: 'US.BRK.B' })] });
     answers[BASIC] = quotes({ basic_list: [basic({ code: 'US.BRK.B', name: 'Berkshire Hathaway-B', exchange: 'NYSE' })] });
-    answers[SNAPSHOT] = quotes({ snapshot_list: [price({ code: 'US.BRK.B' })] });
+    answers[QUOTE] = quotes({ quote_list: [price({ code: 'US.BRK.B' })] });
     expect(await preview({ symbol: 'BRK-B' })).toMatchObject({ instrument: { symbol: 'BRK-B', name: 'Berkshire Hathaway-B', exchange: 'NYSE' }, ref: { code: 'US.BRK.B' } });
     expect(asked(SEARCH)).toEqual([[SEARCH, { keyword: 'BRK.B', page_size: '100' }]]);
   });
@@ -294,23 +294,40 @@ describe('preview', () => {
   });
 
   it.each([
-    ['0, which is not a price', [price({ last_price: 0 })]], ['no snapshot', []], ['one of another stock', [price({ code: 'US.AAPB' })]], ['no time', [price({ update_time: 0 })]],
-    ['a time that is no time', [price({ update_time: 1.79e18 })]], ['a time to come', [price({ update_time: NOW * 1000 })]],
+    ['0, which is not a price', [price({ last_price: 0 })]], ['no quote', []], ['one of another stock', [price({ code: 'US.AAPB' })]], ['no time', [price({ data_time: 0 })]],
+    ['a time that is no time', [price({ data_time: 1.79e18 })]], ['a time to come', [price({ data_time: NOW * 1000 })]],
   ])('has no price when moomoo gives %s', async (_name, list) => {
-    answers[SNAPSHOT] = quotes({ snapshot_list: list });
+    answers[QUOTE] = quotes({ quote_list: list });
     expect(await preview()).toMatchObject({ price: null });
   });
 
   it('says when the price is old, and takes no market order at it', async () => {
-    answers[SNAPSHOT] = quotes({ snapshot_list: [price({ update_time: NOW - 5 * MINUTE })] });
+    answers[QUOTE] = quotes({ quote_list: [price({ data_time: NOW - 5 * MINUTE })] });
     expect(await preview(MARKET)).toMatchObject({ price: 150.31, warnings: [FEES] });
-    answers[SNAPSHOT] = quotes({ snapshot_list: [price({ update_time: NOW - 6 * MINUTE })] });
+    answers[QUOTE] = quotes({ quote_list: [price({ data_time: NOW - 6 * MINUTE })] });
     expect(await preview()).toMatchObject({ price: 150.31, warnings: [FEES, 'This price is from Dec 28, 2026, 9:54 AM in New York. The stock may cost more or less now.'] });
     expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED',
       'The last price for AAPL is from Dec 28, 2026, 9:54 AM in New York. That is too old for a market order. Use a limit order.'));
   });
 
+  it("takes yesterday's close for no price of today, just after the market has opened", async () => {
+    vi.setSystemTime('2026-12-28T14:30:20Z'); // 20 seconds after it
+    const close = price({ last_price: 149, open_price: 0, data_time: Date.parse('2026-12-24T18:00:00Z') });
+    answers[QUOTE] = quotes({ quote_list: [close], skipped: [] });
+    expect(await preview()).toMatchObject({ price: 149, warnings: [FEES, 'This price is from Dec 24, 2026, 1:00 PM in New York. The stock may cost more or less now.'] });
+    expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', 'AAPL has not traded today yet, so there is no price for a market order. Use a limit order.'));
+    answers[QUOTE] = quotes({ quote_list: [{ ...close, data_time: Date.now() - 1000 }] }); // whatever its time says
+    expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED', 'AAPL has not traded today yet, so there is no price for a market order. Use a limit order.'));
+  });
+
+  it('has no price for a stock that moomoo skips', async () => {
+    answers[QUOTE] = json({ ret_code: 0, ret_msg: 'success', data: { quote_list: [] }, skipped: [{ code: 'US.AAPL', reason: 'permission_denied' }] });
+    expect(await preview(MARKET)).toMatchObject({ price: null });
+  });
+
   describe('of an order that would borrow', () => {
+    beforeEach(() => { answers[FUNDS] = ok({ ...FUNDS_OK, us_net_cash_power: '1000000' }); });
+
     it.each([
       ['buy', { max_cash_buy: '37.9' }, 37, 'With the cash in this account you can buy at most 37 shares of AAPL. This site sends no orders with borrowed money.'],
       ['buy', { max_cash_buy: '1' }, 1, 'With the cash in this account you can buy at most 1 share of AAPL. This site sends no orders with borrowed money.'],
@@ -336,6 +353,42 @@ describe('preview', () => {
     });
   });
 
+  describe('of a purchase without enough US dollars', () => {
+    const NO_DOLLARS = 'This account does not have enough US dollars for this order. It has $0.00. This site sends no orders with borrowed money. You can change money into US dollars in the moomoo app first.';
+    const has = (dollars) => { answers[FUNDS] = ok({ ...FUNDS_OK, us_net_cash_power: dollars }); };
+
+    it('refuses it, whatever moomoo says it could be for', async () => {
+      has('0.00000000');
+      expect(await failure(preview())).toEqual(withCode('REFUSED', NO_DOLLARS));
+      expect(await preview({ side: 'sell' })).toMatchObject({ price: 150.31 });
+      expect(asked(FUNDS)).toHaveLength(1); // a sale needs none
+    });
+
+    it('counts a limit order at its limit, and a market order at 2% above the last price', async () => {
+      has('300.50');
+      expect(await preview()).toMatchObject({ price: 150.31 });
+      has('300.49');
+      expect(await failure(preview())).toEqual(withCode('REFUSED', NO_DOLLARS.replace('$0.00', '$300.49')));
+      has('306.64'); // 2 shares at 150.31 and 2% are 306.6324
+      expect(await preview(MARKET)).toMatchObject({ price: 150.31 });
+      has('306.63');
+      expect(await failure(preview(MARKET))).toEqual(withCode('REFUSED',
+        'This account does not have enough US dollars for this order. It has $306.63. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money. You can change money into US dollars in the moomoo app first.'));
+    });
+
+    it.each([['leaves the figure empty', ok({ ...FUNDS_OK, us_net_cash_power: '' })], ['leaves it out', ok({ total_assets: '1' })], ['does not answer', timeout]])('goes by the most it could be for alone when moomoo %s', async (_name, answer) => {
+      answers[FUNDS] = answer;
+      expect(await preview()).toMatchObject({ price: 150.31 });
+      answers[MOST] = ok(most({ max_cash_buy: '1' }));
+      expect(await failure(preview())).toEqual(withCode('REFUSED', 'With the cash in this account you can buy at most 1 share of AAPL. This site sends no orders with borrowed money.'));
+    });
+
+    it('does not hide that the token was refused', async () => {
+      answers[FUNDS] = gateway(-12102, 401);
+      expect(await failure(preview())).toEqual(withCode('SIGN_IN_AGAIN'));
+    });
+  });
+
   it('never asks about an account whose ID is not one', async () => {
     for (const id of ['..', '1/2', '', undefined, 'abc']) expect(await failure(moomoo.listPositions(ctx, id))).toEqual(withCode('NOT_FOUND', 'This account could not be found.'));
     expect(fetch).not.toHaveBeenCalled();
@@ -349,8 +402,16 @@ describe('checkFunds', () => {
     await check();
     await check(MARKET);
     expect(requests()).toEqual([
-      [MOST, { code: 'US.AAPL', order_type: 'LIMIT', price: '150.25', session: 'RTH' }], [MOST, { code: 'US.AAPL', order_type: 'MARKET', session: 'RTH' }],
+      [MOST, { code: 'US.AAPL', order_type: 'LIMIT', price: '150.25', session: 'RTH' }], [FUNDS, { currency: 'USD' }],
+      [MOST, { code: 'US.AAPL', order_type: 'MARKET', session: 'RTH' }], [FUNDS, { currency: 'USD' }],
     ]);
+  });
+
+  it('counts a market order at the price of now', async () => {
+    answers[FUNDS] = ok({ ...FUNDS_OK, us_net_cash_power: '306.63' });
+    expect(await failure(check(MARKET))).toEqual(withCode('REFUSED', expect.stringContaining('It has $306.63. A market order can cost more')));
+    answers[FUNDS] = ok({ ...FUNDS_OK, us_net_cash_power: '306.64' });
+    expect(await check(MARKET)).toBeUndefined();
   });
 
   it('refuses what the cash or the shares do not cover any more', async () => {
@@ -364,17 +425,22 @@ describe('latestPrice', () => {
   const latest = (code = 'US.BRK.B') => moomoo.latestPrice(ctx, ACCOUNT_ID, { instrument: { symbol: 'BRK-B' }, ref: { code } });
 
   it('is the last price of the code in the preview', async () => {
-    answers[SNAPSHOT] = quotes({ snapshot_list: [price({ code: 'US.BRK.B', last_price: 501.5 })] });
+    answers[QUOTE] = quotes({ quote_list: [price({ code: 'US.BRK.B', last_price: 501.5 })] });
     expect(await latest()).toBe(501.5);
-    expect(requests()).toEqual([[SNAPSHOT, { code_list: ['US.BRK.B'] }]]);
-    answers[SNAPSHOT] = quotes({ snapshot_list: [] });
+    expect(requests()).toEqual([[QUOTE, { code_list: ['US.BRK.B'] }]]);
+    answers[QUOTE] = quotes({ quote_list: [] });
     expect(await latest()).toBeNull();
   });
 
   it('refuses one that is too old', async () => {
-    answers[SNAPSHOT] = quotes({ snapshot_list: [price({ code: 'US.BRK.B', update_time: NOW - 6 * MINUTE })] });
+    answers[QUOTE] = quotes({ quote_list: [price({ code: 'US.BRK.B', data_time: NOW - 6 * MINUTE })] });
     expect(await failure(latest())).toEqual(withCode('REFUSED',
       'The last price for BRK-B is from Dec 28, 2026, 9:54 AM in New York. That is too old for a market order. Use a limit order.'));
+  });
+
+  it('refuses one from before the first trade of the day', async () => {
+    answers[QUOTE] = quotes({ quote_list: [price({ code: 'US.BRK.B', open_price: 0 })] });
+    expect(await failure(latest())).toEqual(withCode('REFUSED', 'BRK-B has not traded today yet, so there is no price for a market order. Use a limit order.'));
   });
 });
 

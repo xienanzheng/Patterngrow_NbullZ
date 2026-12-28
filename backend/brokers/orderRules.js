@@ -5,6 +5,7 @@ import { usStock } from './symbols.js';
 
 const MAX = 1_000_000_000; // shares, and dollars a share
 const LIMIT_MARGIN = 0.1;
+const MARKET_ROOM = 0.02;
 const PRICE_MARGIN = 0.01;
 const PRICE_LIFE = 5 * 60_000;
 const newYorkTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
@@ -84,12 +85,19 @@ export function checkHeld({ symbol, quantity }, held, left = held, others = 'sti
   return `This order sells more ${symbol} than this account holds${after}. This site sells no borrowed shares.`;
 }
 
+/** The cash that a purchase needs beyond its value, because a market order may be filled above the last price. */
+export const roomFor = (order, price) => (order.type === 'market' ? orderValue(order, price) * MARKET_ROOM : 0);
+
+/** The end of a refusal for too little cash, which says what roomFor has added. */
+export const noBorrowing = ({ type }) => `${type === 'market' ? 'A market order can cost more than the last price, so this site counts 2% more for it. ' : ''}This site sends no orders with borrowed money.`;
+
 /** `waiting` is what other purchases may cost, `others` says which those are, and `fees` is what the broker takes for this one. */
 export function checkCash(order, price, cash, { waiting = 0, others = 'still open', fees = 0 } = {}) {
   if (cash === null) return 'The broker did not say how much cash this account has, so this order cannot be sent.';
-  if (!isOver(orderValue(order, price) + fees, cash - waiting)) return null;
+  if (!isOver(orderValue(order, price) + roomFor(order, price) + fees, cash - waiting)) return null;
+  const costs = `${fees ? ' with its fee' : ''} ${order.type === 'market' ? 'may cost' : 'costs'}`;
   const after = waiting ? ` after the purchases that are ${others}` : '';
-  return `This order${fees ? ' with its fee' : ''} costs more than this account has in cash, which is ${money(cash - waiting)}${after}. This site sends no orders with borrowed money.`;
+  return `This order${costs} more than this account has in cash, which is ${money(cash - waiting)}${after}. ${noBorrowing(order)}`;
 }
 
 /** Why no purchase goes out next to one that may cost anything. */

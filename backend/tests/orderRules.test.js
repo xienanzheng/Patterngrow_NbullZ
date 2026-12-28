@@ -175,14 +175,24 @@ describe('an order that would borrow', () => {
     expect(checkHeld(sale, null)).toBe('The broker did not say how much AAPL this account holds, so this order cannot be sent.');
   });
 
-  it('is a purchase that costs more than the cash, at the limit or else at the price', () => {
+  it('is a purchase that costs more than the cash, at its limit', () => {
     const noMoney = (cash) => `This order costs more than this account has in cash, which is ${cash}. This site sends no orders with borrowed money.`;
     expect(checkCash(LIMIT, 105, 200)).toBeNull();
-    expect(checkCash(MARKET, 105, 210)).toBeNull();
     expect(checkCash(LIMIT, 95, 199.99)).toBe(noMoney('$199.99'));
-    expect(checkCash(MARKET, 105, 209.99)).toBe(noMoney('$209.99'));
     expect(checkCash(LIMIT, 105, -50)).toBe(noMoney('-$50.00'));
     expect(checkCash(LIMIT, 105, null)).toBe('The broker did not say how much cash this account has, so this order cannot be sent.');
+  });
+
+  it('is a market purchase that would cost more than the cash at 2% above the last price', () => {
+    expect(checkCash(MARKET, 105, 214.2)).toBeNull(); // 2 shares at 107.10
+    for (const cash of [214.19, 210]) {
+      expect(checkCash(MARKET, 105, cash)).toBe(
+        `This order may cost more than this account has in cash, which is $${cash.toFixed(2)}. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.`);
+    }
+    expect(checkCash(MARKET, 105, 315.2, { waiting: 100, fees: 1 })).toBeNull();
+    expect(checkCash(MARKET, 105, 315.19, { waiting: 100, fees: 1 })).toBe(
+      'This order with its fee may cost more than this account has in cash, which is $215.19 after the purchases that are still open. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.');
+    expect(orderValue(MARKET, 105)).toBe(210); // what the limits count
   });
 
   it('is a sale of shares that a sale still open may take', () => {

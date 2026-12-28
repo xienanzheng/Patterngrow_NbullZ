@@ -29,9 +29,11 @@ const SLOW_MS = 30_000; // longer than the site waits for any broker
 const NO = 'This practice broker refuses every order for this stock.';
 const QUESTION = 'This is a practice question. Do you want to continue?';
 
-/** The orders at one broker. `orders` has those of all brokers, in the order in which they arrived. */
-const bookOf = (orders, broker) => ({
+/** The orders at one broker. `orders` has those of all brokers, in the order in which they arrived, and `placings` every request to place one. */
+const bookOf = ({ orders, placings }, broker) => ({
   newestFirst: () => orders.filter((one) => one.broker === broker).reverse(),
+  /** Before anything else, so that a request that is refused or asked about counts as well. */
+  arrived: (body) => placings.push({ broker, ...body }),
   /** Every order that arrives is taken, also one that has arrived before. So an order that the site sends twice counts twice. */
   async take(order, res) {
     const taken = { id: randomUUID(), broker, ...order, isOpen: true, at: new Date() };
@@ -66,7 +68,7 @@ function alpaca(book, { keyId, secretKey }) {
     non_marginable_buying_power: String(CASH),
   }));
   router.get('/positions', (_req, res) => res.json([{
-    symbol: 'AAPL', qty: String(HELD), qty_available: String(book.free()), avg_entry_price: String(COST), current_price: String(PRICE), market_value: String(VALUE),
+    symbol: 'AAPL', asset_class: 'us_equity', qty: String(HELD), qty_available: String(book.free()), avg_entry_price: String(COST), current_price: String(PRICE), market_value: String(VALUE),
     unrealized_pl: String(GAIN), unrealized_plpc: String(GAIN / (HELD * COST)),
   }]));
   router.get('/assets/:symbol', ({ params: { symbol } }, res) => {
@@ -75,6 +77,7 @@ function alpaca(book, { keyId, secretKey }) {
   });
   router.get('/orders', (req, res) => res.json(book.newestFirst().filter(({ isOpen }) => isOpen || req.query.status !== 'open').map(toOrder)));
   router.post('/orders', async (req, res) => {
+    book.arrived(req.body);
     const { symbol, side, qty, type, limit_price: limit = null } = req.body;
     if (symbol === 'NOPE') return res.status(403).json({ message: NO });
     return res.json(toOrder(await book.take({ symbol, side, quantity: Number(qty), type, limitPrice: limit && Number(limit) }, res)));
@@ -112,7 +115,7 @@ function snaptrade(book, { clientId, consumerKey }) {
     buying_power: [{ currency: 'USD', amount: String(CASH), basis: 'cash' }], data_freshness: freshness(),
   }));
   router.get('/accounts/:account/positions/all', (_req, res) => res.json({
-    results: [{ instrument: { kind: 'stock', symbol: 'AAPL', description: nameOf('AAPL') }, units: String(HELD), price: String(PRICE), cost_basis: String(COST), currency: 'USD' }],
+    results: [{ instrument: { kind: 'stock', symbol: 'AAPL', raw_symbol: 'AAPL', description: nameOf('AAPL') }, units: String(HELD), price: String(PRICE), cost_basis: String(COST), currency: 'USD' }],
     data_freshness: freshness(),
   }));
   router.get('/accounts/:account/orders/recent', (_req, res) => res.json({
@@ -124,7 +127,7 @@ function snaptrade(book, { clientId, consumerKey }) {
     data_freshness: freshness(),
   }));
   router.post(['/symbols', '/accounts/:account/symbols'], ({ body: { substring: symbol } }, res) => res.json(isDotted(symbol) ? [
-    { id: `stock-${symbol}`, symbol, description: nameOf(symbol), currency: { id: DOLLAR, code: 'USD' }, exchange: { name: EXCHANGE }, type: { code: 'cs' } },
+    { id: `stock-${symbol}`, symbol, raw_symbol: symbol, description: nameOf(symbol), currency: { id: DOLLAR, code: 'USD' }, exchange: { name: EXCHANGE }, type: { code: 'cs' } },
   ] : []));
   router.get('/accounts/:account/quotes', (req, res) => res.json([{ symbol: { id: req.query.symbols }, last_trade_price: PRICE }]));
   router.post('/trade/impact', (req, res) => {
@@ -136,6 +139,7 @@ function snaptrade(book, { clientId, consumerKey }) {
     });
   });
   router.post('/trade/place', async (req, res) => {
+    book.arrived(req.body);
     const { action, universal_symbol_id: stock, order_type, units, price = null } = req.body;
     const symbol = stock.replace('stock-', '');
     if (symbol === 'NOPE') return res.status(400).json({ detail: NO });
@@ -209,14 +213,16 @@ function moomoo(book) {
     s: 'ok', d: book.newestFirst().filter(({ id }) => ids.includes(id)).map(toOrder),
   }));
   router.post('/accounts/:account/orders', ({ body }, res) => {
+    book.arrived(body);
     if (body.code === 'US.NOPE') return no(res, NO);
     if (body.code !== 'US.ASKS') return take(body, res);
     const id = randomUUID();
     questions.set(id, body);
     return res.json({ s: 'error', errcode: 108330261, errmsg: QUESTION, need_order_confirm: true, confirm_id: id });
   });
-  router.post('/accounts/:account/order_confirm', ({ body: { confirm_id: id } }, res) => {
-    const order = questions.get(id);
+  router.post('/accounts/:account/order_confirm', ({ body }, res) => {
+    book.arrived(body);
+    const order = questions.get(body.confirm_id);
     return order ? take(order, res) : no(res, 'This question is not open any more.');
   });
   router.delete('/accounts/:account/orders/:id', (req, res) => (book.cancel(req.params.id) ? res.json({ s: 'ok' }) : no(res, 'This order is not open.')));
@@ -226,8 +232,8 @@ function moomoo(book) {
   }));
   const describe = stocks((code) => ({ code, name: nameOf(code.slice(3)), exchange: EXCHANGE, stock_type: 'STOCK', state: 'NORMAL', suspension: false }));
   router.post('/quote/stock-basicinfo', (req, res) => describe(req, res, 'basic_list'));
-  const price = stocks((code) => ({ code, last_price: PRICE, update_time: Date.now() }));
-  router.post('/quote/snapshot', (req, res) => price(req, res, 'snapshot_list'));
+  const price = stocks((code) => ({ code, last_price: PRICE, open_price: PRICE, data_time: Date.now() }));
+  router.post('/quote/stock-quote', (req, res) => price(req, res, 'quote_list'));
   return router;
 }
 
@@ -252,7 +258,9 @@ function interactiveBrokers(book) {
       id, contract_id_ex: String(contractOf(symbol)), side: side.toUpperCase(), quantity, order_type: type.toUpperCase(), limit_price: limitPrice, tif: 'DAY',
       creation_time: at, symbol,
     })) }),
-    async create_order_instruction({ contract_id_ex: contract, side, quantity, order_type: type, limit_price: limitPrice = null }, res) {
+    async create_order_instruction(draft, res) {
+      book.arrived(draft);
+      const { contract_id_ex: contract, side, quantity, order_type: type, limit_price: limitPrice = null } = draft;
       const symbol = contracts[contract - 1];
       if (symbol === 'NOPE') throw new Error(NO);
       const { id } = await book.take({ symbol, side: side.toLowerCase(), quantity, type: type.toLowerCase(), limitPrice }, res);
@@ -284,24 +292,24 @@ function interactiveBrokers(book) {
   return router;
 }
 
-/** Starts the practice brokers. `orders` has every order they took, and any free port will do when none is named. */
+/** Starts the practice brokers. `orders` has every order they took, `placings` every request to place one. Any free port will do when none is named. */
 export async function fakeBrokers(port = 0) {
-  const orders = [];
+  const received = { orders: [], placings: [] };
   const app = express();
   app.use((req, _res, next) => {
     console.log(req.method, req.path);
     next();
   });
   app.use(express.json(), express.urlencoded({ extended: false }));
-  app.use('/paper-api.alpaca.markets/v2', alpaca(bookOf(orders, 'Alpaca, practice money'), KEYS.alpacaPaper));
-  app.use('/api.alpaca.markets/v2', alpaca(bookOf(orders, 'Alpaca, real money'), KEYS.alpacaLive));
+  app.use('/paper-api.alpaca.markets/v2', alpaca(bookOf(received, 'Alpaca, practice money'), KEYS.alpacaPaper));
+  app.use('/api.alpaca.markets/v2', alpaca(bookOf(received, 'Alpaca, real money'), KEYS.alpacaLive));
   app.use('/data.alpaca.markets', alpacaPrices);
-  app.use('/api.snaptrade.com', snaptrade(bookOf(orders, 'SnapTrade'), KEYS.snaptrade));
+  app.use('/api.snaptrade.com', snaptrade(bookOf(received, 'SnapTrade'), KEYS.snaptrade));
   app.use('/webapi.moomoo.com/oauth2', signIn({ register: '/register', authorize: '/authorize/confirm', token: '/token', seconds: 7200 }));
-  app.use('/webapi.moomoo.com/api/v1.0', moomoo(bookOf(orders, 'moomoo')));
+  app.use('/webapi.moomoo.com/api/v1.0', moomoo(bookOf(received, 'moomoo')));
   app.use('/api.ibkr.com/oauth2', signIn({ register: '/register', authorize: '/authorize', token: '/api/v1/token', seconds: 299, iss: 'https://api.ibkr.com' }));
   app.post('/api.ibkr.com/oauth2/api/v1/token/revoke', (_req, res) => res.json({}));
-  app.use('/api.ibkr.com/v1/api/mcp-public', interactiveBrokers(bookOf(orders, 'Interactive Brokers')));
+  app.use('/api.ibkr.com/v1/api/mcp-public', interactiveBrokers(bookOf(received, 'Interactive Brokers')));
 
   const server = app.listen(port, '127.0.0.1'); // so that no other computer reaches it
   await once(server, 'listening');
@@ -309,7 +317,7 @@ export async function fakeBrokers(port = 0) {
     server.close();
     server.closeAllConnections();
   };
-  return { address: `http://127.0.0.1:${server.address().port}`, orders, close };
+  return { address: `http://127.0.0.1:${server.address().port}`, ...received, close };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -333,6 +333,7 @@ describe('listAccounts', () => {
     const withCreate = (inputSchema) => TOOLS.map((tool) => (tool.name === 'create_order_instruction' ? { ...tool, inputSchema } : tool));
     const withField = (field, schema) => withCreate({ ...CREATE, properties: { ...CREATE.properties, [field]: schema } });
     const without = (name) => TOOLS.filter((tool) => tool.name !== name);
+    const HOLDINGS = ['get_account_positions', 'get_account_balances'];
 
     it.each([
       ...['get_flow_type', 'search_contracts', 'get_price_snapshot', 'get_order_instructions', 'create_order_instruction', 'delete_order_instruction'].map((name) => [`no ${name}`, without(name)]),
@@ -341,12 +342,24 @@ describe('listAccounts', () => {
       ['a draft that needs more', withCreate({ ...CREATE, required: ['side', 'account_id'] })],
       ['other words for the side', withField('side', { enum: ['B', 'S'] })], ['no market orders', withField('order_type', { enum: ['LIMIT'] })],
       ['no day orders', withField('time_in_force', { enum: ['GTC'] })],
-    ])('and takes no orders with %s', async (_name, tools) => {
+    ])('and takes no orders with %s, and says that this is new only when it is', async (_name, tools) => {
       server.tools = tools;
+      expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: CHANGED }]);
+      const holdings = TOOLS.filter(({ name }) => HOLDINGS.includes(name));
+      server.tools = [...holdings, ...tools.filter(({ name }) => !HOLDINGS.includes(name))]; // without these nobody can connect
+      ctx.credentials.toolHashes = (await ibkr.oauth.check(ctx.credentials)).toolHashes;
+      expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: NO_DRAFTS }]);
+      delete ctx.credentials.toolHashes;
       expect(await list()).toEqual([{ ...ACCOUNT, canTrade: false, reason: NO_DRAFTS }]);
     });
 
+    it('and takes no orders when nobody knows what the tools looked like', async () => {
+      delete ctx.credentials.toolHashes;
+      expect((await list())[0]).toMatchObject({ canTrade: false });
+    });
+
     it('and the log names what is missing for drafts', async () => {
+      delete ctx.credentials.toolHashes;
       server.tools = withField('side', { enum: ['B', 'S'] }).filter(({ name }) => name !== 'search_contracts');
       await list();
       expect(console.warn.mock.calls).toEqual([['Interactive Brokers does not take drafts from this site. Missing or changed tools:', 'search_contracts, create_order_instruction']]);
@@ -508,9 +521,9 @@ describe('listOrders', () => {
     expect(server.requests).toEqual([]);
   });
 
-  it.each([[1], [true], [['BUY']], [{ a: 1 }], [null]])('has no word where IBKR gives something else than one (%j)', async (odd) => {
-    drafts = [draft({ side: odd, order_type: odd })];
-    expect(await list()).toEqual([expect.objectContaining({ id: '4400', side: null, type: null })]);
+  it.each([[1], [true], [['BUY']], [{ a: 1 }], [null], [undefined]])('has no word where IBKR gives something else than one (%j)', async (odd) => {
+    drafts = [draft({ symbol: odd, side: odd, order_type: odd })];
+    expect(await list()).toEqual([expect.objectContaining({ id: '4400', symbol: null, side: null, type: null })]);
   });
 
   it.each([[{}], [{ instructions: null }], [{ instructions: [{ symbol: 'AAPL' }] }], [{ instructions: [draft({ id: 4417 })] }]])('is not empty when the answer has another shape (%j)', async (answer) => {
@@ -600,7 +613,15 @@ describe('borrowing', () => {
     it('refuses to spend more US dollars than there are', async () => {
       server.answers.get_account_balances = () => ({ balances: [balance('USD', { cash_balance: 595.49 }), balance('BASE', { cash_balance: 90000 })] });
       await failsWith(check(LIMIT), 'REFUSED', NO_CASH);
-      await failsWith(check(MARKET), 'REFUSED', NO_CASH);
+    });
+
+    it('wants 2% more for a market order, which can cost more than the last price', async () => {
+      const have = (cash_balance) => { server.answers.get_account_balances = () => ({ balances: [balance('USD', { cash_balance }), balance('BASE', { cash_balance: 90000 })] }); };
+      have(612.31); // 3 at $200.10 are $600.30, and 2% of that is $12.006
+      await check(MARKET);
+      have(612.3);
+      await failsWith(check(MARKET), 'REFUSED',
+        'This order may cost more than this account has in cash, which is $612.30. A market order can cost more than the last price, so this site counts 2% more for it. This site sends no orders with borrowed money.');
     });
 
     it.each([[[balance('BASE')]], [[balance('USD', { cash_balance: null })]]])('refuses to buy when the US dollars are not known', async (balances) => {
@@ -848,10 +869,13 @@ describe('place', () => {
       const no = () => refusal('{"code":-32400,"message":"No trading permissions.","data":null}');
       const SAID = { status: 'unknown', message: `${UNKNOWN} Interactive Brokers answered: No trading permissions.` };
 
-      it.each([['with a reason', no, 'No trading permissions.'], ['without one', () => refusal(), 'The broker refused this and gave no reason.']])('is refused %s, when both lists have no new draft', async (_name, answer, message) => {
+      const LOOK = 'Look at Interactive Brokers under Orders & Trades, AI Instructions, before you review the order again.';
+      it.each([
+        ['with a reason', no, 'No trading permissions.'], ['with half a sentence', () => refusal('No permission'), 'No permission.'], ['without one', () => refusal(), 'The broker refused this and gave no reason.'],
+      ])('is refused %s, when both lists have the drafts from before and no new one', async (_name, answer, message) => {
         drafts = [draft()];
         server.answers.create_order_instruction = answer;
-        await failsWith(place(), 'REFUSED', message);
+        await failsWith(place(), 'REFUSED', `${message} ${LOOK}`);
         expect(calls('get_order_instructions')).toHaveLength(3); // before it, just after it, later
         expect(pauses).toEqual([3000]);
       });
@@ -859,6 +883,10 @@ describe('place', () => {
       it.each([
         ['there is a new draft with other terms', () => { server.answers.create_order_instruction = saves({ quantity: 30 }, no); }],
         ['there is one from long before', () => { server.answers.create_order_instruction = saves({ creation_time: at(-HOUR) }, no); }],
+        ['the lists have lost a draft from before', () => {
+          drafts = [draft()];
+          server.answers.create_order_instruction = () => { drafts = []; return no(); };
+        }],
         ['one of the lists cannot be read', () => {
           let count = 0;
           server.answers.create_order_instruction = no;

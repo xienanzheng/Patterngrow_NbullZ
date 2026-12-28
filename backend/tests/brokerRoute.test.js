@@ -70,7 +70,7 @@ beforeEach(() => {
   for (const method of ['warn', 'error']) vi.spyOn(console, method).mockImplementation(() => {});
   answers = {
     '/v2/account': json(ACCOUNT),
-    '/v2/positions': json([{ symbol: 'AAPL', qty: '3', avg_entry_price: '190', current_price: '200', market_value: '600', unrealized_pl: '30', unrealized_plpc: '0.05' }]),
+    '/v2/positions': json([{ symbol: 'AAPL', asset_class: 'us_equity', qty: '3', avg_entry_price: '190', current_price: '200', market_value: '600', unrealized_pl: '30', unrealized_plpc: '0.05' }]),
     '/v2/orders': json([]),
     '/v2/assets/AAPL': json({ symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', tradable: true }),
     '/v2/stocks/AAPL/trades/latest': json({ trade: { p: 191, t: new Date().toISOString() } }),
@@ -481,7 +481,7 @@ describe('orders', () => {
     vi.stubEnv('BROKER_OWNER_IDS', userId);
     vi.stubEnv('LIVE_ORDERS', 'on');
     await connectSnaptrade();
-    const stock = { id: 'stock-1', symbol: 'BRK.B', description: 'Berkshire Hathaway Inc. Class B', currency: { id: 'usd', code: 'USD' }, exchange: { name: 'NYSE' }, type: { code: 'cs' } };
+    const stock = { id: 'stock-1', symbol: 'BRK.B', raw_symbol: 'BRK.B', description: 'Berkshire Hathaway Inc. Class B', currency: { id: 'usd', code: 'USD' }, exchange: { name: 'NYSE' }, type: { code: 'cs' } };
     Object.assign(answers, {
       '/snapTrade/partners': json({ can_access_trades: true, allowed_brokerages: [{ slug: 'WEBULL' }] }),
       '/authorizations': json([{ id: 'c-1', type: 'trade', disabled: false, brokerage: { slug: 'WEBULL', display_name: 'Webull', allows_trading: true } }]),
@@ -524,7 +524,7 @@ describe('orders', () => {
       [`${accounts}/281756479194114175/funds`]: ok({ total_assets: '900', us_cash: '400' }),
       [`${quotes}/search-quote`]: found({ items: [{ ...stock, sec_type: 'STOCK' }] }),
       [`${quotes}/stock-basicinfo`]: found({ basic_list: [{ ...stock, state: 'NORMAL', stock_type: 'STOCK', suspension: false }] }),
-      [`${quotes}/snapshot`]: found({ snapshot_list: [{ ...stock, last_price: 410, update_time: Date.now() }] }),
+      [`${quotes}/stock-quote`]: found({ quote_list: [{ ...stock, last_price: 410, open_price: 405, data_time: Date.now() }] }),
       [`${accounts}/281756479194114175/acctradinginfo`]: ok({ max_cash_buy: '1', max_position_sell: '0' }),
       [`${accounts}/281756479194114175/orders`]: json({ s: 'error', errmsg: 'Do you want to continue?', need_order_confirm: true, confirm_id: 'test-ref-1' }),
       [`${accounts}/281756479194114175/order_confirm`]: ok({ order_id: 'FH1D5A40DCB7B63000' }),
