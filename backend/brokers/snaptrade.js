@@ -85,6 +85,14 @@ const sum = (numbers) => (numbers.includes(null) ? null : numbers.reduce((total,
 
 const amountIn = (currency, amounts) => number(amounts?.find((one) => one.currency === currency)?.amount);
 
+/** That of the total. Without a total US dollars, or else the only one in which there is cash. */
+function currencyOf({ net_value: total, cash }) {
+  if (total) return total.currency ?? null;
+  const currencies = cash?.map((one) => one.currency) ?? [];
+  if (currencies.includes('USD')) return 'USD';
+  return currencies.length === 1 ? currencies[0] : null;
+}
+
 /** Places or cancels an order. Without a clear answer it may have happened too, so that counts as well. */
 async function changeOrders(ctx, accountId, path, options) {
   try {
@@ -111,11 +119,12 @@ const canRepair = ({ disabled, type, brokerage }) => disabled !== false || (type
 
 /** The stock or fund, as SnapTrade describes it. Never a guess between two. */
 async function findStock(ctx, accountId, symbol) {
-  const options = { body: { substring: withDot(symbol) } };
-  let rows = list(await request(ctx, 'POST', inAccount(accountId, 'symbols'), options));
-  if (!rows.length) rows = list(await request(ctx, 'POST', '/symbols', options)); // for some brokerages the first may know no stocks at all
-  const [stock, another] = rows.filter((row) => row.id && fromBroker(row.symbol) === symbol
-    && row.currency?.code === 'USD' && ['cs', 'et', 'ad'].includes(row.type?.code)); // common stock, fund, depositary receipt
+  const search = async (path) => list(await request(ctx, 'POST', path, { body: { substring: withDot(symbol) } }))
+    .filter((row) => row.id && fromBroker(row.symbol) === symbol
+      && row.currency?.code === 'USD' && ['cs', 'et', 'ad'].includes(row.type?.code)); // common stock, fund, depositary receipt
+  let stocks = await search(inAccount(accountId, 'symbols'));
+  if (!stocks.length) stocks = await search('/symbols'); // for some brokerages the first may not know the stock
+  const [stock, another] = stocks;
   if (!stock) throw new BrokerError('NOT_TRADABLE', `SnapTrade found no US stock or fund ${symbol} in US dollars for this account.`);
   if (another) throw new BrokerError('NOT_TRADABLE', `SnapTrade found more than one ${symbol}, so this order cannot be sent.`);
   return stock;
@@ -212,9 +221,9 @@ const toBody = (accountId, { side, quantity, type, limitPrice }, stockId) => ({
 });
 
 /** Whether an answer names another order than the one in `body`. What it leaves out, it does not name. */
-function isAnother(body, { stockId, action, units, price }) {
+function isAnother(body, { stockId, action, order_type: type, units, price }) {
   const isOther = (theirs, ours) => theirs !== null && theirs !== undefined && theirs !== ours;
-  return isOther(stockId, body.universal_symbol_id) || isOther(action, body.action) || isOther(number(units), body.units)
+  return isOther(stockId, body.universal_symbol_id) || isOther(action, body.action) || isOther(type, body.order_type) || isOther(number(units), body.units)
     || (body.price !== undefined && isOther(number(price), body.price)); // a broker may give a market order a limit of its own
 }
 
@@ -293,7 +302,7 @@ export default {
         logCause(error);
         return null; // the account is still there, with amounts nobody knows
       });
-      const currency = balances?.net_value?.currency ?? null;
+      const currency = balances && currencyOf(balances);
       return {
         id: account.id,
         name: cleanText(account.display_name) || institution,
@@ -402,14 +411,14 @@ export default {
   async place(ctx, accountId, order, { ref }, orderId) {
     const body = { ...toBody(accountId, order, ref.universalSymbolId), trading_session: 'REGULAR', client_order_id: orderId };
     const answer = await changeOrders(ctx, accountId, '/trade/place', { body, placing: true });
-    const { status, brokerage_order_id: brokerOrderId, universal_symbol: stock, action, total_quantity: units, limit_price: price } = answer;
+    const { status, brokerage_order_id: brokerOrderId, universal_symbol: stock, action, order_type, total_quantity: units, limit_price: price } = answer;
     if (STATUSES[status] === 'rejected') throw new BrokerError('REFUSED');
     if (!status || !brokerOrderId) throw new BrokerError('UNKNOWN_OUTCOME');
     return {
       status: STATUSES[status] === 'waiting for you' ? 'waiting' : 'sent',
       brokerOrderId,
       url: null,
-      message: isAnother(body, { stockId: stock?.id, action, units, price }) ? MISMATCH : null,
+      message: isAnother(body, { stockId: stock?.id, action, order_type, units, price }) ? MISMATCH : null,
     };
   },
 

@@ -184,6 +184,18 @@ describe('previewOrder', () => {
     await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode('REFUSED', 'Your limit of $99.50 is more than 10% above the last price of $90.00.'));
   });
 
+  it('says nothing else with a limit that is far off, because the rest is about an order that is not made', async () => {
+    const old = 'This price is from Dec 24, 2026, 12:59 PM in New York. The stock may cost more or less now.';
+    const warnings = [
+      'Fees are not included. moomoo gives them after the order.', old, 'This price may be delayed.',
+      'SnapTrade last read this account at 9:00 AM New York time. Newer trades are not counted.', 'After this order, this account would have about $1,199.75 in cash.',
+    ];
+    fake.preview.mockResolvedValue(preview({ price: 90, warnings }));
+    await expect(previewOrder(USER, LIMIT)).rejects.toThrow(withCode(
+      'REFUSED', `Your limit of $99.50 is more than 10% above the last price of $90.00. ${old} This price may be delayed.`,
+    ));
+  });
+
   it.each([
     ['a broker this site does not know', { broker: 'other' }], ['no broker', { broker: undefined }],
     ['an account that is not there', { accountId: 'acc-9' }], ['no account', { accountId: undefined }],

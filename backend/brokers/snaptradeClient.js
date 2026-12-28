@@ -52,7 +52,10 @@ export const snaptradeClient = ({ clientId, consumerKey }) => ({
     }
     const answer = await response.json().catch(() => null);
     if (!response.ok) throw toError(response.status, answer, placing);
-    if (answer === null || typeof answer !== 'object') throw new BrokerError(unclear);
+    if (answer === null || typeof answer !== 'object') {
+      const { status } = response;
+      throw new BrokerError(unclear, undefined, { cause: { status, code: `HTTP ${status}, unreadable` } });
+    }
     return answer;
   },
 });

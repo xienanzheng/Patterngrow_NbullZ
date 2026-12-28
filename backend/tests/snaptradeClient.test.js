@@ -125,16 +125,18 @@ describe('errors', () => {
     expect(await failure(place())).toEqual(withCode('REFUSED', NO_REASON));
   });
 
+  const unreadable = (status) => ({ status, code: `HTTP ${status}, unreadable` });
   it.each([
-    ['no answer in time', timeout, 'TimeoutError'], ['a lost connection', lost, 'TypeError'],
-    ['a success that is cut off', () => new Response('{"brokerage_order_id":"o1","sta')], ['a success without a body', () => new Response(null, { status: 204 })],
-    ['a success with nothing in it', json(null)], ['a status that is neither', () => new Response(null, { status: 304 })], ['a success that is only a text', json('ok')],
-  ])('knows nothing after %s', async (_name, give, name) => {
+    ['no answer in time', timeout, { name: 'TimeoutError' }], ['a lost connection', lost, { name: 'TypeError' }],
+    ['a success that is cut off', () => new Response('{"brokerage_order_id":"o1","sta'), unreadable(200)],
+    ['a success without a body', () => new Response(null, { status: 204 }), unreadable(204)],
+    ['a success with nothing in it', json(null), unreadable(200)], ['a success that is only a text', json('ok', 201), unreadable(201)],
+    ['a status that is neither', () => new Response(null, { status: 304 }), { status: 304, code: 'HTTP 304, code none' }],
+  ])('knows nothing after %s, and has what the log needs', async (_name, give, cause) => {
     answer(give);
-    const error = await failure(read());
-    expect(error).toEqual(withCode('UNREACHABLE', AWAY));
-    if (name) expect(error.cause).toEqual({ name });
-    expect(await failure(place())).toEqual(withCode('UNKNOWN_OUTCOME', UNKNOWN));
+    const [reading, placing] = [await failure(read()), await failure(place())];
+    expect([reading, placing]).toEqual([withCode('UNREACHABLE', AWAY), withCode('UNKNOWN_OUTCOME', UNKNOWN)]);
+    expect([reading.cause, placing.cause]).toEqual([cause, cause]);
     expect(fetch).toHaveBeenCalledTimes(2); // each was sent once
   });
 });

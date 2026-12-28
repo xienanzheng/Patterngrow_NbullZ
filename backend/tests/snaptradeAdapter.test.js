@@ -193,6 +193,16 @@ describe('listAccounts', () => {
     expect(await list()).toEqual([expect.objectContaining({ name: 'Webull', lastDigits: null, currency: 'USD', totalValue: null, cash: null, buyingPower: null, note: null })]);
   });
 
+  const CAD = { currency: 'CAD', amount: '7.00' };
+  const EUR = { currency: 'EUR', amount: '8.00' };
+  it.each([
+    ['US dollars', [CAD, { currency: 'USD', amount: '1500.25' }], 'USD', 1500.25], ['the only currency there is', [CAD], 'CAD', 7],
+    ['no currency when there are several others', [CAD, EUR], null, null], ['no currency when there is none', [], null, null], ['no currency when there is no list', null, null, null],
+  ])('without a total takes %s from the cash', async (_name, cash, currency, amount) => {
+    answers[BALANCES] = json({ net_value: null, cash, buying_power: null });
+    expect(await list()).toEqual([expect.objectContaining({ currency, totalValue: null, cash: amount, note: null })]);
+  });
+
   it('gives a total without a currency none from the cash, because it may be another one', async () => {
     answers[BALANCES] = json({ ...BALANCE, net_value: { amount: '900', currency: null } });
     expect(await list()).toEqual([expect.objectContaining({ currency: null, totalValue: 900, cash: null })]);
@@ -396,22 +406,29 @@ describe('preview', () => {
     ['two that fit', [found(), found({ id: OTHER_ID })], 'SnapTrade found more than one AAPL, so this order cannot be sent.'],
   ])('refuses when the search has %s', async (_name, rows, message) => {
     answers[SEARCH] = json(rows);
+    answers[ANY_SEARCH] = json([]);
     expect(await failure(preview())).toEqual(withCode('NOT_TRADABLE', message));
     answers[SEARCH] = json([]);
     answers[ANY_SEARCH] = json(rows); // under the same rules
     expect(await failure(preview())).toEqual(withCode('NOT_TRADABLE', message));
-    expect(requests()).toEqual([[SEARCH, { substring: 'AAPL' }], [SEARCH, { substring: 'AAPL' }], [ANY_SEARCH, { substring: 'AAPL' }]]);
   });
 
-  it('asks the general search once when the one of the account is empty', async () => {
-    answers[SEARCH] = json([]);
+  it.each([['is empty', []], ['has nothing that fits', [found({ id: 'mx', symbol: 'AAPL.MX' }), found({ id: 'cad', currency: { code: 'CAD' } })]]])('asks the general search once when the one of the account %s', async (_name, rows) => {
+    answers[SEARCH] = json(rows);
     answers[ANY_SEARCH] = json([found()]);
     expect((await preview()).ref).toEqual({ universalSymbolId: STOCK_ID });
-    expect(requests().map(([address]) => address)).toEqual([SEARCH, ANY_SEARCH, QUOTES, IMPACT]);
+    expect(requests().slice(0, 2)).toEqual([[SEARCH, { substring: 'AAPL' }], [ANY_SEARCH, { substring: 'AAPL' }]]);
+    expect(requests().slice(2).map(([address]) => address)).toEqual([QUOTES, IMPACT]);
     answers[ANY_SEARCH] = json([]);
     expect(await failure(preview())).toEqual(withCode('NOT_TRADABLE', NONE));
     answers[SEARCH] = json({ results: [found()] });
     expect(await failure(preview())).toEqual(withCode('UNREACHABLE'));
+  });
+
+  it('does not ask it when the one of the account finds two that fit', async () => {
+    answers[SEARCH] = json([found(), found({ id: OTHER_ID })]);
+    expect((await failure(preview())).code).toBe('NOT_TRADABLE');
+    expect(requests()).toEqual([[SEARCH, { substring: 'AAPL' }]]);
   });
 
   it.each([
@@ -445,6 +462,7 @@ describe('preview', () => {
     it.each([
       ['another stock', { symbol: { universal_symbol_id: OTHER_ID } }], ['another currency', { symbol: { universal_symbol_id: STOCK_ID, currency: { id: 'c-1', code: 'CAD' } } }],
       ['another side', { action: 'SELL' }], ['another number of shares', { units: 20 }], ['another limit', { price: 1502.5 }], ['another account', { account: 'acc-9' }],
+      ['another type', { order_type: 'Market', price: null }],
     ])('refuses when it answers about %s', async (_name, trade) => {
       answers[IMPACT] = json(impact({ trade }));
       expect(await failure(preview())).toEqual(withCode('REFUSED', 'SnapTrade answered about another order than yours, so this order cannot be sent.'));
@@ -532,8 +550,8 @@ describe('preview', () => {
     const NOT_SAID = 'The broker did not say how much cash this account has, so this order cannot be sent.';
     const have = (cash) => { answers[BALANCES] = json({ ...BALANCE, cash }); };
     const SILENT = [
-      ['no check', json({}, 503)], ['no amount', json(impact({ remaining_cash: null, trade: { units: undefined } }))],
-      ['an amount in another currency', json(impact({ currency: 'c-1', trade: { units: undefined } }))],
+      ['no check', json({}, 503)], ['no amount', json(impact({ remaining_cash: null, trade: { units: undefined, order_type: undefined } }))],
+      ['an amount in another currency', json(impact({ currency: 'c-1', trade: { units: undefined, order_type: undefined } }))],
     ];
 
     it.each(SILENT)('refuses what costs more than the cash in US dollars, with %s', async (_name, answer) => {
@@ -932,12 +950,18 @@ describe('place', () => {
 
   it.each([
     ['another stock', { universal_symbol: { id: OTHER_ID, symbol: 'APLE' } }], ['another side', { action: 'SELL' }], ['a short sale', { action: 'SELL_SHORT' }],
-    ['another number of shares', { total_quantity: '20' }], ['another limit', { limit_price: '1502.5' }],
+    ['another number of shares', { total_quantity: '20' }], ['another limit', { limit_price: '1502.5' }], ['another type', { order_type: 'Market', limit_price: null }],
+    ['a stop order', { order_type: 'StopLimit' }],
   ])('is sent, with a word of warning, when the answer names %s', async (_name, change) => {
     answers[PLACE] = json(placed(change));
     expect(await place()).toEqual({ status: 'sent', brokerOrderId: 'b-order-1', url: null, message: MISMATCH });
     answers[PLACE] = json(placed({ ...change, status: 'AWAITING_USER_APPROVAL' }));
     expect(await place()).toMatchObject({ status: 'waiting', message: MISMATCH });
+  });
+
+  it('is sent, with a word of warning, when a market order has become a limit order', async () => {
+    answers[PLACE] = json(placed({ order_type: 'Limit' }));
+    expect(await place(MARKET)).toMatchObject({ status: 'sent', message: MISMATCH });
   });
 
   it('has nothing to say about what the answer leaves out, or writes in another way', async () => {

@@ -112,6 +112,9 @@ export const DELAYED_PRICE = 'This price may be delayed.';
 
 export const oldPriceWarning = (since) => `This price is from ${since} in New York. The stock may cost more or less now.`;
 
+/** Those of an adapter's warnings that are one of these two. */
+export const priceWarnings = (warnings) => warnings.filter((warning) => warning.startsWith('This price '));
+
 /** Why no market order with real money goes out at a price from `since`: it may cost anything. */
 export const oldPriceProblem = (symbol, since) => `The last price for ${symbol} is from ${since} in New York. That is too old for a market order. Use a limit order.`;
 

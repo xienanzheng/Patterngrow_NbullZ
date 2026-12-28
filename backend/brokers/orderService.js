@@ -4,7 +4,7 @@ import { usMarketOpen } from '../utils/tradingDays.js';
 import { liveOrdersOn, orderLimits } from './access.js';
 import { BrokerError, checkStored as check, logCause } from './errors.js';
 import { openBroker, requireRealAccounts } from './index.js';
-import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, readOrder } from './orderRules.js';
+import { checkInstrument, checkLimitPrice, checkLimits, checkShares, orderValue, priceMoved, priceWarnings, readOrder } from './orderRules.js';
 import { seal, unseal } from './secretBox.js';
 
 // The only way an order leaves this site: stored as a preview, claimed once by confirmOrder, sent once.
@@ -144,7 +144,7 @@ export async function previewOrder(user, { broker: brokerId, accountId, ...typed
   if (wrongInstrument) throw new BrokerError('NOT_TRADABLE', wrongInstrument);
   if (!(price > 0)) throw new BrokerError('NOT_TRADABLE', `The broker gave no price for ${order.symbol}, so this order cannot be checked.`);
   const badLimit = checkLimitPrice(order, price);
-  if (badLimit) throw new BrokerError('REFUSED', [badLimit, ...warnings].join(' ')); // the warnings say when the price is old
+  if (badLimit) throw new BrokerError('REFUSED', [badLimit, ...priceWarnings(warnings)].join(' '));
 
   const id = randomUUID();
   const value = orderValue(order, price);
