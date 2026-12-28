@@ -6,6 +6,7 @@ import { BrokerError, checkStored, cleanText, logCause } from './errors.js';
 import { adapterFor, requireRealAccounts } from './index.js'; // which imports this file too, so neither may use the other while it loads
 import { number } from './numbers.js';
 import { isSecretBoxReady, seal, unseal } from './secretBox.js';
+import { isText } from './shared.js';
 
 // Signing in at a broker: OAuth with PKCE. Where a broker differs is in the `oauth` of its adapter.
 
@@ -24,7 +25,6 @@ const sha256 = (text) => createHash('sha256').update(text).digest('base64url');
 const callbackOf = (origin) => `${origin}/api/broker/callback`;
 const stateContext = (hash) => `oauth-state:${hash}`;
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-const isText = (value) => typeof value === 'string' && value !== '';
 /** `code` is for the log. The reader only learns that it did not work. */
 const stopped = (code) => new BrokerError('REFUSED', undefined, { cause: { code } });
 
@@ -178,7 +178,8 @@ export async function finishSignIn({ query, cookie, origin }) {
     if (!cookie || sha256(cookie) !== start.cookieHash) throw stopped('OTHER_BROWSER');
     if (callbackOf(origin) !== start.redirectUri) throw stopped('OTHER_ADDRESS');
     const { issuer } = adapter.oauth;
-    if (issuer && query.iss !== undefined && query.iss !== issuer) throw stopped('OTHER_ISSUER');
+    if (issuer && query.iss === undefined) console.warn(`${adapter.name} did not say in its answer who it is (no iss).`);
+    else if (issuer && query.iss !== issuer) throw stopped('OTHER_ISSUER');
     if (query.error === 'access_denied') return { broker, result: 'cancelled' };
     if (query.error || !isText(query.code)) throw stopped('NO_CODE');
     if (!mayUseRealAccounts(start.userId)) throw stopped('NOT_LISTED');

@@ -5,6 +5,7 @@ import { BrokerError, cleanText } from './errors.js';
 
 export const MCP_URL = 'https://api.ibkr.com/v1/api/mcp-public';
 const WAIT = { timeout: 15_000 };
+const END_WAIT = 3_000; // short, because the reader's answer is there by then
 
 // The only tools this site ever calls. The server also has tools that act on live orders and lists them to everybody,
 // so nothing is ever added here because of what it lists, or of what a tool says about itself.
@@ -55,7 +56,11 @@ async function connect({ credentials }, work) {
     onInsufficientScope: 'throw',
     requestInit: { redirect: 'error' }, // following one would send the token, and a draft, a second time
     // The package limits the wait for an answer. This limits every request, also those that have none.
-    fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, AbortSignal.timeout(WAIT.timeout)]) }),
+    fetch: (url, init) => fetch(url, {
+      ...init,
+      // A session has to end also when the package has given up the connection, and with it every request that has its signal.
+      signal: init.method === 'DELETE' ? AbortSignal.timeout(END_WAIT) : AbortSignal.any([init.signal, AbortSignal.timeout(WAIT.timeout)]),
+    }),
     reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
   });
   const client = new Client({ name: 'PatternGrow', version: '1.0.0' });
@@ -71,6 +76,7 @@ async function connect({ credentials }, work) {
   try {
     return await work(request);
   } finally {
+    await transport.terminateSession().catch(() => {}); // a server may refuse that, and then ends it by itself
     await client.close().catch(() => {}); // the package keeps a stream open until then
   }
 }

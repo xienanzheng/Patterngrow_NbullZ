@@ -292,6 +292,7 @@ describe('confirmOrder', () => {
       { symbol: 'AAPL', side: 'buy', quantity: 2, type: 'limit', limitPrice: 99.5 },
       { instrument: shown.instrument, price: 100, fees: 1, ref: { quoteId: 'test-ref' } },
       shown.id,
+      NOW + 2 * MINUTE, // a minute after it was confirmed, when it may not go out any more
     );
     expect(stored()).toEqual([expect.objectContaining({ status: 'waiting', broker_order_id: 'b-1', confirmed_at: at(MINUTE), updated_at: at(MINUTE) })]);
     expect(await getOrder(USER, shown.id)).toMatchObject({ status: 'waiting', brokerOrderId: 'b-1' });

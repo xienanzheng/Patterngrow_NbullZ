@@ -45,7 +45,7 @@ const begin = async () => {
   return { state: new URL(res.body.url).searchParams.get('state'), cookie: res.headers['set-cookie'][0].split(';')[0] };
 };
 const comeBack = async ({ cookie, ...query }, host = 'site.test') => {
-  const visit = request(app).get('/api/broker/callback').query(query).set('Host', host).set('X-Forwarded-Proto', 'https');
+  const visit = request(app).get('/api/broker/callback').query({ iss: 'https://broker.test', ...query }).set('Host', host).set('X-Forwarded-Proto', 'https');
   const res = await (cookie ? visit.set('Cookie', cookie) : visit);
   expect(res.status).toBe(302);
   expect(res.headers.location).not.toMatch(/test-code|test-access|test-refresh|state/);
@@ -220,7 +220,7 @@ describe('starting to sign in', () => {
 
 describe('coming back from the broker', () => {
   it('exchanges the code and stores the tokens sealed', async () => {
-    expect(await comeBack({ ...await begin(), code: 'test-code', iss: 'https://broker.test' })).toBe(OK);
+    expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(OK);
     expect(sentTo(TOKEN)).toEqual([{
       grant_type: 'authorization_code', code: 'test-code', client_id: 'client-1', redirect_uri: CALLBACK, code_verifier: expect.stringMatching(RANDOM),
       resource: 'https://broker.test/api',
@@ -285,8 +285,17 @@ describe('coming back from the broker', () => {
     expect(await freshToken(userId, fake)).toBe('test-access-1');
   });
 
+  it('has in the log that a broker did not say who it is, where it should, and goes on', async () => {
+    expect(await comeBack({ ...await begin(), code: 'test-code', iss: undefined })).toBe(OK);
+    expect(console.warn.mock.calls).toEqual([['Fake did not say in its answer who it is (no iss).']]);
+    expect(await comeBack({ ...await begin(), code: 'test-code' })).toBe(OK);
+    fake.oauth.issuer = null; // a broker that never says so
+    expect(await comeBack({ ...await begin(), code: 'test-code', iss: undefined })).toBe(OK);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
   it('says that the reader pressed cancel there', async () => {
-    expect(await comeBack({ ...await begin(), error: 'access_denied', iss: 'https://broker.test' })).toBe(CANCELLED);
+    expect(await comeBack({ ...await begin(), error: 'access_denied' })).toBe(CANCELLED);
     expect(sentTo(TOKEN)).toEqual([]);
     expect(stored()).toEqual([]);
   });

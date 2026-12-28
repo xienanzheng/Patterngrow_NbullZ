@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
@@ -32,10 +33,11 @@ export const SILENCE = Symbol('silence');
 
 /**
  * `answers` has a function for each tool, which gets the arguments and gives the facts, or a whole result with `content`.
- * `http(message, res)` may answer a request itself, and then gives true. `message` is null for a stream that is opened.
+ * `http(message, res)` may answer a request itself, and then gives true. `message` is null when a stream is opened or a session ended.
+ * `sessions` has the open ones by their ID. With `hasSessions: false` it hands out none.
  */
 export async function ibkrServer() {
-  const fake = { tools: TOOLS, answers: {}, http: () => false, isJson: false, requests: [], calls: [], streams: new Set() };
+  const fake = { tools: TOOLS, answers: {}, http: () => false, isJson: false, hasSessions: true, requests: [], calls: [], streams: new Set(), sessions: new Map() };
 
   const answerTool = async ({ params: { name, arguments: args } }) => {
     fake.calls.push([name, args]);
@@ -43,6 +45,20 @@ export async function ibkrServer() {
     const answer = await fake.answers[name](args);
     if (answer === SILENCE) return new Promise(() => {});
     return Array.isArray(answer?.content) ? answer : { structuredContent: answer, content: [] };
+  };
+
+  const openTransport = async () => {
+    const server = new Server({ name: 'ibkr-stand-in', version: '1.0.0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler('tools/list', async () => ({ tools: fake.tools }));
+    server.setRequestHandler('tools/call', answerTool);
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: fake.hasSessions ? randomUUID : undefined,
+      onsessioninitialized: (id) => { fake.sessions.set(id, transport); },
+      onsessionclosed: (id) => { fake.sessions.delete(id); },
+      enableJsonResponse: fake.isJson,
+    });
+    await server.connect(transport);
+    return transport;
   };
 
   const listener = createServer(async (req, res) => {
@@ -55,11 +71,7 @@ export async function ibkrServer() {
       res.on('close', () => fake.streams.delete(res));
     }
     if (fake.http(message, res)) return;
-    const server = new Server({ name: 'ibkr-stand-in', version: '1.0.0' }, { capabilities: { tools: {} } });
-    server.setRequestHandler('tools/list', async () => ({ tools: fake.tools }));
-    server.setRequestHandler('tools/call', answerTool);
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: fake.isJson });
-    await server.connect(transport);
+    const transport = fake.sessions.get(req.headers['mcp-session-id']) ?? await openTransport();
     const answer = await transport.handleRequest(new Request(IBKR, { method: req.method, headers: req.headers, body: body || undefined }));
     res.writeHead(answer.status, Object.fromEntries(answer.headers));
     if (answer.body) Readable.fromWeb(answer.body).on('error', () => {}).pipe(res);

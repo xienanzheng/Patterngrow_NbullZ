@@ -228,7 +228,7 @@ async function prepare(userId, row, method) {
     throw new BrokerError('REFUSED', `This took too long, so nothing was sent. ${REVIEW_AGAIN}`);
   }
   if (method === 'answer') return () => broker.ask('answer', row.account_id, preview.ref, row.id);
-  return () => broker.ask('place', row.account_id, order, preview, row.id);
+  return () => broker.ask('place', row.account_id, order, preview, row.id, Date.parse(row.confirmed_at) + CLAIM_LIFE);
 }
 
 /** Sends a claimed order, or the yes to its question, at most once. Never throws, because whatever happened is the answer. */

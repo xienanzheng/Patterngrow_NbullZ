@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { BrokerError, cleanText, logCause } from './errors.js';
 import { DRAFT_TOOLS, draftsOn, HOLDINGS_TOOLS, listTools, MCP_URL, read, withIbkr } from './ibkrClient.js';
 import { number } from './numbers.js';
-import { checkCash, checkHeld, DELAYED_PRICE, oldPriceProblem, oldPriceWarning, oldSince } from './orderRules.js';
+import { checkCash, checkHeld, DELAYED_PRICE, oldPriceWarning, oldSince } from './orderRules.js';
+import { has, isText, ownPage, refuseOldPrice } from './shared.js';
 import { fromBroker } from './symbols.js';
 
 // Holdings at Interactive Brokers, and drafts of orders. A draft is no order: the customer opens it there and submits it.
@@ -10,11 +11,12 @@ import { fromBroker } from './symbols.js';
 
 const OAUTH = 'https://api.ibkr.com/oauth2';
 const ACCOUNT = 'ibkr'; // the customer chooses one account while connecting, and IBKR gives it no ID
+const HOSTS = ['interactivebrokers.com', 'ibkr.com'];
 const LIVE_ORDERS = 'mcp.orders.submit'; // the right to send orders without the customer, which is never asked for
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const TWIN_LIFE = 10 * MINUTE;
-const BEFORE_SENDING = 20 * SECOND; // so that a draft is sent long before the order service gives this order up
+const CLOCK_BEHIND = 2 * MINUTE; // how far the clock of IBKR may be behind the one of this site
 const LIST_WAIT = 3 * SECOND; // a list can be a little behind
 
 const PLACE = 'Orders & Trades, AI Instructions';
@@ -22,8 +24,6 @@ const FIND_IT = `Find it at Interactive Brokers under ${PLACE}.`;
 const OTHER_MODE = 'This connection was not in Review & Approve mode, so this site has ended it. Connect again and choose Review & Approve.';
 const UNKNOWN = `It is not known whether Interactive Brokers saved this draft. Look there under ${PLACE}, before you review the order again.`;
 
-const has = (scope, right) => scope.split(' ').includes(right);
-const isText = (value) => typeof value === 'string' && value !== '';
 const word = (value) => (isText(value) ? value : null);
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -41,8 +41,10 @@ function draftScopes() {
 /** Why this connection saves no drafts, as far as that is known without asking, or null. */
 function whyNoDrafts({ credentials }) {
   if (!draftsOn()) return 'Drafting orders at Interactive Brokers is turned off on this server.';
-  const isComplete = draftScopes().every((right) => has(credentials.scope, right));
-  return isComplete ? null : 'Interactive Brokers was connected for viewing only. Connect it again to save drafts.';
+  const missing = draftScopes().filter((right) => !has(credentials.scope, right));
+  if (!missing.length) return null;
+  if (missing.some((right) => has(credentials.askedScope, right))) return 'Interactive Brokers did not allow drafts for this connection.';
+  return 'Interactive Brokers was connected for viewing only. Connect it again to save drafts.';
 }
 
 /** The same address also serves a mode in which orders go out without review. The customer picks the mode, so it is asked for. */
@@ -51,29 +53,31 @@ async function requireReview(call) {
   if (mode !== 'REVIEW_AND_APPROVE') throw new BrokerError('SIGN_IN_AGAIN', OTHER_MODE, { cause: { code: 'OTHER_MODE' } });
 }
 
-const takesNoInput = (tool) => tool !== undefined && !tool.inputSchema.required?.length;
-
 // Everything that is sent for a draft, with the words this site uses.
 const FIELDS = { contract_id_ex: [], side: ['BUY', 'SELL'], quantity: [], order_type: ['LIMIT', 'MARKET'], limit_price: [], time_in_force: ['DAY'] };
 
-/** Whether the server lists what drafts need, in the way this site uses it. */
-function takesDrafts(tools) {
-  if (!DRAFT_TOOLS.every((name) => tools.some((tool) => tool.name === name))) return false;
-  const { properties = {}, required = [] } = tools.find(({ name }) => name === 'create_order_instruction').inputSchema;
-  return required.every((field) => field in FIELDS)
-    && Object.entries(FIELDS).every(([field, words]) => properties[field] && words.every((word) => (properties[field].enum ?? words).includes(word)));
-}
+const takesNoInput = ({ required = [] }) => !required.length;
+/** Whether a tool that is there takes what this site sends to it. */
+const FITS = {
+  get_account_positions: takesNoInput,
+  get_account_balances: takesNoInput,
+  create_order_instruction: ({ properties = {}, required = [] }) => required.every((field) => field in FIELDS)
+    && Object.entries(FIELDS).every(([field, words]) => properties[field] && words.every((word) => (properties[field].enum ?? words).includes(word))),
+};
+
+/** Those of the tools `names` that the server does not list, or not in the way this site uses them. */
+const unusable = (tools, names) => names.filter((name) => {
+  const tool = tools.find((one) => one.name === name);
+  return !tool || FITS[name]?.(tool.inputSchema) === false;
+});
 
 const inOrder = (_key, value) => (value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).toSorted()) : value);
 
-/** Changes when a tool that this site calls takes or gives something else. */
-function hashOf(tools) {
-  const schemas = [...new Set([...HOLDINGS_TOOLS, ...DRAFT_TOOLS])].map((name) => {
-    const { inputSchema, outputSchema } = tools.find((tool) => tool.name === name) ?? {};
-    return [name, inputSchema, outputSchema];
-  });
-  return createHash('sha256').update(JSON.stringify(schemas, inOrder)).digest('base64url');
-}
+/** For each tool that this site calls, a text that changes when the tool takes or gives something else. */
+const hashesOf = (tools) => Object.fromEntries([...new Set([...HOLDINGS_TOOLS, ...DRAFT_TOOLS])].map((name) => {
+  const { inputSchema, outputSchema } = tools.find((tool) => tool.name === name) ?? {};
+  return [name, createHash('sha256').update(JSON.stringify([inputSchema, outputSchema], inOrder)).digest('base64url')];
+}));
 
 /** Why this connection saves no drafts, or null. Asked each time, because IBKR changes its tools without notice. */
 async function askWhyNoDrafts(ctx) {
@@ -81,10 +85,15 @@ async function askWhyNoDrafts(ctx) {
   if (reason) return reason;
   try {
     const [tools] = await Promise.all([listTools(ctx), read(ctx, requireReview)]);
-    if (!takesDrafts(tools)) return 'Interactive Brokers does not take drafts from this site at the moment.';
-    if (hashOf(tools) === ctx.credentials.toolsHash) return null;
-    console.warn('The tools of Interactive Brokers are not the ones of the last sign-in, so drafts are off.');
-    return 'Interactive Brokers has changed how its tools work since you connected, so this site saves no drafts for now. Check that this site still fits them, then connect again.';
+    const missing = unusable(tools, DRAFT_TOOLS);
+    if (missing.length) {
+      console.warn('Interactive Brokers does not take drafts from this site. Missing or changed tools:', missing.join(', '));
+      return 'Interactive Brokers does not take drafts from this site at the moment.';
+    }
+    const changed = Object.entries(hashesOf(tools)).filter(([name, hash]) => hash !== ctx.credentials.toolHashes[name]).map(([name]) => name);
+    if (!changed.length) return null;
+    console.warn('Drafts are off, because these tools of Interactive Brokers are not as they were at the last sign-in:', changed.join(', '));
+    return 'Interactive Brokers has changed its tools, so this site saves no drafts until its owner has checked them.';
   } catch (error) {
     if (error.code === 'SIGN_IN_AGAIN') throw error;
     logCause(error);
@@ -130,10 +139,6 @@ async function lastPrice(call, contractId) {
   // Without a time that can be true, nobody knows how old the price is, so that is no price.
   if (!price || !time || time * SECOND > Date.now() + MINUTE) return { price: null, since: null, isLive };
   return { price, since: oldSince(time * SECOND), isLive };
-}
-
-function refuseOldPrice(symbol, since) {
-  if (since) throw new BrokerError('REFUSED', oldPriceProblem(symbol, since));
 }
 
 /** IBKR lends shares and money to a margin account. The customer can still submit a draft, so one that needs them is not saved. */
@@ -197,9 +202,8 @@ function differences(listed, { contract_id_ex: contract, side, quantity, order_t
 
 const isTwin = (listed, draft) => differences(listed, draft).length === 0 && !(Date.now() - Date.parse(listed.creation_time) > TWIN_LIFE);
 
-/** Everything that has to be true before a draft is sent. Gives the IDs of the drafts there are, and fails with a clear no. */
-async function checkBefore(call, symbol, ref, draft) {
-  const startedAt = Date.now();
+/** Everything that has to be true before a draft is sent, no later than `sendBefore`. Gives the IDs of the drafts there are, and fails with a clear no. */
+async function checkBefore(call, symbol, ref, draft, sendBefore) {
   try {
     await requireReview(call);
     await requireSameStock(call, symbol, ref);
@@ -207,18 +211,12 @@ async function checkBefore(call, symbol, ref, draft) {
     if (before.some((listed) => isTwin(listed, draft))) {
       throw new BrokerError('REFUSED', `The same order was saved as a draft in the last ten minutes, so nothing was saved now. ${FIND_IT}`);
     }
-    if (Date.now() - startedAt > BEFORE_SENDING) throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'TOO_SLOW' } });
+    if (Date.now() > sendBefore) throw new BrokerError('UNREACHABLE', undefined, { cause: { code: 'TOO_SLOW' } });
     return before.map(({ id }) => id);
   } catch (error) {
     if (error.code !== 'UNREACHABLE') throw error;
     throw new BrokerError('REFUSED', 'Interactive Brokers could not be reached, so nothing was saved. Please review the order again.', { cause: error.cause });
   }
-}
-
-/** IBKR's page with the draft, or null when the address is not one of IBKR's. */
-function ownPage(address) {
-  const { protocol, hostname, href } = URL.parse(address) ?? {};
-  return protocol === 'https:' && /^(.+\.)?(interactivebrokers|ibkr)\.com$/.test(hostname) ? href : null;
 }
 
 function drafted(id, url, problem) {
@@ -245,22 +243,28 @@ async function readBack(call, draft, id, url) {
   return { status: 'unknown', brokerOrderId: id, url, message };
 }
 
-/** Sends the draft, once. Whatever goes wrong from here on, it may have been saved. `known` are the drafts there were before. */
+/** Sends the draft, once. Unless IBKR says no and shows no new draft, it may have been saved, whatever goes wrong. `known` are the drafts there were before. */
 async function save(call, draft, known) {
   const sentAt = Date.now();
   let answer = {};
-  let reason;
+  let refusal; // what IBKR itself answered, and not a request that failed
   try {
     answer = await call('create_order_instruction', draft);
   } catch (error) {
     logCause(error);
-    reason = error.cause?.reason;
+    if (error.cause?.code === 'TOOL_ERROR') refusal = error;
   }
-  if (isText(answer.id)) return readBack(call, draft, answer.id, ownPage(answer.url));
+  if (isText(answer.id)) return readBack(call, draft, answer.id, ownPage(answer.url, HOSTS));
 
-  const isIt = (listed) => !known.includes(listed.id) && Date.parse(listed.creation_time) >= sentAt && differences(listed, draft).length === 0;
-  const saved = await lookTwice(call, (drafts) => drafts.find(isIt));
+  let listsWithoutNew = 0;
+  const saved = await lookTwice(call, (drafts) => {
+    const added = drafts.filter(({ id }) => !known.includes(id));
+    if (!added.length) listsWithoutNew += 1;
+    return added.find((listed) => Date.parse(listed.creation_time) >= sentAt - CLOCK_BEHIND && differences(listed, draft).length === 0);
+  });
   if (saved) return drafted(saved.id, null);
+  if (refusal && listsWithoutNew === 2) throw refusal;
+  const reason = refusal?.cause.reason;
   return { status: 'unknown', brokerOrderId: null, url: null, message: reason ? `${UNKNOWN} Interactive Brokers answered: ${reason}` : UNKNOWN };
 }
 
@@ -300,10 +304,16 @@ export default {
       const tools = await listTools({ credentials });
       const others = tools.map(({ name }) => name).filter((name) => /order/.test(name) && !DRAFT_TOOLS.includes(name));
       if (others.length) console.warn('Interactive Brokers lists tools for orders that this site never calls:', others.join(', '));
-      if (!['get_account_positions', 'get_account_balances'].every((name) => takesNoInput(tools.find((tool) => tool.name === name)))) {
-        throw new BrokerError('REFUSED', 'Interactive Brokers does not show holdings to this site at the moment.');
+      const missing = unusable(tools, ['get_account_positions', 'get_account_balances']);
+      if (missing.length) {
+        throw new BrokerError('REFUSED', 'Interactive Brokers does not show holdings to this site at the moment.', {
+          cause: { code: `missing or changed tools: ${missing.join(', ')}` },
+        });
       }
-      return { toolsHash: hashOf(tools) };
+      const askedScope = this.scope;
+      const refused = askedScope.split(' ').filter((right) => !has(credentials.scope, right));
+      if (refused.length) console.warn('Interactive Brokers did not grant all that this site asked for. Missing:', refused.join(', '));
+      return { askedScope, toolHashes: hashesOf(tools) };
     },
   },
 
@@ -346,10 +356,10 @@ export default {
         const cost = quantity === null || averageCost === null ? null : Math.abs(quantity * averageCost);
         // IBKR names no exchange, and T is AT&T in New York but Telus in Toronto. So only a US dollar row gets a symbol of this site.
         // A fund that trades in US dollars in London still gets one: nothing in this answer tells it apart.
-        const isUsd = row.currency === 'USD';
+        const hasSymbol = row.currency === 'USD' && isText(row.contract_description);
         return {
-          symbol: isUsd ? fromBroker(row.contract_description) : null,
-          name: isUsd ? null : cleanText(row.contract_description) || null,
+          symbol: hasSymbol ? fromBroker(row.contract_description) : null,
+          name: hasSymbol ? null : cleanText(row.contract_description) || null,
           quantity,
           averageCost,
           price: number(row.market_price),
@@ -416,9 +426,9 @@ export default {
     });
   },
 
-  async place(ctx, _accountId, order, { ref }) {
+  async place(ctx, _accountId, order, { ref }, _orderId, sendBefore) {
     const draft = toDraft(order, ref.contractId);
-    return withIbkr(ctx, async (call) => save(call, draft, await checkBefore(call, order.symbol, ref, draft)));
+    return withIbkr(ctx, async (call) => save(call, draft, await checkBefore(call, order.symbol, ref, draft, sendBefore)));
   },
 
   async cancel(ctx, _accountId, draftId) {
