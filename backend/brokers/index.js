@@ -57,7 +57,11 @@ export async function openBroker(userId, id) {
             await signInNeeded();
             throw error;
           }
-          if (CHANGES.includes(method)) throw error; // the next read renews the token, or finds that the reader has to sign in again
+          if (CHANGES.includes(method)) {
+            // The connection is not marked. The next read renews the token, or finds that the reader has to connect again.
+            const done = method === 'cancel' ? 'cancelled' : 'sent';
+            throw new BrokerError('SIGN_IN_AGAIN', `${adapter.name} did not accept the sign-in just now, so nothing was ${done}. Please try again.`, { cause: error.cause });
+          }
         }
         // The broker does not take the token any more, which a new one may solve.
         connection = await open(userId, adapter, credentials.accessToken);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '../utils/supabaseClient.js';
+import { TEST_SERVER } from './address.js';
 import { BrokerError, logCause } from './errors.js';
 import { isSecretBoxReady, seal, unseal } from './secretBox.js';
 
@@ -57,7 +58,9 @@ export async function openConnection(userId, broker) {
 
   const isPlain = Boolean(row.key_id);
   const credentials = isPlain ? { keyId: row.key_id, secretKey: row.secret_key } : unseal(row.credentials, contextOf(userId, broker));
-  if (isPlain && isSecretBoxReady()) {
+  // Keys of an earlier version are for the real broker. A practice run may share the database of the live site, where they still work.
+  const isLeftAlone = isPlain && TEST_SERVER !== null;
+  if (isPlain && !isLeftAlone && isSecretBoxReady()) {
     // Filters travel in the address, which others may log, so this one does not name the keys.
     const { error: sealError, status } = await update(sealedColumns(userId, broker, credentials)).not('key_id', 'is', null);
     if (sealError) console.warn('Plain broker keys could not be sealed:', status || 'no answer'); // the next use tries again
@@ -96,6 +99,7 @@ export async function openConnection(userId, broker) {
     },
     /** Never fails: the reader is already being told to connect again. */
     async signInNeeded() {
+      if (isLeftAlone) return;
       const { error: markError } = await update({ needs_sign_in: true, updated_at: new Date().toISOString() });
       if (markError) console.warn('A broker connection could not be marked for a new sign-in:', markError.message);
     },

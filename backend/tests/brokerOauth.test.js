@@ -592,10 +592,14 @@ describe('a broker with tokens, once it is open', () => {
     expect(stored()[0].needs_sign_in).toBe(true);
   });
 
-  it.each(['place', 'answer', 'cancel'])('never sends %s a second time, and leaves it to the next read to get a new token', async (method) => {
+  it.each([['place', 'sent'], ['answer', 'sent'], ['cancel', 'cancelled']])('never sends %s a second time, and leaves it to the next read to get a new token', async (method, done) => {
     const opened = await open();
-    fake[method] = vi.fn(async () => { throw REFUSED; });
-    await expect(opened.ask(method)).rejects.toThrow(withCode('SIGN_IN_AGAIN'));
+    const cause = { code: 'HTTP 401, code none' };
+    fake[method] = vi.fn(async () => { throw new BrokerError('SIGN_IN_AGAIN', undefined, { cause }); });
+    // The connection is not marked, so nobody has to connect again.
+    const error = await opened.ask(method).catch((problem) => problem);
+    expect(error).toEqual(withCode('SIGN_IN_AGAIN', `Fake did not accept the sign-in just now, so nothing was ${done}. Please try again.`));
+    expect(error.cause).toBe(cause); // for the log
     expect(fake[method]).toHaveBeenCalledTimes(1);
     expect(fetch).not.toHaveBeenCalled();
     expect(stored()[0].needs_sign_in).toBe(false);

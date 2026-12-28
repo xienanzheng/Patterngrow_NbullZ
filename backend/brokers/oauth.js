@@ -209,11 +209,11 @@ async function renew(adapter, { credentials, signInNeeded, releaseLease }) {
 
 /** Tried three times, because the broker may not take the old tokens again. */
 async function saveRenewed({ save, releaseLease }, renewed) {
-  for (let number = 1; ; number += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
       return await save(renewed);
     } catch (error) {
-      if (number === 3) {
+      if (attempt === 3) {
         await releaseLease();
         throw error;
       }

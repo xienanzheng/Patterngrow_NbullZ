@@ -185,6 +185,31 @@ describe('openConnection', () => {
     expect(console.warn.mock.calls).toEqual([['Plain broker keys could not be sealed:', logged]]);
   });
 
+  // A practice run may use the database of the live site, where the old keys still work.
+  it.each([
+    ['is in effect', 'http://localhost:4010', undefined, true], ['is not set', '', undefined, false],
+    ['is not used', 'https://localhost:4010', undefined, false], ['is not used on Vercel', 'http://localhost:4010', '1', false],
+  ])('while BROKER_TEST_SERVER %s, a row with plain-text keys', async (_name, server, vercel, isLeft) => {
+    vi.stubEnv('BROKER_TEST_SERVER', server);
+    vi.stubEnv('VERCEL', vercel);
+    vi.resetModules();
+    const [{ openConnection: openNow }, { supabaseAdmin: client }] = await Promise.all([import('../brokers/connections.js'), import('../utils/supabaseClient.js')]);
+    vi.spyOn(client, 'from').mockImplementation(from);
+    table = [plainRow()];
+    const connection = await openNow('user-1', 'alpaca');
+    expect(connection.credentials).toEqual(KEYS);
+    await connection.signInNeeded();
+    if (isLeft) {
+      expect(table).toEqual([plainRow()]);
+      expect(calls.map((call) => call.action)).toEqual(['select']);
+      table = [sealedRow()];
+      await (await openNow('user-1', 'alpaca')).signInNeeded(); // a connection that was made for practice
+      expect(table).toEqual([sealedRow({ credentials: expect.any(String), needs_sign_in: true, updated_at: NOW })]);
+    } else {
+      expect(table).toEqual([plainRow({ key_id: null, secret_key: null, credentials: expect.stringMatching(/^v1\./), updated_at: NOW, needs_sign_in: true })]);
+    }
+  });
+
   it('does not seal old plain-text keys over credentials that were renewed meanwhile', async () => {
     table = [plainRow()];
     const renewed = { accessToken: 'test-value-2' };

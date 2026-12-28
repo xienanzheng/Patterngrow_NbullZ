@@ -318,19 +318,26 @@ describe('BROKER_TEST_SERVER', () => {
     'https://api.ibkr.com/v1/api/mcp-public',
   ];
 
+  // Without the value, which may hold anything.
+  const NOT_USED = 'BROKER_TEST_SERVER is filled in but not used, so this server asks the real brokers. It has to begin with http://localhost or http://127.0.0.1, and Vercel never uses it.';
+  const warnings = () => console.warn.mock.calls.filter(([text]) => text.includes('BROKER_TEST_SERVER'));
+
   it.each(['http://localhost:4010', 'http://127.0.0.1:4010', 'http://localhost:4010/'])('takes the place of every broker: %s', async (server) => {
     const { origin } = new URL(server);
     expect(await addresses(server, undefined)).toEqual(REAL.map((address) => address.replace('https://', `${origin}/`)));
+    expect(warnings()).toEqual([]);
   });
 
   it.each([
     undefined, '', 'on', 'localhost:4010', 'https://localhost:4010', 'ftp://localhost:4010', 'http://example.com', 'http://192.168.1.5:4010', 'http://0.0.0.0:4010',
     'http://localhost.example.com', 'http://127.0.0.1.example.com', 'http://localhost@example.com', 'http://example.com/http://localhost:4010',
-  ])('is ignored when it is %s', async (server) => {
+  ])('is ignored when it is %s, and the log says so when it is filled in', async (server) => {
     expect(await addresses(server, undefined)).toEqual(REAL);
+    expect(warnings()).toEqual(server ? [[NOT_USED]] : []);
   });
 
-  it.each(['1', 'true', '0'])('is ignored when VERCEL is %s', async (vercel) => {
+  it.each(['1', 'true', '0'])('is ignored when VERCEL is %s, and the log says so', async (vercel) => {
     expect(await addresses('http://localhost:4010', vercel)).toEqual(REAL);
+    expect(warnings()).toEqual([[NOT_USED]]);
   });
 });
