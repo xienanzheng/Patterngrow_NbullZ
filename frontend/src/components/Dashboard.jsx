@@ -69,6 +69,7 @@ const BrokerPanel = lazy(() => import('./BrokerPanel'));
 const MetadataExplorer = lazy(() => import('./MetadataExplorer'));
 const MiniAssistant = lazy(() => import('./MiniAssistant'));
 const PortfolioPanel = lazy(() => import('./PortfolioPanel'));
+const PracticePanel = lazy(() => import('./PracticePanel'));
 const SimulationPanel = lazy(() => import('./SimulationPanel'));
 
 const NO_ROWS = [];
@@ -578,7 +579,12 @@ export default function Dashboard({ user, session, onSignOut }) {
     advanced: () => <AdvancedBacktest symbol={symbol} accessToken={accessToken} />,
     alerts: () => <AlertsPanel accessToken={accessToken} defaultSymbol={symbol} />,
     portfolio: () => <PortfolioPanel accessToken={accessToken} />,
-    trading: () => <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} signIn={signIn} shown={activeTab === 'trading'} />,
+    trading: () => (
+      <div className="space-y-4">
+        <BrokerPanel accessToken={accessToken} defaultSymbol={symbol} signIn={signIn} shown={activeTab === 'trading'} />
+        <PracticePanel accessToken={accessToken} shown={activeTab === 'trading'} />
+      </div>
+    ),
     assistant: () => <MiniAssistant accessToken={accessToken} symbol={symbol} />,
   };
 

@@ -1,9 +1,9 @@
-import crypto from 'crypto';
 import express from 'express';
 import { buildAlertContext, evaluateAlertRule, RULE_TYPES } from '../utils/alertRules.js';
 import { requireAuth } from '../utils/authMiddleware.js';
 import { backtestStrategy } from '../utils/backtesting.js';
 import { loadModelHistory, priceText, rangeText } from '../utils/computeSignals.js';
+import { verifyCronSecret } from '../utils/cronSecret.js';
 import { normalizeSymbol } from '../utils/marketData.js';
 import { ownerIds } from '../utils/owners.js';
 import { predictFuturePrices } from '../utils/predictions.js';
@@ -13,15 +13,6 @@ import { supabaseAdmin } from '../utils/supabaseClient.js';
 const router = express.Router();
 
 const RUN_SYMBOL_CAP = 40;
-
-function verifyCronSecret(req) {
-  const secret = process.env.CRON_SECRET;
-  const header = req.headers.authorization ?? '';
-  const expected = `Bearer ${secret}`;
-  const headerBuf = Buffer.from(header);
-  const expectedBuf = Buffer.from(expected);
-  return secret && headerBuf.length === expectedBuf.length && crypto.timingSafeEqual(headerBuf, expectedBuf);
-}
 
 /** Resolves to whether Telegram accepted the message. Never rejects. */
 async function sendTelegram(text) {

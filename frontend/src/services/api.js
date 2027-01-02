@@ -279,6 +279,19 @@ export function markHomeSeen(token) {
   return request('/api/home/seen', { method: 'POST', token });
 }
 
+/** The strategy that trades by itself with pretend money. */
+export function getPractice(token) {
+  return request('/api/practice', { token });
+}
+
+export function startPractice(token) {
+  return request('/api/practice', { method: 'POST', token });
+}
+
+export function stopPractice(token) {
+  return request('/api/practice', { method: 'DELETE', token });
+}
+
 /**
  * What the reader holds, for holdingsView. The positions typed on the Portfolio tab are only asked for when they count. When
  * one of the two fails, the other is given with the reason as `failure`. This fails when that leaves nothing to show.

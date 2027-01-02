@@ -10,6 +10,7 @@ Express-based API that mirrors the analytics previously implemented in Streamlit
 - `POST /api/home/seen` – saves the time of this visit.
 - `GET|POST /api/predictions` and `POST /api/predictions/:id/withdraw` – the user's own calls that a stock goes up or down (`routes/predictions.js`). `GET` marks the calls that are due. It returns the newest 200 as `rows`, how many are left out as `older`, and a `summary` that counts all of them.
 - `GET|PUT /api/user/preferences` – the settings saved to the account (`routes/preferences.js`).
+- `/api/practice` – the strategy that trades by itself with pretend money (`routes/practice.js`, rule in `utils/practice.js`). Needs sign-in and `sql/practice_accounts.sql`; `GET /api/practice/run` is for Vercel's scheduler.
 - `/api/broker/*` – connected brokers, their accounts and holdings, and orders: preview, confirm, answer or decline a question of the broker, cancel (`routes/broker.js` and `brokers/`). Needs sign-in, `sql/broker_accounts.sql` and the settings in [Setting up the brokers](../docs/broker-setup.md).
 
 The routes for My page, predictions and preferences need sign-in. Before `sql/my_page.sql` has been run, a call or a visit that cannot be saved is answered with 503 and `code: "NOT_SET_UP"`. `GET /api/predictions`, and `PUT /api/user/preferences` when it had to leave out a new setting, answer with `notSetUp: true`.

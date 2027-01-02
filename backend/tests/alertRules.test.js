@@ -329,6 +329,7 @@ describe('scheduled runs', () => {
     expect(crons).toEqual([
       { path: '/api/alerts/run', schedule: '0 22 * * 1-5' },
       { path: '/api/alerts/daily-summary', schedule: '30 22 * * 1-5' },
+      { path: '/api/practice/run', schedule: '0 23 * * 1-5' },
     ]);
   });
 });

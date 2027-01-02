@@ -336,6 +336,29 @@ describe.skipIf(!PGLITE)('SQL for an existing database', () => {
     });
   });
 
+  describe('practice_accounts.sql', () => {
+    const OWNER = '00000000-0000-0000-0000-000000000001';
+    beforeEach(() => db.exec(`create role anon; create role authenticated; create role service_role;
+      create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${OWNER}')`));
+
+    it('can be run twice and keeps the account', async () => {
+      await db.exec(sql('practice_accounts.sql'));
+      await db.exec(`insert into practice_accounts (user_id, state) values ('${OWNER}', '{"since": "2026-12-31"}')`);
+      await db.exec(sql('practice_accounts.sql'));
+      expect(await rows('select state, version from practice_accounts')).toEqual([{ state: { since: '2026-12-31' }, version: 0 }]);
+      await expect(db.exec(`insert into practice_accounts (user_id, state) values ('${OWNER}', '{}')`)).rejects.toThrow('duplicate key');
+    });
+
+    it('is closed to the public keys and open to the backend', async () => {
+      await db.exec(sql('practice_accounts.sql'));
+      expect(await rows(`select relrowsecurity from pg_class where relname = 'practice_accounts'`)).toEqual([{ relrowsecurity: true }]);
+      for (const role of ['anon', 'authenticated']) {
+        expect(await rows(`select has_table_privilege('${role}', 'practice_accounts', 'select, insert, update, delete') as may`)).toEqual([{ may: false }]);
+      }
+      expect(await rows(`select has_table_privilege('service_role', 'practice_accounts', 'select') as may`)).toEqual([{ may: true }]);
+    });
+  });
+
   describe('ticker_metadata_fund_symbols.sql', () => {
     const list = () => rows('select * from ticker_metadata order by symbol');
     const fill = (symbols) => db.exec(`create table ticker_metadata (symbol text primary key, name text);
